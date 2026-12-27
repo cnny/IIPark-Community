@@ -1,0 +1,179 @@
+/* The anchor uses the same world coordinates as the waiting and reception decks. */
+.power-anchor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 1;
+  font-size: 10px;
+}
+.campus-power:has(.power-board) .power-anchor { visibility: hidden; }
+.power-anchor button {
+  font-size: inherit;
+  position: absolute;
+  border-radius: .48em;
+}
+.power-entry, .power-entry:hover {
+  top: -53px;
+  left: -84px;
+  width: 168px;
+  height: 135px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  align-items: flex-end;
+}
+.power-entry > span, .power-cell {
+  display: flex;
+  gap: .4em;
+  align-items: center;
+  padding: .38em .6em;
+  box-shadow: 0 2px 0 #060f1fa8;
+  background: #0c1b30;
+  border: 1px solid #476481;
+  line-height: 1.2;
+  border-radius: .45em;
+}
+.power-entry > span {
+  background: #0b3036;
+  border-color: #4fa79d;
+  color: var(--teal);
+  font-size: 1.08em;
+}
+.power-entry svg { width: 1em; height: 1em; }
+.power-entry:hover > span, .power-cell:hover { border-color: var(--teal); background: #1b384c; }
+.power-cell > span, .power-cell > b, .power-name b, .power-return b {
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.power-cell { max-width: 104px; color: var(--light); }
+.power-cell b { color: var(--ink); font-weight: 650; }
+.power-cell.low b, .power-entry.low span { color: #ffab73; }
+.power-entry.low span { background: #312522; border-color: #ae7046; }
+.power-cell.left, .power-cell.right {
+  top: -44px;
+  flex-direction: column;
+  width: 57px;
+  gap: .16em;
+  padding-inline: .22em;
+}
+.power-cell.left { right: 53px; }
+.power-cell.right { left: 53px; }
+.power-cell.left > *, .power-cell.right > * { max-width: 100%; }
+.power-cell.top, .power-cell.front { left: 0; translate: -50% 0; }
+.power-cell.top { bottom: 60px; }
+.power-cell.front { top: 28px; }
+.power-cell:is(.start,.end) { translate: 0; left: 2px; max-width: 99px; }
+.power-cell.start { left: auto; right: 2px; }
+.power-anchor.compact .power-cell { display: none; }
+.power-anchor.compact .power-entry > span { font-size: 1.3em; }
+
+.power-board {
+  position: absolute;
+  left: 18px;
+  top: 18px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  width: min(306px, 100% - 36px);
+  max-height: calc(100% - 100px);
+  border: 1px solid var(--line);
+  box-shadow: var(--surface-shadow);
+  border-radius: 13px;
+  padding: 12px;
+  background: var(--panel);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.power-board button {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+  border-radius: 7px;
+}
+.power-board button:hover { background: var(--panel-hi); }
+.power-board button:focus-visible { outline-offset: -2px; }
+.power-head { display: flex; align-items: center; }
+.power-head button { width: 30px; height: 30px; color: var(--sub); }
+.power-head .power-return {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  color: var(--teal);
+  padding: 0 7px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.power-return .lucide-zap { fill: currentColor; }
+.power-board canvas { flex: none; width: 23px; height: 23px; image-rendering: pixelated; }
+.power-rows, .power-details { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; }
+.power-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 46px 46px;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+.power-header { color: var(--sub); padding: 5px 15px 6px 9px; font-size: 12px; }
+.power-grid > :first-child { text-align: left; min-width: 0; }
+.power-board .power-row {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 8px 7px;
+  text-align: left;
+}
+.power-row:before {
+  position: absolute;
+  content: '';
+  top: 0;
+  left: 7px;
+  right: 7px;
+  border-top: 1px solid #2b4159;
+}
+.power-name { display: flex; gap: 6px; align-items: center; }
+.power-name b, .power-value { font-weight: 650; }
+.power-summary { grid-column: 2 / 4; color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.power-value { display: grid; gap: 4px; line-height: 1.2; text-align: center; }
+.power-meter { display: block; width: 100%; background: var(--line); height: 4px;
+  mask-image: repeating-linear-gradient(90deg, black 0 calc(10% - 1px), transparent calc(10% - 1px) 10%); }
+.power-meter span { display: block; height: 100%; background: var(--teal); }
+.power-value.low { color: #ffab73; }
+.power-value.low .power-meter span { background: currentColor; }
+.power-group { display: block; }
+.power-group > span { margin-top: 8px; }
+.power-group > span > span:first-child {
+  line-height: 1.35;
+  margin-left: 10px;
+  padding-left: 9px;
+  font-size: 12px;
+  font-weight: 500;
+  border-left: 1px solid #597292;
+  color: #c9d7e7;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.power-other { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) 102px; gap: 8px; }
+.power-caption { display: block; text-align: right; margin-top: 5px; color: var(--gold); }
+.power-details { padding: 2px 6px 6px 10px; margin-top: 5px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.power-details small { color: var(--sub); font-size: 12px; }
+.power-model { margin-top: 10px; color: var(--ink); font-weight: 600; }
+.power-period { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px; margin: 9px 0; }
+.power-period .power-value { display: contents; }
+.power-period .power-meter { grid-column: 1 / -1; height: 6px;
+  mask-image: repeating-linear-gradient(90deg, black 0 calc(5% - 2px), transparent calc(5% - 2px) 5%); }
+.power-period small { grid-column: 1 / -1; }
+.power-users { border-top: 1px solid var(--border); padding: 8px 0; color: var(--gold); }
+.power-status { color: var(--sub); padding: 10px 0; }
+@media (max-width: 1100px) {
+  .power-board { left: 12px; top: 12px; width: 244px; }
+  .power-grid { grid-template-columns: minmax(0, 1fr) 40px 40px; gap: 6px; }
+  .power-board .power-row { padding-block: 6px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .power-spin { animation: power-refresh .8s linear infinite; }
+}
+@keyframes power-refresh { to { transform: rotate(360deg); } }

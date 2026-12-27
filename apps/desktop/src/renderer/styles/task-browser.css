@@ -1,0 +1,116 @@
+.task-browser-open { flex: none; }
+.task-browser.iipark-backdrop { z-index: 90; }
+/* Keep the guest painting for background input and screenshots. */
+.task-browser[inert] { opacity: 0; pointer-events: none; }
+.task-browser-panel.iipark-dialog {
+  position: relative;
+  width: min(1440px, 100%);
+  height: 100%;
+  max-height: none;
+  animation: none;
+}
+.task-browser-bar, .task-browser-tabs, .task-browser-address {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.task-browser-bar { flex: 0 0 54px; padding: 0 14px; background: var(--deep); }
+.task-browser-address {
+  flex: 1;
+  min-width: 0;
+  gap: 9px;
+  margin: 0 12px;
+  color: var(--light);
+  font-size: 13px;
+}
+.task-browser bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-browser-tabs { flex: 0 0 40px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.task-browser-tabs > button { max-width: 245px; justify-content: start; color: var(--sub); }
+.task-browser-tabs > button[aria-pressed="true"] { color: var(--gold); background: var(--selected); }
+.task-browser-tabs span { font-variant-numeric: tabular-nums; opacity: .72; }
+.task-browser-tabs .task-browser-close { margin-inline-start: auto; flex: none; }
+.task-browser-guests { flex: 1; position: relative; min-height: 0; background: white; }
+.task-browser-guests webview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  border: none;
+}
+.task-browser-error {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 10px 18px;
+  background: var(--panel);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+@keyframes task-browser-spin { to { transform: rotate(360deg); } }
+.task-browser-spinner { animation: task-browser-spin .9s linear infinite; }
+
+/* Keep each webview mounted in its original host while it follows the split pane. */
+.task-browser.is-docked {
+  position: fixed;
+  position-anchor: --boss-web-viewport;
+  left: anchor(left);
+  top: anchor(top);
+  width: anchor-size(width);
+  height: anchor-size(height);
+  border-radius: 0;
+  border-end-end-radius: 14px;
+  overflow: hidden;
+  z-index: 41;
+}
+.task-browser.is-docked .task-browser-panel { border: 0; border-radius: 0; box-shadow: none; width: 100%; }
+.task-browser.is-docked :is(.task-browser-bar, .task-browser-tabs) { display: none; }
+.boss-web-viewport {
+  anchor-name: --boss-web-viewport;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  color: var(--sub);
+}
+.iipark-backdrop:has(> .boss-browser.ws-panel) { --ws-width: clamp(425px, 49vw, 970px); }
+.boss-web-toggle b { color: var(--teal); font-size: 12px; font-variant-numeric: tabular-nums; }
+.boss-web-tabs, .boss-web-navigation, .boss-web-list, .boss-web-tab {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.boss-browser button, .boss-web-tab svg, .boss-web-tab small { flex-shrink: 0; }
+.boss-web-tabs { padding: 7px 8px 0; gap: 3px; }
+.boss-web-list { flex: 1; overflow-x: auto; scrollbar-width: thin; gap: 2px; align-self: stretch; }
+.boss-web-tab {
+  min-width: 108px;
+  max-width: 215px;
+  padding: 0 7px;
+  height: 34px;
+  color: var(--sub);
+  border-radius: 8px 8px 0 0;
+}
+.boss-web-tab[data-active=true], .boss-web-navigation { background: #192c42; color: var(--ink); }
+.boss-web-tab button { padding: 4px; background: transparent; color: inherit; font-size: 12px; border: none; gap: 6px; }
+.boss-web-tab button[aria-pressed] { min-width: 0; flex: 1; justify-content: flex-start; }
+.boss-web-tab bdi { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.boss-web-tab button:hover { background: #253d57; }
+.boss-web-tab small { color: var(--teal); }
+.boss-web-tab small.gold, .boss-web-toggle b.gold { color: var(--gold); }
+.boss-web-navigation { gap: 3px; padding: 7px 9px; }
+.boss-web-navigation input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid transparent;
+  padding: 7px 12px;
+  margin: 0 5px;
+  border-radius: 16px;
+  background: #0c1a2d;
+  font-size: 13px;
+}
+.boss-web-navigation input:focus { border-color: var(--teal); outline: none; }
+.boss-web-navigation .small { padding-inline: 10px; font-size: 12px; }
+.boss-browser .work-warning { padding: 8px 14px; color: var(--danger); overflow-wrap: anywhere; }

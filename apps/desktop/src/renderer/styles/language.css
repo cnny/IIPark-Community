@@ -1,0 +1,22 @@
+/* The document direction drives logical layout, including portalled dialogs.
+   Keep source code and the coordinate system of canvas artwork stable. */
+:root[dir="rtl"] :where(pre, code, kbd, samp, canvas, .agent-code, .iipark-diff-file,
+    input[type="url"], input[type="email"], input[type="number"]) {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+}
+
+:root[dir="rtl"] :where(textarea, input:not([type]), input[type="text"], [contenteditable="true"],
+    .agent-text p, .agent-inline, .speech > p) {
+  unicode-bidi: plaintext;
+}
+
+:root[dir="rtl"] :is(.agent-text :is(h1,h2,h3,h4,h5,h6), .chat-update, .office-queue, .work-form > label) {
+  text-align: start;
+}
+
+/* Custom switches use physical translateX offsets inside their tracks. */
+:root[dir="rtl"] input[type="checkbox"] {
+  direction: ltr;
+}

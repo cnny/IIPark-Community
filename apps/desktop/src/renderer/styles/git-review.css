@@ -1,0 +1,89 @@
+.git-review {
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  color: var(--light);
+  font-size: 13px;
+  container: review / inline-size;
+}
+.gr-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.gr-row, .gr-branch, .gr-file, .gr-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gr-controls {
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  background: var(--bg);
+  --picker-h: 29px;
+}
+.gr-controls .iipark-select { font-size: 12px; flex: 0 1 auto; }
+.gr-controls:has(.gr-branch) .iipark-select { max-width: 49%; }
+.gr-controls > button.small { margin-inline-start: auto; }
+.gr-branch { flex: 1; gap: 5px; }
+.gr-branch small, .gr-name small, .gr-commit small, .gr-kind, .gr-group h4 span { color: var(--sub); font-size: 12px; }
+.gr-name > * { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.gr-receipt, .gr-note, .gr-error { padding: 9px 14px; margin: 0; color: var(--sub); line-height: 1.6; font-size: 12px; overflow-wrap: anywhere; }
+.gr-receipt, .gr-error { max-height: 110px; overflow: auto; }
+.gr-receipt { background: #102f34; color: var(--teal); }
+.gr-error { color: var(--danger); background: #352331; }
+.gr-group h4 { margin: 14px 14px 4px; font-size: 12px; font-weight: 600; color: var(--ink); }
+.gr-group .gr-note { padding-block: 0 7px; }
+.gr-commit > button, .gr-file > button {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+  padding: 9px 13px;
+  text-align: start;
+  font-weight: 400;
+  flex: 1;
+  justify-content: flex-start;
+  min-height: 38px;
+}
+.gr-file > button, .gr-file > button > span:last-child { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.gr-file > button > span:last-child { max-width: 45%; }
+.git-review:dir(rtl) .lucide-chevron-right { transform: scaleX(-1); }
+.gr-file > input { margin-inline-start: 13px; }
+.gr-file > input + button { padding-inline-start: 0; }
+.gr-file:hover, .gr-commit > button:hover { background: var(--panel-hi); }
+.gr-file[data-open=true], .gr-commit > button[aria-expanded=true] { background: var(--selected); color: var(--ink); }
+.gr-name { flex: 1; }
+.gr-name > b { font-weight: 550; }
+.gr-name > small { flex: 0 1 auto; max-width: 45%; direction: rtl; text-align: left; }
+.gr-file .gr-count, .gr-file .gr-staged { font-size: 12px; color: var(--teal); }
+.gr-file .gr-count { font-variant-numeric: tabular-nums; }
+.gr-file .gr-count i, .gr-file .gr-conflict { color: var(--danger); font-style: normal; }
+.gr-open { border-bottom: 1px solid var(--border); }
+.gr-actions { padding: 6px 10px; justify-content: flex-end; flex-wrap: wrap; gap: 3px; }
+.gr-actions button.accent { margin-inline-start: auto; }
+.gr-patch { background: var(--deep); }
+.gr-patch strong { display: block; padding: 8px 12px; font: 12px/1.6 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+.gr-patch pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 10px 13px; }
+.gr-patch .agent-diff > div { grid-template-columns: 4ch 4ch minmax(0, 1fr); }
+.gr-patch .agent-diff [data-line=hunk] { display: flex; gap: 6px; padding-block: 5px; align-items: center; }
+.gr-patch .agent-diff [data-line=hunk] span { display: none; }
+.gr-patch .agent-diff [data-line=hunk] code { flex: 1; min-width: 0; }
+.gr-patch .agent-diff [data-line=hunk] button { padding: 2px 6px; font-family: -apple-system, sans-serif; flex: none; user-select: none; }
+.gr-apply, .gr-bottom { padding: 10px 13px; background: var(--panel); border-top: 1px solid var(--border); }
+.gr-apply { border-block: 0 1px solid var(--border); font-size: 12px; }
+.gr-apply p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.gr-apply .gr-row { justify-content: flex-end; }
+.gr-bottom .gr-note { padding: 0; }
+.gr-bottom .gr-row { justify-content: space-between; flex-wrap: wrap; margin-top: 6px; }
+.gr-bottom textarea { display: block; resize: vertical; max-height: 100px; width: 100%; background: var(--deep); font-size: 13px; }
+.gr-commit > button { width: 100%; align-items: start; padding: 12px 13px; white-space: normal; }
+.gr-commit + .gr-commit { border-top: 1px solid var(--border); }
+.gr-commit > button span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+.gr-commit svg { margin-top: 3px; color: var(--sub); }
+.gr-commit small { display: block; margin-top: 3px; }
+.gr-commit small code { color: var(--teal); }
+@container review (max-width: 400px) {
+  .gr-name { display: block; }
+  .gr-name > * { display: block; }
+  .gr-name > small { max-width: 100%; }
+  .gr-actions { justify-content: flex-start; }
+  .gr-file { gap: 4px; }
+  .gr-controls { gap: 5px; padding-inline: 9px; }
+  .gr-file > button { gap: 5px; padding-inline-end: 9px; }
+  .gr-controls:has(.gr-branch) .iipark-select { max-width: 42%; }
+}

@@ -1,0 +1,113 @@
+.hire-header h2,
+.hire-option strong,
+.meeting-new h2,
+.meeting-brief b,
+.meeting-guests b,
+.meeting-archives {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hire-header h2 svg,
+.meeting-new h2 svg { color: var(--gold); }
+
+.hire-backdrop { background: #0d0e106b; }
+.hire-header h2, .meeting-new h2 { font-size: 18px; }
+.hire-option strong { font-size: 16px; }
+.hire-option:not(.primary) strong svg { color: var(--light); }
+.hire-dialog textarea { border-radius: 6px; }
+.hire-retired summary { padding: 6px 0; }
+.hire-retired summary svg { margin: 0 6px; color: inherit; }
+.hire-retired summary:hover { color: var(--ink); }
+.quick-actions .primary { white-space: normal; overflow-wrap: anywhere; }
+
+.meeting-new.meeting-create {
+  width: min(882px, 94vw);
+  height: clamp(486px, 68dvh, 600px);
+}
+.meeting-new.meeting-create .iipark-dialog-body {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.14fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0;
+  gap: 0;
+}
+.meeting-brief, .meeting-guests {
+  padding: 18px 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.meeting-brief label { font-weight: 600; }
+.meeting-brief .iipark-field + .iipark-field { margin-top: 16px; }
+.meeting-brief small, .meeting-guests small {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.meeting-brief b svg, .meeting-guests b svg { color: var(--sub); }
+.meeting-brief .meeting-chips button.small {
+  font-weight: 500;
+  max-width: 100%;
+  border-radius: 5px;
+  gap: 6px;
+}
+.meeting-brief button[aria-pressed=false] svg { color: var(--sub); }
+
+.meeting-guests {
+  display: flex;
+  flex-direction: column;
+  border-inline-start: 1px solid var(--border);
+  background: var(--bg);
+  padding-top: 13px;
+}
+.meeting-guests .section-head { flex-wrap: wrap; row-gap: 6px; }
+.meeting-guests .section-head button { color: var(--gold); }
+.meeting-guests > small { margin-bottom: 12px; }
+.meeting-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 9px;
+}
+.meeting-search svg {
+  position: absolute;
+  inset-inline-start: 11px;
+  pointer-events: none;
+  color: var(--sub);
+}
+.meeting-search input {
+  background: var(--deep);
+  width: 100%;
+  padding: 7px 10px 7px 34px;
+}
+.meeting-search:dir(rtl) input { padding: 7px 34px 7px 10px; }
+.meeting-new .meeting-people svg { margin-left: 0; margin-inline-start: auto; }
+.meeting-new .iipark-dialog-foot { flex-wrap: wrap; }
+.meeting-new .iipark-dialog-foot:dir(rtl) :is(.danger, .iipark-select) { margin-right: 0; margin-left: auto; }
+.meeting-new:is(.meeting-create,.meeting-invite) .meeting-people {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  margin: 0 -3px;
+  align-content: start;
+  gap: 4px;
+}
+.meeting-new .meeting-people > small { grid-column: 1 / -1; text-align: center; padding-top: 18px; }
+.meeting-new .meeting-people button {
+  text-align: start;
+  border-color: transparent;
+  gap: 8px;
+  padding: 7px;
+  border-radius: 6px;
+}
+.meeting-new .meeting-people button[aria-pressed=false] { background: transparent; }
+.meeting-new .meeting-people button[aria-pressed=false]:hover { background: var(--panel-hi); }
+.meeting-new .meeting-people button[aria-pressed=true] { background: var(--selected); color: var(--gold); }
+.meeting-new .meeting-people button[aria-pressed=true] small { color: var(--light); }
+.meeting-new .meeting-people button:focus-visible { outline-offset: -1px; }
+.meeting-archives { margin-inline-end: auto; color: var(--light); }
+.meeting-archives button.iipark-select { background: transparent; border-color: transparent; padding-inline-start: 0; }
+.meeting-new.meeting-invite { width: min(540px, 92vw); }
+.meeting-new.meeting-invite .iipark-dialog-body { display: flex; flex-direction: column; gap: 4px; }
+.meeting-invite .meeting-people { max-height: 52dvh; }
+.meeting-new.meeting-archive { width: min(446px, 92vw); }
+.meeting-archive p { font-size: 14px; color: var(--light); }

@@ -1,0 +1,1107 @@
+{
+  "spaceKey": "personal",
+  "seq": 12,
+  "at": 1766510400000,
+  "config": {
+    "schemaVersion": 1,
+    "name": "IIPark工作室",
+    "bossStyle": "lively",
+    "bossName": "我",
+    "bossAvatar": {
+      "v": 1,
+      "skin": 0,
+      "hair": {
+        "style": "fringe",
+        "color": "ink"
+      },
+      "outfit": {
+        "style": "shirt",
+        "color": "navy"
+      },
+      "accessory": "glasses",
+      "hat": null
+    },
+    "ui": {
+      "mode": "office",
+      "sidebarFolded": true,
+      "teamFolded": true,
+      "soundEnabled": false
+    },
+    "createdAt": "2026-12-23T10:00:00.000Z",
+    "bossDeskProps": [
+      {
+        "kind": "lamp",
+        "slot": "desk_left",
+        "variant": 0
+      },
+      {
+        "kind": "trophy",
+        "slot": "desk_right",
+        "variant": 0
+      }
+    ],
+    "bossStyleHistory": []
+  },
+  "layout": {
+    "schemaVersion": 1,
+    "rooms": [
+      {
+        "id": "boss",
+        "kind": "boss_office",
+        "status": "active",
+        "order": 0,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "reception",
+        "kind": "reception",
+        "status": "active",
+        "order": 0,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "meeting-1",
+        "kind": "meeting_room",
+        "status": "reserved_p2",
+        "order": 0,
+        "seats": 8,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "pantry-1",
+        "kind": "pantry",
+        "status": "reserved_p2",
+        "order": 0,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s001",
+        "kind": "studio",
+        "status": "active",
+        "order": 1,
+        "botId": "bot-mina",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s002",
+        "kind": "studio",
+        "status": "active",
+        "order": 2,
+        "botId": "bot-arin",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s003",
+        "kind": "studio",
+        "status": "active",
+        "order": 3,
+        "botId": "bot-lizi",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s004",
+        "kind": "studio",
+        "status": "active",
+        "order": 4,
+        "botId": "bot-ache",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s005",
+        "kind": "studio",
+        "status": "active",
+        "order": 5,
+        "botId": "bot-xiaohe",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s006",
+        "kind": "studio",
+        "status": "active",
+        "order": 6,
+        "botId": "bot-nanxing",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      }
+    ]
+  },
+  "projects": [
+    {
+      "id": "proj-app",
+      "name": "App",
+      "description": "桌面端与移动端界面、交互组件与本地渲染逻辑",
+      "folderPath": "/workspace/iipark-app",
+      "color": "#2563EB",
+      "icon": "monitor"
+    },
+    {
+      "id": "proj-api",
+      "name": "API",
+      "description": "用户鉴权、核心业务接口与数据库迁移服务",
+      "folderPath": "/workspace/iipark-api",
+      "color": "#059669",
+      "icon": "server"
+    },
+    {
+      "id": "proj-design",
+      "name": "Design",
+      "description": "设计令牌、深浅色皮肤变量与像素图标资产",
+      "folderPath": "/workspace/iipark-design",
+      "color": "#D97706",
+      "icon": "palette"
+    },
+    {
+      "id": "proj-docs",
+      "name": "Product Notes",
+      "description": "产品规划与调研备忘（无本地代码目录）",
+      "folderPath": null,
+      "color": "#7C3AED",
+      "icon": "book"
+    }
+  ],
+  "roster": [
+    {
+      "botId": "bot-mina",
+      "name": "小满",
+      "title": "前端工匠",
+      "purpose": "负责界面交互、深浅色主题与窄窗适配。",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bob",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "hoodie",
+          "color": "teal"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "plant",
+          "slot": "desk_left",
+          "variant": 0
+        },
+        {
+          "kind": "trophy",
+          "slot": "desk_right",
+          "variant": 0
+        },
+        {
+          "kind": "poster",
+          "slot": "wall",
+          "variant": 0
+        }
+      ],
+      "studioId": "s001",
+      "preset": "frontend",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 6,
+        "revised": 2,
+        "delivered": 8
+      },
+      "soulBytes": 412,
+      "memoryBytes": 588,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-arin",
+      "name": "阿澄",
+      "title": "全栈组长",
+      "purpose": "拆解跨项目需求、把关契约与并发边界。",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "spiky",
+          "color": "navy"
+        },
+        "outfit": {
+          "style": "shirt",
+          "color": "teal"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "lamp",
+          "slot": "desk_left",
+          "variant": 0
+        },
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s002",
+      "preset": "lead",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 11,
+        "revised": 1,
+        "delivered": 12
+      },
+      "soulBytes": 356,
+      "memoryBytes": 720,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-lizi",
+      "name": "栗子",
+      "title": "后端守门人",
+      "purpose": "负责核心接口、权限校验与数据一致性。",
+      "avatar": {
+        "v": 1,
+        "skin": 1,
+        "hair": {
+          "style": "bun",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "hoodie",
+          "color": "navy"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "lamp",
+          "slot": "desk_left",
+          "variant": 1
+        },
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        },
+        {
+          "kind": "plant",
+          "slot": "floor",
+          "variant": 1
+        }
+      ],
+      "studioId": "s003",
+      "preset": "backend",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 4,
+        "revised": 3,
+        "delivered": 7
+      },
+      "soulBytes": 284,
+      "memoryBytes": 640,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-ache",
+      "name": "阿澈",
+      "title": "测试猎手",
+      "purpose": "负责边界复现与自动化回归验收。",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "buzz",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "overall",
+          "color": "moss"
+        },
+        "accessory": "badge",
+        "hat": "cap"
+      },
+      "deskProps": [
+        {
+          "kind": "figurine",
+          "slot": "desk_left",
+          "variant": 1
+        },
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s004",
+      "preset": "qa",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 3,
+        "revised": 0,
+        "delivered": 4
+      },
+      "soulBytes": 190,
+      "memoryBytes": 310,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-xiaohe",
+      "name": "小禾",
+      "title": "文档写手",
+      "purpose": "整理技术方案、用户指南与中英文产品文案。",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "long",
+          "color": "amber"
+        },
+        "outfit": {
+          "style": "shirt",
+          "color": "rose"
+        },
+        "accessory": "scarf",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "lamp",
+          "slot": "desk_left",
+          "variant": 0
+        },
+        {
+          "kind": "poster",
+          "slot": "wall",
+          "variant": 1
+        }
+      ],
+      "studioId": "s005",
+      "preset": "writer",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 2,
+        "revised": 1,
+        "delivered": 3
+      },
+      "soulBytes": 220,
+      "memoryBytes": 128,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-nanxing",
+      "name": "南星",
+      "title": "调研员",
+      "purpose": "负责源码分析与技术方案对比调研。",
+      "avatar": {
+        "v": 1,
+        "skin": 2,
+        "hair": {
+          "style": "fringe",
+          "color": "plum"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "amber"
+        },
+        "accessory": "glasses",
+        "hat": "beanie"
+      },
+      "deskProps": [
+        {
+          "kind": "figurine",
+          "slot": "desk_left",
+          "variant": 0
+        },
+        {
+          "kind": "poster",
+          "slot": "wall",
+          "variant": 3
+        }
+      ],
+      "studioId": "s006",
+      "preset": "researcher",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 1,
+        "revised": 0,
+        "delivered": 2
+      },
+      "soulBytes": 175,
+      "memoryBytes": 240,
+      "canUndoStyle": false
+    }
+  ],
+  "actors": [
+    {
+      "botId": "secretary",
+      "activity": "idle",
+      "taskCount": 0,
+      "label": "前台待命中",
+      "since": 1766509800000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-mina",
+      "activity": "knocking",
+      "taskId": "task-delivered-1",
+      "taskCount": 2,
+      "label": "深色模式图标适配已完成，待验收",
+      "tone": "green",
+      "since": 1766510100000,
+      "robotCount": 2
+    },
+    {
+      "botId": "bot-arin",
+      "activity": "knocking",
+      "taskId": "task-decision-1",
+      "taskCount": 2,
+      "label": "需要你决定：是否保留旧主题兼容层",
+      "tone": "gold",
+      "since": 1766510200000,
+      "robotCount": 3
+    },
+    {
+      "botId": "bot-lizi",
+      "activity": "knocking",
+      "taskId": "task-approval-1",
+      "taskCount": 1,
+      "label": "等待审批：执行数据库迁移验证脚本",
+      "tone": "red",
+      "since": 1766510260000,
+      "robotCount": 3
+    },
+    {
+      "botId": "bot-ache",
+      "activity": "terminal",
+      "taskId": "task-running-1",
+      "taskCount": 1,
+      "label": "正在运行回归测试套件",
+      "since": 1766510300000,
+      "robotCount": 4
+    },
+    {
+      "botId": "bot-xiaohe",
+      "activity": "blocked",
+      "taskId": "task-interrupted-1",
+      "taskCount": 1,
+      "label": "执行已中断：等待恢复核对",
+      "tone": "red",
+      "since": 1766510180000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-nanxing",
+      "activity": "reading",
+      "taskId": "task-planning-1",
+      "taskCount": 1,
+      "label": "正在梳理跨仓库权限隔离方案",
+      "since": 1766510340000,
+      "robotCount": 2
+    }
+  ],
+  "robots": [
+    {
+      "id": "w:w-mina-1",
+      "botId": "bot-mina",
+      "taskId": "task-running-2",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "调整窄窗接见台断点",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "branch": "feat/audience-layout",
+      "workspaceMode": "shared",
+      "since": 1766510310000
+    },
+    {
+      "id": "w:w-mina-2",
+      "botId": "bot-mina",
+      "taskId": "task-running-2",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "核对深色主题对比度",
+      "state": "queued",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510315000
+    },
+    {
+      "id": "w:w-arin-1",
+      "botId": "bot-arin",
+      "taskId": "task-running-3",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "梳理 API 鉴权接口契约",
+      "state": "running",
+      "tool": "read",
+      "readOnly": true,
+      "branch": "main",
+      "workspaceMode": "shared",
+      "since": 1766510290000
+    },
+    {
+      "id": "w:w-arin-2",
+      "botId": "bot-arin",
+      "taskId": "task-running-3",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "补齐跨项目挂载校验",
+      "state": "queued",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510295000
+    },
+    {
+      "id": "s:sub-arin-1",
+      "botId": "bot-arin",
+      "taskId": "task-running-3",
+      "source": "subagent",
+      "agentType": "codex",
+      "title": "核对历史会话持久化",
+      "state": "running",
+      "tool": "read",
+      "branch": "worktree/arin-sub-1",
+      "workspaceMode": "isolated",
+      "since": 1766510320000
+    },
+    {
+      "id": "w:w-lizi-1",
+      "botId": "bot-lizi",
+      "taskId": "task-approval-1",
+      "source": "worker",
+      "agentType": "antigravity",
+      "title": "执行迁移冒烟检查",
+      "state": "asking",
+      "tool": "shell",
+      "readOnly": false,
+      "branch": "feat/auth-refresh",
+      "workspaceMode": "shared",
+      "since": 1766510250000
+    },
+    {
+      "id": "w:w-lizi-2",
+      "botId": "bot-lizi",
+      "taskId": "task-approval-1",
+      "source": "worker",
+      "agentType": "antigravity",
+      "title": "验证回滚 SQL 幂等性",
+      "state": "queued",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510255000
+    },
+    {
+      "id": "s:nat-lizi-1",
+      "botId": "bot-lizi",
+      "taskId": "task-approval-1",
+      "source": "native",
+      "agentType": "antigravity",
+      "title": "检索索引变更影响表",
+      "state": "running",
+      "tool": "read",
+      "since": 1766510270000
+    },
+    {
+      "id": "w:w-ache-1",
+      "botId": "bot-ache",
+      "taskId": "task-running-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "运行登录回归单测",
+      "state": "running",
+      "tool": "shell",
+      "readOnly": false,
+      "branch": "main",
+      "workspaceMode": "shared",
+      "since": 1766510300000
+    },
+    {
+      "id": "w:w-ache-2",
+      "botId": "bot-ache",
+      "taskId": "task-running-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "检查边界超时用例",
+      "state": "queued",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510305000
+    },
+    {
+      "id": "w:w-ache-3",
+      "botId": "bot-ache",
+      "taskId": "task-running-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "收集覆盖率摘要",
+      "state": "queued",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510308000
+    },
+    {
+      "id": "s:sub-ache-1",
+      "botId": "bot-ache",
+      "taskId": "task-running-1",
+      "source": "subagent",
+      "agentType": "codex",
+      "title": "独立验证脱敏输出",
+      "state": "running",
+      "tool": "shell",
+      "branch": "worktree/qa-redact",
+      "workspaceMode": "isolated",
+      "since": 1766510330000
+    },
+    {
+      "id": "w:w-nanxing-1",
+      "botId": "bot-nanxing",
+      "taskId": "task-planning-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "比对 Codex 与 Agy 只读边界",
+      "state": "queued",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510345000
+    },
+    {
+      "id": "s:nat-nanxing-1",
+      "botId": "bot-nanxing",
+      "taskId": "task-planning-1",
+      "source": "native",
+      "agentType": "codex",
+      "title": "抓取多仓配置参考文档",
+      "state": "running",
+      "tool": "browse",
+      "since": 1766510350000
+    }
+  ],
+  "tasks": [
+    {
+      "taskId": "task-delivered-1",
+      "botId": "bot-mina",
+      "sessionId": "sess-mina-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-design",
+          "access": "read",
+          "mountedBy": "employee",
+          "reason": "对照最新深色设计令牌校对图标颜色"
+        }
+      ],
+      "title": "深色模式图标适配",
+      "state": "delivered",
+      "activity": "knocking",
+      "label": "已完成 18 个图标深色适配与回归检查",
+      "tone": "green",
+      "progress": {
+        "met": 5,
+        "total": 5
+      },
+      "robotCount": 0,
+      "since": 1766510100000,
+      "updatedAt": "2026-12-23T17:55:00.000Z"
+    },
+    {
+      "taskId": "task-running-2",
+      "botId": "bot-mina",
+      "sessionId": "sess-mina-2",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "secretary"
+        }
+      ],
+      "title": "接见台窄窗布局微调",
+      "state": "running",
+      "activity": "typing",
+      "label": "正在修改 968px 以下单栏切换样式",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 2,
+      "since": 1766510310000,
+      "updatedAt": "2026-12-23T17:58:30.000Z"
+    },
+    {
+      "taskId": "task-decision-1",
+      "botId": "bot-arin",
+      "sessionId": "sess-arin-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "secretary"
+        }
+      ],
+      "title": "旧主题兼容层取舍",
+      "state": "decision",
+      "activity": "knocking",
+      "label": "需要你决定是否保留旧主题兼容层",
+      "tone": "gold",
+      "progress": {
+        "met": 3,
+        "total": 6
+      },
+      "robotCount": 0,
+      "since": 1766510200000,
+      "updatedAt": "2026-12-23T17:56:40.000Z"
+    },
+    {
+      "taskId": "task-running-3",
+      "botId": "bot-arin",
+      "sessionId": "sess-arin-2",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-app",
+          "access": "read",
+          "mountedBy": "employee",
+          "reason": "核对客户端刷新令牌重试间隔"
+        }
+      ],
+      "title": "登录态续期联调",
+      "state": "running",
+      "activity": "reading",
+      "label": "正在核对双端续期契约",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 3,
+      "since": 1766510290000,
+      "updatedAt": "2026-12-23T17:58:10.000Z"
+    },
+    {
+      "taskId": "task-approval-1",
+      "botId": "bot-lizi",
+      "sessionId": "sess-lizi-1",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "数据库迁移冒烟验证",
+      "state": "approval",
+      "activity": "knocking",
+      "label": "等待审批执行迁移检查脚本",
+      "tone": "red",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 3,
+      "since": 1766510260000,
+      "updatedAt": "2026-12-23T17:57:40.000Z"
+    },
+    {
+      "taskId": "task-running-1",
+      "botId": "bot-ache",
+      "sessionId": "sess-ache-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "read",
+          "mountedBy": "secretary"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "secretary"
+        }
+      ],
+      "title": "登录接口回归测试补齐",
+      "state": "running",
+      "activity": "terminal",
+      "label": "正在执行回归单测（14/18 通过）",
+      "progress": {
+        "met": 3,
+        "total": 5
+      },
+      "robotCount": 4,
+      "since": 1766510300000,
+      "updatedAt": "2026-12-23T17:58:20.000Z"
+    },
+    {
+      "taskId": "task-interrupted-1",
+      "botId": "bot-xiaohe",
+      "sessionId": "sess-xiaohe-1",
+      "mounts": [],
+      "title": "Phase 1 发布说明草稿",
+      "state": "interrupted",
+      "activity": "blocked",
+      "label": "上次执行中断，继续后先核对已有草稿",
+      "tone": "red",
+      "progress": {
+        "met": 1,
+        "total": 3
+      },
+      "robotCount": 0,
+      "since": 1766510180000,
+      "updatedAt": "2026-12-23T17:56:20.000Z"
+    },
+    {
+      "taskId": "task-planning-1",
+      "botId": "bot-nanxing",
+      "sessionId": "sess-nanxing-1",
+      "mounts": [
+        {
+          "projectId": "proj-docs",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "跨仓库只读沙箱方案调研",
+      "state": "planning",
+      "activity": "planning",
+      "label": "正在制定调研维度与验证标准",
+      "robotCount": 2,
+      "since": 1766510340000,
+      "updatedAt": "2026-12-23T17:59:00.000Z"
+    }
+  ],
+  "recentCompleted": [
+    {
+      "taskId": "task-completed-prev-1",
+      "botId": "bot-arin",
+      "sessionId": "sess-arin-prev",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "鉴权中间件超时配置整理",
+      "state": "delivered",
+      "activity": "idle",
+      "label": "已完成交付并获 BOSS 认可",
+      "progress": {
+        "met": 3,
+        "total": 3
+      },
+      "robotCount": 0,
+      "since": 1766509000000,
+      "updatedAt": "2026-12-23T17:10:00.000Z"
+    }
+  ],
+  "queue": [
+    {
+      "id": "task-approval-1",
+      "kind": "approval",
+      "tone": "red",
+      "taskIds": [
+        "task-approval-1"
+      ],
+      "botIds": [
+        "bot-lizi"
+      ],
+      "count": 1,
+      "blockKey": "approval:run-migration-check",
+      "title": "数据库迁移冒烟验证",
+      "summary": "需要确认执行本地迁移检查脚本，作用域为当前测试库。",
+      "since": "2026-12-23T17:57:40.000Z",
+      "updatedAt": "2026-12-23T17:57:40.000Z"
+    },
+    {
+      "id": "task-interrupted-1",
+      "kind": "interrupted",
+      "tone": "red",
+      "taskIds": [
+        "task-interrupted-1"
+      ],
+      "botIds": [
+        "bot-xiaohe"
+      ],
+      "count": 1,
+      "blockKey": "interrupted:env-closed",
+      "title": "Phase 1 发布说明草稿",
+      "summary": "上次执行中断，继续后我会先核对已有成果。",
+      "since": "2026-12-23T17:56:20.000Z",
+      "updatedAt": "2026-12-23T17:56:20.000Z"
+    },
+    {
+      "id": "task-decision-1",
+      "kind": "decision",
+      "tone": "gold",
+      "taskIds": [
+        "task-decision-1"
+      ],
+      "botIds": [
+        "bot-arin"
+      ],
+      "count": 1,
+      "title": "旧主题兼容层取舍",
+      "summary": "是否保留旧主题 CSS 变量兼容层，还是直接切换到新 Design Token？",
+      "since": "2026-12-23T17:56:40.000Z",
+      "updatedAt": "2026-12-23T17:56:40.000Z"
+    },
+    {
+      "id": "task-delivered-1",
+      "kind": "delivered",
+      "tone": "green",
+      "taskIds": [
+        "task-delivered-1"
+      ],
+      "botIds": [
+        "bot-mina"
+      ],
+      "count": 1,
+      "title": "深色模式图标适配",
+      "summary": "已完成 18 个图标的深色模式适配，附对比截图与单元测试证据。",
+      "since": "2026-12-23T17:55:00.000Z",
+      "updatedAt": "2026-12-23T17:55:00.000Z"
+    }
+  ],
+  "capacity": {
+    "jobs": {
+      "used": 3,
+      "max": 3
+    },
+    "workers": {
+      "used": 3,
+      "max": 3
+    }
+  },
+  "secretary": {
+    "id": "secretary",
+    "name": "林汐",
+    "title": "首席秘书",
+    "avatar": {
+      "v": 1,
+      "skin": 0,
+      "hair": {
+        "style": "bun",
+        "color": "ink"
+      },
+      "outfit": {
+        "style": "shirt",
+        "color": "teal"
+      },
+      "accessory": "badge",
+      "hat": null
+    },
+    "config": {
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "reasoningEffort": "medium",
+      "serviceTier": "default"
+    },
+    "soulBytes": 210,
+    "memoryBytes": 160,
+    "busyThreads": 0
+  },
+  "threads": [
+    {
+      "id": "thread-1",
+      "title": "登录态续期与跨项目回归",
+      "config": null,
+      "updatedAt": "2026-12-23T17:58:00.000Z",
+      "lastText": "已整理跨项目派发建议，请确认后开始执行。",
+      "pending": false,
+      "openCards": 1
+    },
+    {
+      "id": "thread-2",
+      "title": "扩充后端测试人手",
+      "config": {
+        "agentType": "antigravity",
+        "modelId": "gemini-3-pro",
+        "reasoningEffort": "high",
+        "serviceTier": "default"
+      },
+      "updatedAt": "2026-12-23T17:45:00.000Z",
+      "lastText": "栗子和阿澈当前都已满载，建议招聘一位专职接口回归工程师。",
+      "pending": false,
+      "openCards": 1
+    },
+    {
+      "id": "thread-3",
+      "title": "@小满 接见台窄窗微调",
+      "config": null,
+      "updatedAt": "2026-12-23T17:40:00.000Z",
+      "lastText": "已直接派发给小满。",
+      "pending": false,
+      "openCards": 0
+    }
+  ],
+  "recentSoul": [
+    {
+      "id": "patch-1",
+      "target": "soul",
+      "botId": "bot-mina",
+      "taskId": "task-delivered-1",
+      "feedbackId": "fb-100",
+      "at": "2026-12-23T17:20:00.000Z",
+      "scope": "employee",
+      "status": "applied",
+      "op": "upsert",
+      "entry": {
+        "key": "dark-contrast",
+        "section": "quality",
+        "text": "深色模式下图标描边与背景对比度不低于 WCAG AA"
+      },
+      "beforeSha": "sha-soul-001",
+      "afterSha": "sha-soul-002",
+      "snapshot": "soul-2026-12-23T17-20-00Z.md"
+    },
+    {
+      "id": "patch-2",
+      "target": "memory",
+      "botId": "bot-arin",
+      "taskId": "task-decision-1",
+      "feedbackId": "fb-101",
+      "at": "2026-12-23T17:30:00.000Z",
+      "scope": "employee",
+      "status": "applied",
+      "op": "upsert",
+      "entry": {
+        "key": "token-entry",
+        "section": "project",
+        "text": "设计变量统一出口位于 packages/tokens/src/theme.css",
+        "projectId": "proj-design"
+      },
+      "beforeSha": "sha-mem-001",
+      "afterSha": "sha-mem-002",
+      "snapshot": "memory-2026-12-23T17-30-00Z.md"
+    },
+    {
+      "id": "patch-3",
+      "botId": "bot-lizi",
+      "taskId": "task-approval-1",
+      "feedbackId": "fb-102",
+      "at": "2026-12-23T17:35:00.000Z",
+      "scope": "employee",
+      "status": "skipped",
+      "skipReason": "one_off"
+    }
+  ]
+}

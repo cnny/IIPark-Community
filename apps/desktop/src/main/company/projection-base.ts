@@ -1,0 +1,951 @@
+import { isDeliveryState } from '../../shared/employees.js'
+import { redactSecretsInText } from '@iipark/protocol'
+import {
+  SECRETARY_ID,
+  type ActorActivity,
+  type ActorState,
+  type CompanyCapacity,
+  type CompanyConfig,
+  type CompanyLayout,
+  type CompanyProjectEntry,
+  type CompanyStreamEvent,
+  type EscalationItem,
+  type EscalationTone,
+  type MeetingMessage,
+  type MeetingSummary,
+  type Pulse,
+  type RobotState,
+  type RosterEntry,
+  type SecretaryCard,
+  type SecretaryEntry,
+  type SecretaryMessage,
+  type SecretaryThreadSummary,
+  type SoulPatchEvent,
+  type TaskDetail,
+  type TaskSummary
+} from '../../shared/company.js'
+import {
+  RATE_LIMIT_RE,
+  activityForTool,
+  classifyTool
+} from '../../shared/company-logic.js'
+import type { AgentStreamEvent, LocalSession } from '../../shared/types.js'
+import { botConversations, collectChatRobots, subagentRobotState } from './robot-trace.js'
+import { chatSummary, pendingChatPrompts } from './task-detail.js'
+
+const FRAME_COALESCE_MS = 150
+const RECENT_COMPLETED_WINDOW_MS = 24 * 60 * 60 * 1000
+const MAX_RECENT_COMPLETED_PER_BOT = 5
+const LIVE_RING_LIMIT = 20
+const ACTIVITY_PRIORITY: Record<ActorActivity, number> = {
+  knocking: 100,
+  blocked: 90,
+  rate_limited: 88,
+  typing: 75,
+  terminal: 74,
+  reading: 73,
+  browsing: 72,
+  talking: 71,
+  thinking: 70,
+  reviewing: 65,
+  planning: 64,
+  queued: 50,
+  waiting_reply: 40,
+  paused: 30,
+  reflecting: 20,
+  idle: 0
+}
+
+const TONE_PRIORITY: Record<EscalationTone, number> = {
+  red: 3,
+  gold: 2,
+  green: 1
+}
+
+function truncate(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+}
+
+function parseRetryAt(error: string, now: number): number {
+  const m = /(\d+)\s*(?:s|sec|secs|second|seconds|秒)/i.exec(error)
+  const seconds = m ? Math.max(5, Math.min(3600, Number(m[1]))) : 60
+  return now + seconds * 1000
+}
+
+function taskPriorityScore(task: TaskSummary): number {
+  const base = ACTIVITY_PRIORITY[task.activity] * 10
+  const toneBonus = task.tone ? TONE_PRIORITY[task.tone] : 0
+  return base + toneBonus
+}
+
+function isLiveRobot(state: RobotState['state']): boolean {
+  return state === 'queued' || state === 'running' || state === 'asking'
+}
+
+function shallowEqualJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function cloneSummary(t: TaskSummary): TaskSummary {
+  return {
+    ...t,
+    mounts: t.mounts.map(m => ({ ...m })),
+    ...(t.progress ? { progress: { ...t.progress } } : {})
+  }
+}
+
+interface SessionOwner {
+  botId: string
+  taskId: string
+  subagentId?: string
+}
+
+interface MicroOverride {
+  activity: ActorActivity
+  label?: string
+  retryAt?: number
+}
+
+interface TurnActivity {
+  activity: ActorActivity
+  thought?: string
+  blockKey?: string
+}
+
+function thinkingUpdate(
+  previous: TurnActivity | undefined,
+  event: Extract<AgentStreamEvent, { type: 'thinking_delta' | 'text_delta' }>
+): TurnActivity {
+  const displayable = event.type === 'thinking_delta' ? event.summary === true : event.commentary === true
+  if (!displayable) return { activity: 'thinking' }
+  const blockKey = JSON.stringify([event.sessionId, event.messageId, event.subagentId, event.type, event.blockId])
+  const prefix = previous?.blockKey === blockKey ? previous.thought ?? '' : ''
+  const thought = redactSecretsInText(prefix + event.delta)
+  return { activity: 'thinking', blockKey, thought: thought.slice(-512) }
+}
+
+function thoughtPreview(micro: TurnActivity): string | undefined {
+  const text = micro.thought?.replace(/\s+/g, ' ').trim()
+  return text && text.length > 160 ? '…' + text.slice(-159) : text || undefined
+}
+
+export interface ProjectionOptions {
+  onNewRequest?: () => void
+  spaceKey: string
+  emit: (event: CompanyStreamEvent) => void
+  now?: () => number
+  frameWindowMs?: number
+}
+
+export class CompanyRuntimeProjectionBase {
+  protected readonly spaceKey: string
+  private readonly onNewRequest?: () => void
+  protected readonly emit: (event: CompanyStreamEvent) => void
+  private readonly now: () => number
+  private readonly frameWindowMs: number
+
+  private seq = 0
+  private visible = false
+  protected disposed = false
+
+  private sessionOwners = new Map<string, SessionOwner>()
+  private subagentSessionOwners = new Map<string, SessionOwner>()
+  private microByTask = new Map<string, MicroOverride>()
+  // Worker tool calls belong to their own activity trace.
+  private employeeTurns = new Map<string, TurnActivity & {
+    botId: string; taskId: string; since: number
+  }>()
+  private liveRings = new Map<string, TaskDetail['live']>()
+
+  private actors = new Map<string, ActorState>()
+  private robots = new Map<string, RobotState>()
+  private tasks = new Map<string, TaskSummary>()
+  private recentCompleted: TaskSummary[] = []
+  private chatPrompts = new Map<string, EscalationItem[]>()
+  private capacity: CompanyCapacity = {
+    jobs: { used: 0, max: null },
+    workers: { used: 0, max: null }
+  }
+  private secretaryBusyThreads = 0
+
+  // Coalesced canvas-only frame buffers (strictly decoupled from business `tasks` events).
+  private dirtyActors = new Set<string>()
+  private dirtyRobots = new Set<string>()
+  private dirtyGone = new Set<string>()
+  private pendingNextGone = new Set<string>()
+  private pendingPulses: Pulse[] = []
+  private frameTimer: ReturnType<typeof setTimeout> | null = null
+
+  constructor(opts: ProjectionOptions) {
+    this.spaceKey = opts.spaceKey
+    this.emit = opts.emit
+    this.onNewRequest = opts.onNewRequest
+    this.now = opts.now ?? (() => Date.now())
+    this.frameWindowMs = opts.frameWindowMs ?? FRAME_COALESCE_MS
+
+    this.actors.set(SECRETARY_ID, {
+      botId: SECRETARY_ID,
+      activity: 'idle',
+      taskCount: 0,
+      label: '',
+      since: this.now(),
+      robotCount: 0
+    })
+  }
+
+  public currentSeq(): number {
+    return this.seq
+  }
+
+  protected nextSeq(): number {
+    this.seq += 1
+    return this.seq
+  }
+
+  // Pure read-only accessors (NEVER mutate state or emit events).
+  public getActors(): ActorState[] {
+    return Array.from(this.actors.values(), a => this.visibleActor(a))
+  }
+
+  public getRobots(): RobotState[] {
+    return Array.from(this.robots.values(), r => ({ ...r }))
+  }
+
+  public getTasks(): TaskSummary[] {
+    return Array.from(this.tasks.values(), cloneSummary)
+  }
+
+  public getRecentCompleted(): TaskSummary[] {
+    return this.recentCompleted.map(cloneSummary)
+  }
+
+  public getQueue(): EscalationItem[] {
+    const chats = [...this.chatPrompts.values()].flat()
+    const items = chats.sort((a, b) =>
+      Number(b.kind === 'approval') - Number(a.kind === 'approval') || a.since.localeCompare(b.since))
+    return structuredClone(items)
+  }
+
+  private emitQueue(): void {
+    this.emit({
+      type: 'queue', spaceKey: this.spaceKey, seq: this.nextSeq(),
+      queue: this.getQueue(), capacity: this.getCapacity()
+    })
+  }
+
+  /** Read the same pending blocks that the originating conversation answers. */
+  private syncChatPrompts(branch: readonly LocalSession[]): boolean {
+    const chat = branch[0]!
+    const botId = chat.employeeChatBotId!
+    const pending = new Map<string, EscalationItem>()
+    for (const { session, message, prompt } of pendingChatPrompts(branch)) {
+      const promptId = prompt.type === 'approval' ? prompt.approvalId : prompt.questionId
+      const id = `chat:${session.id}:${prompt.type}:${promptId}`
+      pending.set(id, {
+        id, source: 'chat', sessionId: session.id, chatSessionId: chat.id, sessionTitle: session.title,
+        promptId, prompt: structuredClone(prompt),
+        kind: 'approval', tone: prompt.type === 'approval' ? 'red' : 'gold',
+        botIds: [botId], count: 1, title: prompt.title || session.title,
+        summary: prompt.type === 'approval' ? prompt.summary : prompt.question,
+        since: message.createdAt, updatedAt: message.createdAt
+      })
+    }
+    const hasPrompt = pending.size > 0
+    // Only actionable requests and explicit item reports belong in reception.
+    // A chat unread counter changes independently, even while workers are still running.
+    for (const item of chat.workItems ?? []) {
+      const common = {
+        source: 'chat' as const, sessionId: chat.id, chatSessionId: chat.id, sessionTitle: chat.title,
+        workItemId: item.id, doneMeans: item.doneMeans, botIds: [botId], title: item.title,
+        count: 1, summary: item.note ?? '', since: item.updatedAt, updatedAt: item.updatedAt
+      }
+      if (item.status === 'needs_you') for (const question of item.questions) {
+        pending.set(question.questionId, {
+          ...common, id: question.questionId, promptId: question.questionId, prompt: structuredClone(question),
+          tone: 'gold', kind: 'approval'
+        })
+      }
+      if (item.noticeId && (item.status === 'done' || item.status === 'needs_you')) {
+        pending.set(item.noticeId, {
+          ...common, id: item.noticeId, anchorMessageId: item.anchorMessageId,
+          deliveryItemVersion: item.status === 'done' ? item.version : undefined,
+          kind: 'delivered', tone: item.status === 'done' ? 'green' : 'gold'
+        })
+      }
+    }
+    if (pending.size) this.chatPrompts.set(chat.id, [...pending.values()])
+    return hasPrompt
+  }
+
+  public getCapacity(): CompanyCapacity {
+    return { jobs: { ...this.capacity.jobs }, workers: { ...this.capacity.workers } }
+  }
+
+  public getLiveEvents(taskId: string): TaskDetail['live'] {
+    return (this.liveRings.get(taskId) ?? []).map(item => ({ ...item }))
+  }
+
+  public setPresence(visible: boolean): void {
+    if (this.disposed || this.visible === visible) return
+    this.visible = visible
+    if (!visible) {
+      if (this.frameTimer) {
+        clearTimeout(this.frameTimer)
+        this.frameTimer = null
+      }
+      this.clearFrameBuffers()
+      return
+    }
+    // Returning to visible canvas: flush stale terminal/orphaned robots cleanly.
+    let needFrame = false
+    if (this.pendingNextGone.size > 0) {
+      for (const id of this.pendingNextGone) {
+        this.robots.delete(id)
+        this.dirtyGone.add(id)
+        needFrame = true
+      }
+      this.pendingNextGone.clear()
+    }
+    for (const [id, robot] of this.robots) {
+      if (!this.tasks.has(robot.taskId) || !isLiveRobot(robot.state)) {
+        this.robots.delete(id)
+        this.dirtyGone.add(id)
+        needFrame = true
+      }
+    }
+    if (needFrame) this.scheduleFrame()
+  }
+
+  public setSecretaryBusyThreads(busyThreads: number): void {
+    if (this.secretaryBusyThreads === busyThreads) return
+    this.secretaryBusyThreads = busyThreads
+    const prev = this.actors.get(SECRETARY_ID)
+    const activity: ActorActivity = busyThreads > 0 ? 'thinking' : 'idle'
+    this.upsertActor({
+      botId: SECRETARY_ID,
+      activity,
+      taskCount: busyThreads,
+      label: '',
+      since: prev && prev.activity === activity ? prev.since : this.now(),
+      robotCount: 0
+    })
+  }
+
+  public emitRoster(payload: {
+    roster: RosterEntry[]
+    layout: CompanyLayout
+    config?: CompanyConfig
+    projects?: CompanyProjectEntry[]
+    secretary?: SecretaryEntry
+  }): void {
+    if (this.disposed) return
+    this.emit({
+      type: 'roster',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      roster: payload.roster,
+      layout: payload.layout,
+      ...(payload.config ? { config: payload.config } : {}),
+      ...(payload.projects !== undefined ? { projects: payload.projects } : {}),
+      ...(payload.secretary ? { secretary: payload.secretary } : {})
+    })
+  }
+
+  public emitSoul(event: SoulPatchEvent): void {
+    if (this.disposed) return
+    this.emit({
+      type: 'soul',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      event
+    })
+  }
+
+  public emitSecretary(payload: {
+    thread: SecretaryThreadSummary
+    message?: SecretaryMessage
+    card?: SecretaryCard
+  }): void {
+    if (this.disposed) return
+    this.emit({
+      type: 'secretary',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      thread: payload.thread,
+      ...(payload.message ? { message: payload.message } : {}),
+      ...(payload.card ? { card: payload.card } : {})
+    })
+  }
+
+  public emitMeeting(payload: {
+    meeting: MeetingSummary
+    message?: MeetingMessage
+  }): void {
+    if (this.disposed) return
+    this.emit({
+      type: 'meeting',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      meeting: payload.meeting,
+      ...(payload.message ? { message: payload.message } : {})
+    })
+  }
+
+  public syncBotSessions(sessions: readonly LocalSession[], activeBotIds: string[], emitEvents = true): void {
+    if (this.disposed) return
+    const ts = this.now()
+    const previousQueue = this.getQueue()
+    const active = new Set(activeBotIds)
+    const liveRobots = new Set<string>()
+    const changed: TaskSummary[] = []
+    const ongoing = new Map<string, TaskSummary>()
+    const recent = new Map<string, TaskSummary[]>()
+    this.sessionOwners.clear()
+    this.subagentSessionOwners.clear()
+    this.chatPrompts.clear()
+    for (const [id, branch] of botConversations(sessions)) {
+      const chat = branch[0]!
+      const botId = chat.employeeChatBotId!
+      if (!active.has(botId) || chat.spaceKey !== this.spaceKey) continue
+      this.sessionOwners.set(id, { botId, taskId: id })
+      for (const session of branch) {
+        const subagentId = session.subagentMeta?.subagentId
+        if (subagentId) this.subagentSessionOwners.set(session.id, { botId, taskId: id, subagentId })
+      }
+      const robots = collectChatRobots(branch)
+      for (const robot of robots) {
+        if (!isLiveRobot(robot.state)) continue
+        const prev = this.robots.get(robot.robotId)
+        this.pendingNextGone.delete(robot.robotId)
+        liveRobots.add(robot.robotId)
+        this.upsertRobot({
+          id: robot.robotId, botId, taskId: id, source: robot.source,
+          agentType: robot.agentType, title: truncate(robot.title, 32), state: robot.state,
+          ...(prev?.tool && { tool: prev.tool }),
+          ...(robot.branch && { branch: robot.branch, workspaceMode: 'isolated' as const }),
+          since: prev?.state === robot.state ? prev.since : ts
+        }, emitEvents)
+      }
+      const summary = chatSummary(branch, robots, this.syncChatPrompts(branch))
+      if (summary.state === 'idle' || summary.state === 'cancelled') continue
+      if (isDeliveryState(summary.state)) {
+        // Ordinary conversation is not a completed work item.
+        if (ts - Date.parse(summary.updatedAt) <= RECENT_COMPLETED_WINDOW_MS) {
+          const list = recent.get(botId) ?? []
+          list.push(summary)
+          recent.set(botId, list)
+        }
+        continue
+      }
+      const prev = this.tasks.get(id)
+      const micro = summary.state === 'running' ? this.microByTask.get(id) : undefined
+      if (micro) {
+        summary.activity = micro.activity
+        if (micro.label) summary.label = truncate(micro.label, 40)
+      }
+      if (prev && prev.activity === summary.activity && prev.state === summary.state) summary.since = prev.since
+      ongoing.set(id, summary)
+      if (!shallowEqualJson(prev, summary)) changed.push(cloneSummary(summary))
+    }
+    for (const id of this.robots.keys()) {
+      if (liveRobots.has(id) || this.pendingNextGone.has(id)) continue
+      this.robots.delete(id)
+      this.dirtyRobots.delete(id)
+      if (emitEvents) this.dirtyGone.add(id)
+    }
+    const goneTasks = [...this.tasks.keys()].filter(id => !ongoing.has(id))
+    this.tasks = ongoing
+    for (const id of goneTasks) this.microByTask.delete(id)
+    for (const id of this.liveRings.keys()) if (!this.sessionOwners.has(id)) this.liveRings.delete(id)
+    const newest = (a: TaskSummary, b: TaskSummary) => b.updatedAt.localeCompare(a.updatedAt)
+    const completed = [...recent.values()].flatMap(list => list.sort(newest).slice(0, MAX_RECENT_COMPLETED_PER_BOT)).sort(newest)
+    const recentChanged = !shallowEqualJson(this.recentCompleted, completed)
+    this.recentCompleted = completed
+    if (emitEvents && (changed.length || goneTasks.length || recentChanged)) {
+      this.emit({
+        type: 'tasks', spaceKey: this.spaceKey, seq: this.nextSeq(), tasks: changed,
+        ...(goneTasks.length && { goneTasks }),
+        ...(recentChanged && { recentCompleted: this.getRecentCompleted() })
+      })
+    }
+    for (const botId of activeBotIds) {
+      const rows = [...ongoing.values()].filter(row => row.botId === botId)
+      const top = rows.sort((a, b) => taskPriorityScore(b) - taskPriorityScore(a))[0]
+      const activity = top?.activity ?? 'idle'
+      const prev = this.actors.get(botId)
+      this.upsertActor({
+        botId, activity, taskId: top?.taskId, taskCount: rows.length, label: top?.label ?? '', tone: top?.tone,
+        since: prev?.activity === activity && prev.taskId === top?.taskId ? prev.since : ts,
+        robotCount: rows.reduce((n, row) => n + row.robotCount, 0)
+      }, emitEvents)
+    }
+    for (const id of this.actors.keys()) {
+      if (id === SECRETARY_ID || active.has(id)) continue
+      this.actors.delete(id)
+      this.dirtyActors.delete(id)
+    }
+    for (const id of this.employeeTurns.keys()) if (!this.sessionOwners.has(id)) this.employeeTurns.delete(id)
+    const capacity = {
+      jobs: { used: [...ongoing.values()].filter(row => row.state === 'running').length, max: null },
+      workers: { used: liveRobots.size, max: null }
+    }
+    const queue = this.getQueue()
+    const queueChanged = !shallowEqualJson(previousQueue, queue)
+    const capacityChanged = !shallowEqualJson(this.capacity, capacity)
+    this.capacity = capacity
+    if (emitEvents && (queueChanged || capacityChanged)) {
+      this.emitQueue()
+      if (queueChanged) {
+        for (const item of [...previousQueue, ...queue]) this.dirtyActors.add(item.botIds[0]!)
+        if (queue.some(item => !previousQueue.some(old => old.id === item.id))) this.onNewRequest?.()
+      }
+    }
+    if (emitEvents) this.scheduleFrame()
+  }
+
+  public onEmployeeActivity(botId: string, sessionId: string, event: AgentStreamEvent | null): void {
+    if (this.disposed || (event && 'subagentId' in event && event.subagentId)) return
+    const previous = this.employeeTurns.get(sessionId)
+    let update: TurnActivity | undefined
+    switch (event?.type) {
+      case undefined:
+      case 'turn_completed':
+      case 'turn_failed':
+      case 'approval_requested':
+      case 'ask_question_requested':
+        if (!previous) return
+        break
+      case 'approval_resolved':
+      case 'ask_question_resolved':
+        if (event.sessionStatus !== 'running') return
+        update = { activity: 'thinking' }
+        break
+      case 'turn_preparing':
+      case 'turn_started':
+        update = { activity: 'thinking' }
+        break
+      case 'thinking_delta':
+        update = thinkingUpdate(previous, event)
+        break
+      case 'text_delta':
+        update = event.commentary ? thinkingUpdate(previous, event) : { activity: 'talking' }
+        break
+      case 'file_changed':
+        update = { activity: 'typing' }
+        break
+      case 'tool_call_started':
+        update = { activity: activityForTool(classifyTool(event.name, event.kind)) }
+        break
+      default:
+        return
+    }
+    if (previous && previous.activity === update?.activity && previous.thought === update.thought &&
+      previous.blockKey === update.blockKey) return
+    this.employeeTurns.delete(sessionId)
+    if (update && this.actors.has(botId)) {
+      this.employeeTurns.set(sessionId, {
+        ...update, botId, taskId: sessionId, since: previous?.activity === update.activity ? previous.since : this.now()
+      })
+    }
+    this.dirtyActors.add(botId)
+    this.scheduleFrame()
+  }
+
+  private visibleActor(actor: ActorState): ActorState {
+    let current
+    for (const turn of this.employeeTurns.values()) {
+      if (turn.botId === actor.botId) current = turn
+    }
+    for (const items of this.chatPrompts.values()) {
+      const item = items.find(i => i.kind === 'approval') ?? items[0]
+      if (item?.botIds[0] === actor.botId && (!current || item.kind === 'approval')) {
+        return { ...actor, activity: 'knocking', label: item.title, tone: item.tone, taskId: item.chatSessionId, since: Date.parse(item.since) }
+      }
+    }
+    if (!current) return { ...actor }
+    const task = this.tasks.get(current.taskId)
+    return {
+      ...actor,
+      taskId: current.taskId,
+      label: task?.label ?? '',
+      tone: task?.tone,
+      activity: current.activity,
+      since: current.since,
+      thought: thoughtPreview(current)
+    }
+  }
+
+  public onAgentEvent(event: AgentStreamEvent): void {
+    if (this.disposed) return
+    const owner =
+      ('sessionId' in event && event.sessionId
+        ? (this.sessionOwners.get(event.sessionId) ?? this.subagentSessionOwners.get(event.sessionId))
+        : undefined) ??
+      (event.rootSessionId ? this.sessionOwners.get(event.rootSessionId) : undefined) ??
+      (event.parentSessionId ? this.sessionOwners.get(event.parentSessionId) : undefined)
+    if (!owner) return
+
+    const ts = this.now()
+    const { botId, taskId } = owner
+    const subId = ('subagentId' in event && event.subagentId ? event.subagentId : undefined) ?? owner.subagentId
+    const robotId = subId ? `s:${subId}` : undefined
+    const task = this.tasks.get(taskId)
+    const canApplyMicro = task?.state === 'running'
+
+    switch (event.type) {
+      case 'thinking_delta': {
+        if (canApplyMicro) this.setTaskMicro(taskId, botId, { activity: 'thinking' }, ts)
+        const ring = this.liveRings.get(taskId)
+        if (!ring || ring.at(-1)?.kind !== 'thinking') {
+          this.pushLive(taskId, { at: ts, kind: 'thinking', title: 'Thinking…', ...(robotId ? { robotId } : {}) })
+        }
+        break
+      }
+      case 'text_delta': {
+        if (canApplyMicro) this.setTaskMicro(taskId, botId, { activity: event.commentary ? 'thinking' : 'talking' }, ts)
+        break
+      }
+      case 'tool_call_started': {
+        const tool = classifyTool(event.name, event.kind)
+        const title = truncate(redactSecretsInText(event.title || event.name), 80)
+        if (canApplyMicro) this.setTaskMicro(taskId, botId, { activity: activityForTool(tool), label: title }, ts)
+        if (robotId) {
+          const robot = this.robots.get(robotId)
+          if (robot && isLiveRobot(robot.state)) this.upsertRobot({ ...robot, tool }, true)
+        }
+        this.pushLive(taskId, { at: ts, kind: tool, title, status: 'running', ...(robotId ? { robotId } : {}) })
+        break
+      }
+      case 'tool_call_completed': {
+        const failed = event.status === 'failed' || (event.exitCode != null && event.exitCode !== 0)
+        if (this.visible) {
+          this.pendingPulses.push({ botId, ...(robotId ? { robotId } : {}), kind: failed ? 'tool_fail' : 'tool_ok', n: 1 })
+        }
+        const ring = this.liveRings.get(taskId)
+        if (ring) {
+          for (let i = ring.length - 1; i >= 0; i--) {
+            if (ring[i]!.status === 'running' && ring[i]!.robotId === robotId) {
+              ring[i] = { ...ring[i]!, status: failed ? 'failed' : 'completed' }
+              break
+            }
+          }
+        }
+        this.scheduleFrame()
+        break
+      }
+      case 'file_changed': {
+        const title = truncate(redactSecretsInText(`${event.change.kind} ${event.change.path}`), 80)
+        if (canApplyMicro) this.setTaskMicro(taskId, botId, { activity: 'typing', label: title }, ts)
+        if (robotId) {
+          const robot = this.robots.get(robotId)
+          if (robot && isLiveRobot(robot.state)) this.upsertRobot({ ...robot, tool: 'edit' }, true)
+        }
+        if (this.visible) {
+          this.pendingPulses.push({ botId, ...(robotId ? { robotId } : {}), kind: 'file', n: 1 })
+        }
+        this.pushLive(taskId, { at: ts, kind: 'edit', title, status: 'completed', ...(robotId ? { robotId } : {}) })
+        this.scheduleFrame()
+        break
+      }
+      case 'subagent_updated': {
+        const agent = event.agent
+        const subRobotId = `s:${agent.id}`
+        const mapped = subagentRobotState(agent.status)
+        const existing = this.robots.get(subRobotId)
+        if (mapped === 'gone') {
+          if (agent.childSessionId) this.subagentSessionOwners.delete(agent.childSessionId)
+          if (existing) {
+            this.robots.delete(subRobotId)
+            this.dirtyRobots.delete(subRobotId)
+            this.pendingNextGone.delete(subRobotId)
+            this.dirtyGone.add(subRobotId)
+            this.refreshRobotCounts(botId, taskId)
+          }
+          break
+        }
+        if (mapped === 'done' || mapped === 'failed') {
+          if (agent.childSessionId) this.subagentSessionOwners.delete(agent.childSessionId)
+          if (existing && isLiveRobot(existing.state)) {
+            if (this.visible) {
+              this.robots.set(subRobotId, { ...existing, state: mapped })
+              this.dirtyRobots.add(subRobotId)
+              this.pendingNextGone.add(subRobotId)
+              this.scheduleFrame()
+            } else {
+              this.robots.delete(subRobotId)
+            }
+            this.refreshRobotCounts(botId, taskId)
+          } else if (!existing && mapped === 'failed' && this.visible) {
+            this.robots.set(subRobotId, {
+              id: subRobotId,
+              botId,
+              taskId,
+              source: agent.source === 'iipark' ? 'subagent' : 'native',
+              ...(agent.agentType ? { agentType: agent.agentType } : {}),
+              title: truncate(agent.title || agent.role || agent.id, 32),
+              state: 'failed',
+              ...(agent.worktreeBranch ? { branch: agent.worktreeBranch, workspaceMode: 'isolated' as const } : {}),
+              since: ts
+            })
+            this.dirtyRobots.add(subRobotId)
+            this.pendingNextGone.add(subRobotId)
+            this.scheduleFrame()
+          }
+          break
+        }
+        if (agent.childSessionId) {
+          this.subagentSessionOwners.set(agent.childSessionId, { botId, taskId, subagentId: agent.id })
+        }
+        const nextSub: RobotState = {
+          id: subRobotId,
+          botId,
+          taskId,
+          source: agent.source === 'iipark' ? 'subagent' : 'native',
+          ...(agent.agentType ? { agentType: agent.agentType } : {}),
+          title: truncate(agent.title || agent.role || agent.id, 32),
+          state: mapped,
+          ...(existing?.tool ? { tool: existing.tool } : {}),
+          ...(agent.worktreeBranch ? { branch: agent.worktreeBranch, workspaceMode: 'isolated' as const } : {}),
+          since: existing && existing.state === mapped ? existing.since : ts
+        }
+        this.upsertRobot(nextSub, true)
+        this.refreshRobotCounts(botId, taskId)
+        break
+      }
+      case 'approval_requested':
+      case 'ask_question_requested': {
+        if (canApplyMicro) this.setTaskMicro(taskId, botId, { activity: 'thinking' }, ts)
+        if (robotId) {
+          const robot = this.robots.get(robotId)
+          if (robot && isLiveRobot(robot.state)) this.upsertRobot({ ...robot, state: 'asking' }, true)
+        }
+        break
+      }
+      case 'turn_completed': {
+        if (event.sessionStatus === 'waiting_approval') break
+        this.microByTask.delete(taskId)
+        if (robotId) {
+          const robot = this.robots.get(robotId)
+          if (robot && isLiveRobot(robot.state)) {
+            if (this.visible) {
+              this.robots.set(robotId, { ...robot, state: 'done' })
+              this.dirtyRobots.add(robotId)
+              this.pendingNextGone.add(robotId)
+            } else {
+              this.robots.delete(robotId)
+            }
+            this.refreshRobotCounts(botId, taskId)
+          }
+        }
+        break
+      }
+      case 'turn_failed': {
+        const isRateLimit = RATE_LIMIT_RE.test(event.error)
+        const retryAt = isRateLimit ? parseRetryAt(event.error, ts) : undefined
+        const safeErr = truncate(redactSecretsInText(event.error), 80)
+        this.setTaskMicro(taskId, botId, {
+          activity: isRateLimit ? 'rate_limited' : 'blocked',
+          label: safeErr,
+          ...(retryAt ? { retryAt } : {})
+        }, ts)
+        this.pushLive(taskId, { at: ts, kind: 'error', title: safeErr, status: 'failed', ...(robotId ? { robotId } : {}) })
+        if (robotId) {
+          const robot = this.robots.get(robotId)
+          if (robot && isLiveRobot(robot.state)) {
+            if (this.visible) {
+              this.robots.set(robotId, { ...robot, state: 'failed' })
+              this.dirtyRobots.add(robotId)
+              this.pendingNextGone.add(robotId)
+            } else {
+              this.robots.delete(robotId)
+            }
+            this.refreshRobotCounts(botId, taskId)
+          }
+        }
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  private setTaskMicro(taskId: string, botId: string, micro: MicroOverride, ts: number): void {
+    this.microByTask.set(taskId, micro)
+    const task = this.tasks.get(taskId)
+    if (task && (task.activity !== micro.activity || micro.label)) {
+      const nextTask: TaskSummary = {
+        ...task,
+        activity: micro.activity,
+        ...(micro.label ? { label: truncate(micro.label, 40) } : {}),
+        since: task.activity === micro.activity ? task.since : ts
+      }
+      // Keep in-memory task summary live without emitting uncoalesced IPC storms on every delta.
+      this.tasks.set(taskId, nextTask)
+    }
+    // A failed task can surface a wait. Its workers' keystrokes and thoughts never drive the employee.
+    if (micro.activity !== 'rate_limited' && micro.activity !== 'blocked') return
+    const actor = this.actors.get(botId)
+    if (actor && (!actor.taskId || actor.taskId === taskId)) {
+      this.upsertActor({
+        ...actor,
+        activity: micro.activity,
+        ...(micro.label ? { label: truncate(micro.label, 40) } : {}),
+        ...(micro.retryAt ? { retryAt: micro.retryAt } : {}),
+        since: actor.activity === micro.activity ? actor.since : ts
+      }, true)
+    }
+  }
+
+  private refreshRobotCounts(botId: string, taskId: string): void {
+    let taskCount = 0
+    let botCount = 0
+    for (const robot of this.robots.values()) {
+      if (!isLiveRobot(robot.state)) continue
+      if (robot.botId === botId) botCount++
+      if (robot.taskId === taskId) taskCount++
+    }
+    const task = this.tasks.get(taskId)
+    if (task && task.robotCount !== taskCount) {
+      this.upsertTaskLive({ ...task, robotCount: taskCount })
+    }
+    const actor = this.actors.get(botId)
+    if (actor && actor.robotCount !== botCount) {
+      this.upsertActor({ ...actor, robotCount: botCount }, true)
+    }
+  }
+
+  private upsertTaskLive(next: TaskSummary): void {
+    const prev = this.tasks.get(next.taskId)
+    if (prev && shallowEqualJson(prev, next)) return
+    this.tasks.set(next.taskId, next)
+    this.emit({
+      type: 'tasks',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      tasks: [cloneSummary(next)]
+    })
+  }
+
+  private pushLive(taskId: string, entry: TaskDetail['live'][number]): void {
+    let ring = this.liveRings.get(taskId)
+    if (!ring) {
+      ring = []
+      this.liveRings.set(taskId, ring)
+    }
+    ring.push(entry)
+    if (ring.length > LIVE_RING_LIMIT) ring.splice(0, ring.length - LIVE_RING_LIMIT)
+  }
+
+  private upsertActor(next: ActorState, schedule = true): void {
+    const prev = this.actors.get(next.botId)
+    if (prev && shallowEqualJson(prev, next)) return
+    this.actors.set(next.botId, next)
+    if (schedule) {
+      this.dirtyActors.add(next.botId)
+      this.scheduleFrame()
+    }
+  }
+
+  private upsertRobot(next: RobotState, schedule = true): void {
+    const prev = this.robots.get(next.id)
+    if (prev && shallowEqualJson(prev, next)) return
+    this.robots.set(next.id, next)
+    this.dirtyGone.delete(next.id)
+    if (schedule) {
+      this.dirtyRobots.add(next.id)
+      this.scheduleFrame()
+    }
+  }
+
+  private hasDirtyFrame(): boolean {
+    return (
+      this.dirtyActors.size > 0 ||
+      this.dirtyRobots.size > 0 ||
+      this.dirtyGone.size > 0 ||
+      this.pendingPulses.length > 0
+    )
+  }
+
+  public onSecretaryDispatch(botId: string): void {
+    if (this.disposed || !this.visible) return
+    this.pendingPulses.push({ kind: 'secretary_dispatch', botId, n: 1 })
+    this.scheduleFrame()
+  }
+
+  private scheduleFrame(): void {
+    if (this.disposed || !this.visible || this.frameTimer || !this.hasDirtyFrame()) return
+    this.frameTimer = setTimeout(() => {
+      this.frameTimer = null
+      this.flushFrame()
+    }, this.frameWindowMs)
+    this.frameTimer.unref?.()
+  }
+
+  public flushFrame(): void {
+    if (this.disposed || !this.visible) {
+      this.clearFrameBuffers()
+      return
+    }
+    if (!this.hasDirtyFrame()) return
+
+    const actors: ActorState[] = []
+    for (const id of this.dirtyActors) {
+      const a = this.actors.get(id)
+      if (a) actors.push(this.visibleActor(a))
+    }
+    const robots: RobotState[] = []
+    for (const id of this.dirtyRobots) {
+      const r = this.robots.get(id)
+      if (r) robots.push({ ...r })
+    }
+    const gone = [...this.dirtyGone]
+    const pulses = this.pendingPulses.length ? [...this.pendingPulses] : []
+
+    this.clearFrameBuffers()
+
+    if (!actors.length && !robots.length && !gone.length && !pulses.length) return
+
+    this.emit({
+      type: 'frame',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      at: this.now(),
+      ...(actors.length ? { actors } : {}),
+      ...(robots.length ? { robots } : {}),
+      ...(gone.length ? { gone } : {}),
+      ...(pulses.length ? { pulses } : {})
+    })
+
+    // Terminal robots emitted as done/failed above are removed on the next frame.
+    if (this.pendingNextGone.size > 0) {
+      const toRemove = [...this.pendingNextGone]
+      this.pendingNextGone.clear()
+      for (const id of toRemove) {
+        const cur = this.robots.get(id)
+        if (cur && (cur.state === 'done' || cur.state === 'failed')) {
+          this.robots.delete(id)
+          this.dirtyGone.add(id)
+        }
+      }
+      this.scheduleFrame()
+    }
+  }
+
+  private clearFrameBuffers(): void {
+    this.dirtyActors.clear()
+    this.dirtyRobots.clear()
+    this.dirtyGone.clear()
+    this.pendingPulses = []
+  }
+
+  public dispose(): void {
+    this.disposed = true
+    if (this.frameTimer) {
+      clearTimeout(this.frameTimer)
+      this.frameTimer = null
+    }
+    this.clearFrameBuffers()
+    this.employeeTurns.clear()
+  }
+}

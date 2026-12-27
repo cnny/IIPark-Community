@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="UTF-8">
+<title>Business UI translation check</title>
+<div id="root"></div>
+<output style="position:fixed;inset:0 0 auto;z-index:99999;background:#132;color:white"></output>
+<script type="module">
+// Local Vite fixture. No Electron, provider access or network.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/settings.css'
+import '../src/renderer/styles/language.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkStore, IIParkProvider } from '../src/renderer/state/store.js'
+import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+import { App, createParkNotice } from '../src/renderer/App.js'
+import { SoulToast } from '../src/renderer/components/SoulToast.js'
+import { SettingsModal } from '../src/renderer/components/SettingsModal.js'
+import { PermissionPicker, ModelPicker } from '../src/renderer/components/ModelPicker.js'
+import { ShortcutSettings } from '../src/renderer/components/ShortcutSettings.js'
+import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+import { IIPARK_IPC } from '../src/shared/iipark-api.js'
+
+window.fetch = async () => { throw Error('offline') }
+window.iipark = { company: {}, providers: {} }
+const store = new IIParkStore('mock')
+store.connect = () => () => {}
+store.refreshProviders = async () => store.providers
+store.refreshAccounts = async () => store.accounts
+store.refreshQuota = async () => store.quota
+store.refreshCatalog = async () => store.catalog
+store.settings = { defaultAgentType: 'codex', defaultModelByAgent: {}, defaultEffortByAgent: {} }
+const accountName = 'فارسی {{value}} 名前'
+store.accounts = { providers: { codex: { provider: 'codex', supported: true, activeAccountId: 'demo',
+  accounts: [{ id: 'demo', label: accountName }] } } }
+const cliNotice = mainErrorName('probeExit', 'en') + ': ' + mainNoticeText('en', 'probeExit', 127)
+store.providers = [{ id: 'codex', name: 'Codex', authStatus: 'authenticated', installed: true, enabled: true,
+  cliError: 'legacy', cliNotice }]
+store.catalog = { codex: { defaultModelId: 'demo', models: [{ id: 'demo', displayName: 'Demo' }] } }
+store.quota = { providers: { codex: { provider: 'codex', status: 'ok',
+  session: { usedPercent: 43, windowMinutes: 300, resetsAt: null } } } }
+let revision = 0
+const doc = document.documentElement
+const bridge = {
+  onChange: () => () => {},
+  set: async locale => ({ preference: locale, locale, revision: ++revision })
+}
+languageClient.connect(bridge, doc)
+const root = createRoot(document.getElementById('root'))
+const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+function check(value, reason) { if (!value) throw Error(getLanguage().locale + ' ' + reason) }
+const find = selector => document.querySelector(selector)
+const render = child => root.render(h(IIParkProvider, { store }, child))
+async function test() {
+  let notice
+  const settings = h(SettingsModal, { initialTab: 'codex', onClose() {}, onNotify(message) { notice = createParkNotice(message) } })
+  const reply = { kind: 'reply', threadId: 'demo', text: accountName }
+  check(createParkNotice(reply) === reply && createParkNotice(accountName).text === accountName, 'opaque notice')
+  store.fail(() => getLanguage().t('app.bridge'))
+  const panel = () => h('main', null, settings, h(App), h(SoulToast, { notice }))
+  render(panel())
+  await wait()
+  const refresh = find('.settings-content .iipark-dialog-head .small')
+  for (let i = 0; refresh.disabled && i < 10; i++) await wait()
+  check(!refresh.disabled, 'refresh enabled')
+  refresh.click()
+  await wait()
+  check(notice, 'refresh notification emitted')
+  render(panel())
+  await wait()
+  for (const { code, dir, intlLocale } of getLanguage().languages) {
+    await languageClient.setLanguage(code)
+    await wait()
+    const { t } = getLanguage()
+    check(find('#notice')?.textContent.includes(t('settings.refreshed')), 'live notification')
+    check(find('.startup .danger')?.textContent === t('app.bridge'), 'live startup error')
+    check(doc.dir === dir && find('.settings-nav h2')?.textContent === t('common.settings'), 'settings')
+    check(find('.settings-dialog').ariaLabel.includes(t('providers.model')), 'dialog label')
+    check(find('.provider-accounts')?.textContent.includes(accountName), 'account text')
+    check(find('.provider-accounts')?.textContent.includes(t('providers.addAccount')), 'account action')
+    check(find('.settings-provider > small.danger')?.textContent === mainNoticeText(code, 'probeExit', 127), 'live CLI error')
+    check(find('.quota-window progress')?.ariaLabel.includes(t('providers.used')), 'usage label')
+    check(find('.quota-window b')?.textContent === (0.43).toLocaleString(intlLocale, { style: 'percent' }), 'percentage')
+  }
+  render(h('main', null,
+    h(ModelPicker, { value: { agentType: 'codex', modelId: 'demo' }, onChange() {} }),
+    h(PermissionPicker, { 'aria-label': 'test', value: 'ask', onChange() {} }),
+    h(ShortcutSettings)))
+  await wait()
+  const button = find('.shortcut-row')
+  button.click()
+  await wait()
+  button.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', code: 'F5', bubbles: true }))
+  for (const { code } of getLanguage().languages) {
+    await languageClient.setLanguage(code)
+    await wait()
+    const { t } = getLanguage()
+    check(find('.iipark-picker')?.ariaLabel === t('providers.model'), 'model label')
+    check(find('[aria-label="test"]')?.textContent.includes(t('providers.ask')), 'permissions')
+    check(find('#shortcut-hint').textContent === t('settings.reserved'), 'live validation')
+    check(button === find('.shortcut-row') && button.ariaLabel.includes(t('app.callSecretary')), 'shortcut')
+  }
+  store.updateSettings = async () => {
+    throw Error("Error invoking remote method '" + IIPARK_IPC.SETTINGS_UPDATE + "': " +
+      mainErrorName('settingsSave', 'en') + ': ' + mainNoticeText('en', 'settingsSave'))
+  }
+  button.dispatchEvent(new KeyboardEvent('keydown', { key: 'F8', code: 'F8', bubbles: true }))
+  await wait()
+  for (const code of ['en', 'ar', 'zh-TW']) {
+    await languageClient.setLanguage(code)
+    await wait()
+    check(find('#shortcut-hint').textContent === mainNoticeText(code, 'settingsSave'), 'cached settings error')
+  }
+}
+function report(message) { document.querySelector('output').textContent = document.title = message }
+test().then(() => report('PASS · 26 settings, notices, accounts, quota, model, permissions and live errors'), e => report('FAIL · ' + e))
+</script>

@@ -1,0 +1,190 @@
+{
+  "botId": "bot-mina",
+  "soul": {
+    "entries": [
+      {
+        "key": "pixel-perfect",
+        "section": "quality",
+        "text": "交付前对照设计检查间距、对齐和深浅色表现"
+      },
+      {
+        "key": "border-radius-8",
+        "section": "style",
+        "text": "按钮和卡片统一使用 8px 圆角，不使用冗余阴影"
+      },
+      {
+        "key": "lead-with-result",
+        "section": "communication",
+        "text": "汇报时先给结论和验证证据，再列实现细节"
+      },
+      {
+        "key": "no-nested-modal",
+        "section": "avoid",
+        "text": "不要在接见台弹窗内再套第二层模态弹窗"
+      }
+    ],
+    "sha": "sha-soul-003",
+    "bytes": 412,
+    "history": [
+      {
+        "file": "soul-2026-12-23T17-20-00Z__patch-1.md",
+        "at": "2026-12-23T17:20:00.000Z",
+        "patchId": "patch-1",
+        "source": "learner",
+        "beforeSha": "sha-soul-001",
+        "afterSha": "sha-soul-002"
+      },
+      {
+        "file": "soul-2026-12-23T18-00-05Z__patch-4.md",
+        "at": "2026-12-23T18:00:05.000Z",
+        "patchId": "patch-4",
+        "source": "manual",
+        "beforeSha": "sha-soul-002",
+        "afterSha": "sha-soul-003"
+      }
+    ]
+  },
+  "memory": {
+    "entries": [
+      {
+        "key": "token-entry",
+        "section": "project",
+        "text": "设计变量统一出口位于 packages/tokens/src/theme.css",
+        "projectId": "proj-design"
+      },
+      {
+        "key": "min-window-size",
+        "section": "project",
+        "text": "桌面端最小窗口尺寸为 980x640，弹窗高度需兼容 640px",
+        "projectId": "proj-app"
+      },
+      {
+        "key": "tsx-css-loader",
+        "section": "pitfall",
+        "text": "node --import tsx --test 无法直接加载 .css 文件，共享纯函数文件不得引入样式"
+      },
+      {
+        "key": "iso-v1-grid",
+        "section": "convention",
+        "text": "IIPark地图只依赖 RoomSlot.order 派生位置，后端契约不含坐标"
+      }
+    ],
+    "sha": "sha-mem-002",
+    "bytes": 588,
+    "history": [
+      {
+        "file": "memory-2026-12-23T17-30-00Z__patch-2.md",
+        "at": "2026-12-23T17:30:00.000Z",
+        "patchId": "patch-2",
+        "source": "learner",
+        "beforeSha": "sha-mem-001",
+        "afterSha": "sha-mem-002"
+      }
+    ]
+  },
+  "events": [
+    {
+      "id": "patch-soul-upsert",
+      "target": "soul",
+      "botId": "bot-mina",
+      "taskId": "task-delivered-1",
+      "feedbackId": "fb-301",
+      "at": "2026-12-23T18:01:00.000Z",
+      "scope": "employee",
+      "status": "applied",
+      "op": "upsert",
+      "entry": {
+        "key": "border-radius-8",
+        "section": "style",
+        "text": "按钮和输入控件统一使用 8px 圆角"
+      },
+      "replaced": {
+        "key": "border-radius-8",
+        "section": "style",
+        "text": "按钮和卡片统一使用 8px 圆角，不使用冗余阴影"
+      },
+      "beforeSha": "sha-soul-003",
+      "afterSha": "sha-soul-004",
+      "snapshot": "soul-2026-12-23T18-01-00Z.md"
+    },
+    {
+      "id": "patch-mem-project",
+      "target": "memory",
+      "botId": "bot-mina",
+      "taskId": "task-delivered-1",
+      "feedbackId": "fb-302",
+      "at": "2026-12-23T18:02:00.000Z",
+      "scope": "employee",
+      "status": "applied",
+      "op": "upsert",
+      "entry": {
+        "key": "icon-contrast-script",
+        "section": "project",
+        "text": "图标对比度核验脚本为 npm run check:icons",
+        "projectId": "proj-app"
+      },
+      "beforeSha": "sha-mem-002",
+      "afterSha": "sha-mem-003",
+      "snapshot": "memory-2026-12-23T18-02-00Z.md"
+    },
+    {
+      "id": "patch-one-off",
+      "botId": "bot-mina",
+      "taskId": "task-delivered-1",
+      "feedbackId": "fb-303",
+      "at": "2026-12-23T18:03:00.000Z",
+      "scope": "employee",
+      "status": "skipped",
+      "skipReason": "one_off"
+    },
+    {
+      "id": "patch-full",
+      "target": "soul",
+      "botId": "bot-mina",
+      "taskId": "task-delivered-1",
+      "feedbackId": "fb-304",
+      "at": "2026-12-23T18:04:00.000Z",
+      "scope": "employee",
+      "status": "skipped",
+      "skipReason": "full"
+    },
+    {
+      "id": "patch-unsafe",
+      "target": "soul",
+      "botId": "bot-mina",
+      "taskId": "task-delivered-1",
+      "feedbackId": "fb-305",
+      "at": "2026-12-23T18:05:00.000Z",
+      "scope": "employee",
+      "status": "skipped",
+      "skipReason": "unsafe"
+    },
+    {
+      "id": "patch-soul-upsert",
+      "target": "soul",
+      "botId": "bot-mina",
+      "taskId": "task-delivered-1",
+      "feedbackId": "fb-301",
+      "at": "2026-12-23T18:05:03.000Z",
+      "scope": "employee",
+      "status": "undone",
+      "beforeSha": "sha-soul-004",
+      "afterSha": "sha-soul-003"
+    }
+  ],
+  "casConflictCase": {
+    "editCommand": {
+      "action": "edit_soul",
+      "botId": "bot-mina",
+      "baseSha": "sha-soul-stale",
+      "entries": [
+        {
+          "key": "pixel-perfect",
+          "section": "quality",
+          "text": "交付前检查间距与对齐"
+        }
+      ]
+    },
+    "expectedError": "Conflict: baseSha does not match current soul sha"
+  }
+}

@@ -1,0 +1,197 @@
+.office-chat-backdrop > .office-meeting {
+  width: min(94vw, 1180px, max(730px, calc((94dvh - 196px) * 30 / 17)));
+  height: min(94dvh, 864px, calc(53.26vw + 196px));
+  container-type: inline-size;
+}
+
+#secretary.is-fullscreen { width: 98vw; }
+#secretary.is-fullscreen > .stage {
+  height: 96dvh;
+  grid-template-columns: clamp(220px, 26%, 360px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+#secretary.is-fullscreen .art { right: auto; }
+#secretary.is-fullscreen #portrait {
+  width: 100%;
+  height: auto;
+  max-height: 82%;
+  animation: none;
+}
+#secretary .signature {
+  max-width: calc(100% - 24px);
+}
+#secretary .signature :is(strong, span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#secretary #history {
+  padding: 4px 8px 8px 0;
+  overflow-wrap: anywhere;
+}
+#secretary .speech { align-items: flex-start; }
+#secretary .speech > strong { line-height: 1.65; }
+#secretary .boss-line { align-items: flex-start; }
+#secretary .boss-line > small {
+  flex: 0 0 auto;
+  min-width: max-content;
+  white-space: nowrap;
+  padding-top: 12px;
+}
+.secretary-owner-message {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.secretary-owner-text { --agent-size: 15px; --agent-ink: var(--ink); }
+#secretary .prompt-wrap, #secretary .thread-model, #secretary .tabbar { flex: none; }
+#secretary .secretary-unread {
+  position: relative;
+  align-self: center;
+  flex: none;
+  margin: -46px 0 12px;
+}
+
+/* Give assignments the available space without stretching short conversations. */
+#secretary:not(.is-fullscreen):has(.dispatch-proposal) {
+  width: min(1520px, 96vw);
+}
+#secretary:not(.is-fullscreen):has(.dispatch-proposal) > .stage {
+  grid-template-columns: min(24vw, 370px) minmax(0, 1fr);
+  grid-template-rows: auto auto;
+}
+#secretary:not(.is-fullscreen):has(.dispatch-proposal) #portrait {
+  width: 100%;
+  height: auto;
+  max-height: 100%;
+}
+#secretary:not(.is-fullscreen) .conversation:has(.dispatch-proposal) {
+  min-height: min(465px, 70dvh);
+  max-height: min(980px, 100dvh - 82px);
+}
+#secretary .conversation:has(.dispatch-proposal) {
+  padding: 0 clamp(14px, 1.5vw, 24px) 16px;
+}
+#secretary #history:has(.dispatch-proposal) {
+  flex: 1 1 auto;
+  margin-block: 10px;
+  padding-block: 0;
+}
+#secretary #history:has([data-pending] > .dispatch-proposal) {
+  scroll-padding-bottom: 68px;
+}
+@media (max-height: 730px) {
+  #secretary .conversation:has(.dispatch-proposal) { padding-bottom: 10px; }
+  #secretary #history:has(.dispatch-proposal) { margin-block: 6px; }
+}
+
+.office-meeting {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 18px 56px #0007;
+  animation: rise .2s ease-out;
+  --gutter: clamp(18px, 2vw, 28px);
+}
+.office-meeting :is(.meeting-tabs, .meeting-head, .meeting-feed, .meeting-controls) {
+  padding-inline: var(--gutter);
+}
+.office-meeting .meeting-tabs { background: var(--panel); padding-block: 9px; gap: 10px; }
+.office-meeting .meeting-tabs .iipark-tab { max-width: 245px; flex: none; }
+.office-meeting .meeting-tabs .iipark-tab:only-child { max-width: 100%; background: transparent; border-color: transparent; padding-left: 0; font-size: 15px; }
+.office-meeting .meeting-tabs .meeting-actions button.ghost { color: var(--light); }
+.office-meeting .meeting-actions .small { font-size: 12px; }
+.round-actions { flex: none; }
+.round-actions small { font-size: 12px; white-space: nowrap; }
+.office-meeting:has(.meeting-stage) .meeting-controls { padding-block: 5px 12px; background: var(--panel); }
+.office-meeting:has(.meeting-stage) .chat-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 5px 8px;
+}
+.office-meeting:has(.meeting-stage) .chat-input textarea {
+  flex: 1;
+  width: auto;
+  min-width: 210px;
+  min-height: 32px;
+  padding: 4px 7px;
+  max-height: min(104px, 15dvh);
+  font-size: 14px;
+}
+.office-meeting:has(.meeting-stage) .chat-tools > small { display: none; }
+.office-meeting:has(.meeting-stage) .chat-input:has(.chat-images,.chat-selection,.inline-error) { display: block; }
+.office-meeting:has(.meeting-stage) .chat-input:has(.chat-images,.chat-selection,.inline-error) textarea { width: 100%; }
+@container (width < 975px) {
+  .round-actions .meeting-actions { gap: 3px; }
+  .round-actions .meeting-actions button span { display: none; }
+  .office-meeting .meeting-tabs { gap: 5px; padding-inline: 12px; }
+  .office-meeting .meeting-tabs .iipark-tab { max-width: 198px; }
+  .round-actions .meeting-toolbar { gap: 6px; }
+}
+.office-meeting .meeting-head { flex: none; padding-block: 10px; }
+.office-meeting .meeting-seats { margin-top: 7px; }
+.meeting-toolbar, .meeting-actions { display: flex; align-items: center; gap: 12px; }
+.meeting-toolbar h2 { min-width: 0; }
+.meeting-toolbar > :not(h2) { flex: none; }
+.meeting-actions { margin-left: auto; gap: 8px; }
+.office-meeting .meeting-message > div { max-width: min(90%, 920px); }
+.office-meeting .meeting-message.is-boss { --agent-size: 15px; }
+.office-meeting .meeting-controls { padding-block: 12px 16px; }
+.office-meeting .meeting-controls > .inline-error { margin-bottom: 8px; }
+.office-chat-backdrop .prompt-wrap { position: relative; }
+.office-chat-backdrop :is(#mentions, .meeting-mentions) { z-index: 3; }
+
+@media (max-height: 720px) {
+  .office-meeting .meeting-head, .office-meeting .meeting-controls { padding-block: 6px; }
+  .office-meeting .meeting-seats { margin-top: 4px; }
+  #secretary .thread-model { margin-bottom: 6px; }
+}
+
+.office-task-progress {
+  margin-top: 14px;
+  padding-left: 15px;
+  border-left: 2px solid var(--border);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.office-task-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 3px;
+  font-size: 13px;
+}
+.office-task-heading > strong { color: var(--teal); max-width: 22%; }
+.office-task-heading > span:last-of-type {
+  flex: 1;
+  min-width: 0;
+  color: var(--sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.office-task-heading button { color: var(--teal); }
+.office-task-progress time { color: var(--sub); font-size: 12px; }
+.office-task-progress > code { display: block; color: var(--light); }
+.office-task-progress summary { cursor: pointer; color: var(--sub); font-size: 12px; padding: 5px 0; }
+.office-task-entry {
+  display: grid;
+  align-items: baseline;
+  grid-template-columns: 92px minmax(60px, 12%) minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+#secretary .shortlist { background: var(--bg); border-color: var(--border); }
+#secretary .shortlist .candidate > div { min-width: 0; }
+#secretary .shortlist p { margin: 4px 0 0; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+#secretary .shortlist .proposal-footer { flex-wrap: wrap; }
+#secretary:dir(rtl) .lucide-arrow-right { transform: scaleX(-1); }
+#secretary .shortlist .proposal-footer .ghost { margin-inline-end: auto; color: var(--sub); }
+#secretary .thread-tab small { flex: none; white-space: nowrap; }

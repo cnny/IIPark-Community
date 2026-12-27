@@ -1,0 +1,102 @@
+<!doctype html>
+<meta charset="UTF-8">
+<title>Settings language test</title>
+<div id="root"></div>
+<output style="position:fixed;inset:0 0 auto;z-index:99999;background:#132;color:white"></output>
+<script type="module">
+// Run with the local desktop Vite server. Never use a real account, location or network.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/settings.css'
+import '../src/renderer/styles/language.css'
+import { StrictMode, createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkProvider, IIParkStore } from '../src/renderer/state/store.js'
+import { CampusEnvironmentProvider } from '../src/renderer/campus/environment.js'
+import { SettingsModal } from '../src/renderer/components/SettingsModal.js'
+import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+
+const store = new IIParkStore('test')
+store.connect = () => () => {}
+store.refreshProviders = store.refreshAccounts = store.refreshQuota = async () => {}
+window.iipark = { company: {}, app: { locate: async () => 'denied' } }
+window.fetch = async () => { throw Error('offline') }
+let system = 'zh-CN', fail = false, notify
+let snapshot = { preference: 'system', locale: system, revision: 0 }
+const bridge = {
+  get: async () => snapshot,
+  onChange: cb => { notify = cb; return () => { notify = undefined } },
+  async set(preference) {
+    if (fail) throw Error('test failure')
+    snapshot = { preference, locale: preference === 'system' ? system : preference, revision: snapshot.revision + 1 }
+    notify(snapshot)
+    return snapshot
+  }
+}
+const doc = document.documentElement
+languageClient.connect(bridge, doc)
+const root = createRoot(document.getElementById('root'))
+function show() {
+  root.render(h(StrictMode, null, h(IIParkProvider, { store }, h(CampusEnvironmentProvider, null,
+    h(SettingsModal, { initialTab: 'campus', onClose: () => root.render(null), onNotify: () => {} })))))
+}
+const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+const picker = () => document.querySelector('.settings-language [role=combobox]')
+const name = () => document.querySelector('.settings-names input')
+function check(test, label) { if (!test) throw Error(label) }
+async function choose(code) {
+  picker().scrollIntoView({ block: 'center' })
+  picker().click()
+  await wait()
+  const items = [...document.querySelectorAll('.settings-language-options [role=option]')]
+  check(items.length === 27, 'language count: ' + items.length)
+  const selected = code === 'system' ? items[0] : items.find(item => item.querySelector('bdi')?.lang === code)
+  check(selected, code)
+  selected.click()
+  await wait()
+}
+async function test() {
+  await languageClient.refresh()
+  show()
+  await wait()
+  check(picker()?.title === '跟随系统' && doc.lang === 'zh-CN', 'initial system choice')
+  const input = name()
+  const text = 'مكتب {{test}} — 草稿'
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, text)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await wait()
+  await choose('ar')
+  check(doc.dir === 'rtl' && doc.lang === 'ar' && picker().title === 'العربية', 'RTL')
+  check(getComputedStyle(picker()).direction === 'rtl', 'RTL computed direction')
+  check(input === name() && input.value === text, 'draft retained')
+  document.querySelector('.settings-dialog .close').click()
+  await wait()
+  check(!picker(), 'closed')
+  show()
+  await wait()
+  check(picker().title === 'العربية', 'reopened')
+  fail = true
+  await choose('en')
+  check(picker().title === 'العربية' && document.querySelector('[role=alert]')?.textContent ===
+    getLanguage().t('language.saveError'), 'failure rollback and error')
+  fail = false
+  await choose('ja')
+  check(doc.dir === 'ltr' && doc.lang === 'ja' && picker().title === '日本語', 'manual Japanese')
+  for (const { code, nativeLabel, htmlLang, dir } of getLanguage().languages) {
+    await choose(code)
+    check(doc.lang === htmlLang && doc.dir === dir && picker().title === nativeLabel, code + ' choice')
+    check(picker().getAttribute('aria-label') === getLanguage().t('language.label'), code + ' label')
+  }
+  system = 'en'
+  await choose('system')
+  check(picker().title === 'Follow system' && doc.lang === 'en', 'return to system')
+  system = 'he'
+  await bridge.set('system')
+  await wait()
+  check(getLanguage().preference === 'system' && doc.dir === 'rtl' && doc.lang === 'he' &&
+    document.querySelector('.settings-language small').textContent.includes('עברית'), 'system change')
+}
+function result(message) { document.querySelector('output').textContent = document.title = message }
+test().then(() => result('PASS · 26 languages, RTL, draft, reopen, save failure, system changes'),
+  error => result('FAIL · ' + error))
+</script>

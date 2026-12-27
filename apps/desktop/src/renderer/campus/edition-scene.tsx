@@ -1,0 +1,104 @@
+import { t } from '../state/i18n.js'
+import { useMemo, type RefObject } from 'react'
+import type { ActorActivity, AvatarSpec, CompanyConfig, CompanyRuntimeSnapshot, MeetingSummary, RobotState, RosterEntry } from '../../shared/company.js'
+import { CAMPUS_SIZE, servicePlot, campusPlots, nextEmptyPlot as vacant } from '../../shared/campusLayout.js'
+import type { CampusCell, LandmarkPaths } from '../../shared/landmarkPaths.js'
+import { projectPlot, type BindPlate } from './campusScene.js'
+import { buildPublicWalks } from './publicWalk.js'
+import type { Greeting } from './pixels.js'
+import type { StrollDirector } from './stroll.js'
+import type { PaintedLight } from './weatherArt.js'
+
+export type SceneProps = Record<never, never>
+export type { ServicePlot } from '../../shared/campusLayout.js'
+
+const services = { power: servicePlot('power') }
+const platforms = Object.values(services)
+const places = new Map<string, { id: string; name: string; cells: CampusCell[] }>()
+const sessions = new Map<string, MeetingSummary & { locationId?: string }>()
+const owners = new Map<string, string>()
+export type SceneryPoint = {
+  kind: 'decoration'; x: number; y: number; z?: number; roomId: string; cells: CampusCell[]; u: number; v: number
+  space?: {
+    standing: [number, number]
+    interior: never
+    world?: boolean
+    bounds: { left: number; right: number; top: number; bottom: number }
+  }
+}
+const landmarks = new Map<string, SceneryPoint>()
+type WorldPoint = { x: number; y: number; hit?: string }
+const worldDraw = {
+  camera: (_site: SceneryPoint, _frame: undefined): { x: number; y: number; zoom: number } | undefined => undefined,
+  pointer: (_site: SceneryPoint, _frame: undefined, _x: number, _y: number, _captured: boolean): WorldPoint | undefined => undefined,
+  draw: (_ctx: CanvasRenderingContext2D, _site: SceneryPoint, _frame: undefined, _time: number,
+    _avatar: (id: string) => AvatarSpec | undefined, _onVisible?: () => void, _matrix?: DOMMatrix) => false
+}
+const worldParticipants: readonly string[] = []
+type ScenePoint = { x: number; y: number }
+type SceneObservers = {
+  needsPeople(): boolean
+  actorPoints(landmarks: ReadonlyMap<string, ScenePoint>, seated: ReadonlyMap<string, string>, bossRoom?: string): Map<string, ScenePoint>
+  enter(roomId: string, actor: 'boss' | 'employee'): void
+  sample(people: ScenePoint[], landmarks: ReadonlyMap<string, ScenePoint>): void
+}
+const invitation: {
+  id: string; turn: number; botId: string; opened: boolean; thinking: boolean
+  expression: 'smile'; approach: boolean; greeting?: Greeting
+} | undefined = undefined
+
+// The community edition uses only local public greetings.
+const strollDirector: StrollDirector = {
+  begin(pair, place) {
+    const lines = [
+      ['嗨，出来透透气？', '嗯，走一圈再回去。', '好，回头见！'],
+      ['今天走了几圈啦？', '刚出门就碰上你了！', '哈哈，真巧。'],
+      ['嗨！这条路好安静。', '是啊，慢慢走挺舒服。'],
+      ['要去喝杯咖啡吗？', '我先散散步，等会儿见！']
+    ]
+    const text = place ? ['嗨！你也来散步？', `嗯，想去看看${place}。`, '那边风景真好！']
+      : lines[Math.floor(Math.random() * lines.length)]
+    return { turns: text.map((line, index) => ({
+      speaker: pair[index % 2], line, pose: 'wave', expression: 'smile', seconds: 2.1
+    })) }
+  }
+}
+
+export function useSceneSnapshot(snapshot: CompanyRuntimeSnapshot | null, _props: SceneProps) {
+  return snapshot
+}
+
+export function useCampusScene(snapshot: CompanyRuntimeSnapshot | null, activeRoster: RosterEntry[],
+  _props: SceneProps, _anchor: RefObject<HTMLDivElement | null>, _selectedRoomId?: string) {
+  const pods = useMemo(() => campusPlots(snapshot?.layout.rooms ?? [], activeRoster).map(projectPlot),
+    [snapshot?.layout.rooms, activeRoster])
+  const terrain = useMemo(() => ({
+    buildings: pods, services, platforms, landmarks,
+    weather: (light: PaintedLight) => light,
+    footprint: pods.map(p => p.roomId).join(','), paths: undefined as LandmarkPaths | undefined,
+    lanes: undefined as ((ctx: CanvasRenderingContext2D, cam: import('./campusScene.js').Camera,
+      paint: (u: number, v: number, w: number, d: number, z: number) => void, color?: string,
+      entrance?: [number, number, number, number]) => void) | undefined,
+    paving: undefined, baseKey: '', behaviorKey: '', sky: undefined, path: undefined, staticGround: true
+  }), [pods])
+  const grid = useMemo(() => new Set(terrain.buildings.map(p => p.u + ',' + p.v)), [terrain])
+  const park = useMemo(() => buildPublicWalks(terrain.buildings, []), [terrain])
+  return {
+    campusSize: CAMPUS_SIZE, scene: { art: terrain, previous: terrain }, terrain, paths: terrain.paths, pods, park, grid, owners,
+    pendingLayout: false, sessions, places, invitation, greeting: undefined as Greeting | undefined, strollDirector,
+    idleGreeting: undefined as ((id: string, arrival?: number) => Greeting | undefined) | undefined,
+    design: undefined as { landmarks?: {id: string; name: string}[] } | undefined,
+    editing: false, activityLabel: '→ ' + t('campus.activity'), selecting: false, animating: false, busy: false, pickingPhase: '', extraAisle: false,
+    placeScreen: (_roomId: string | undefined, _x: number, _y: number, _scale: number) => {},
+    worldDraw, worldFrame: (_roomId: string) => undefined, worldParticipants: (_roomId: string) => worldParticipants,
+    observers: undefined as SceneObservers | undefined,
+    worldCadence: (_roomId: string): number | undefined => undefined,
+    requestWorldFrame: (_roomId: string) => {},
+    worldInput: (_roomId: string, _pointer: WorldPoint & { down: boolean }) => {},
+    openPlace: (_id: string) => {}, panel: null, buttons: null, roomLinks: [], plates: (_bindPlate: BindPlate) => null
+  }
+}
+
+export function robotAvatar(_config: CompanyConfig, _robot: RobotState): AvatarSpec | undefined { return undefined }
+export function nextEmptyPlot(cells: Set<string>, _design: unknown, _size: number) { return vacant(cells) }
+export function isAvailable(_snapshot: CompanyRuntimeSnapshot | null, _id: string, _activity?: ActorActivity) { return false }

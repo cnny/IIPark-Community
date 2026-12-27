@@ -1,0 +1,2955 @@
+{
+  "spaceKey": "personal",
+  "seq": 100,
+  "at": 1766510400000,
+  "config": {
+    "schemaVersion": 1,
+    "name": "IIPark大园区压测",
+    "bossStyle": "lively",
+    "bossName": "我",
+    "ui": {
+      "mode": "office",
+      "sidebarFolded": true,
+      "teamFolded": true,
+      "soundEnabled": false
+    },
+    "createdAt": "2026-12-23T10:00:00.000Z",
+    "bossDeskProps": [
+      {
+        "kind": "lamp",
+        "slot": "desk_left",
+        "variant": 0
+      },
+      {
+        "kind": "trophy",
+        "slot": "desk_right",
+        "variant": 0
+      }
+    ],
+    "bossStyleHistory": []
+  },
+  "layout": {
+    "schemaVersion": 1,
+    "rooms": [
+      {
+        "id": "boss",
+        "kind": "boss_office",
+        "status": "active",
+        "order": 0,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "reception",
+        "kind": "reception",
+        "status": "active",
+        "order": 0,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "meeting-1",
+        "kind": "meeting_room",
+        "status": "reserved_p2",
+        "order": 0,
+        "seats": 8,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "pantry-1",
+        "kind": "pantry",
+        "status": "reserved_p2",
+        "order": 0,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s001",
+        "kind": "studio",
+        "status": "active",
+        "order": 1,
+        "botId": "bot-01",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s002",
+        "kind": "studio",
+        "status": "active",
+        "order": 2,
+        "botId": "bot-02",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s003",
+        "kind": "studio",
+        "status": "active",
+        "order": 3,
+        "botId": "bot-03",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s004",
+        "kind": "studio",
+        "status": "active",
+        "order": 4,
+        "botId": "bot-04",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s005",
+        "kind": "studio",
+        "status": "vacant",
+        "order": 5,
+        "botId": null,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s006",
+        "kind": "studio",
+        "status": "active",
+        "order": 6,
+        "botId": "bot-05",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s007",
+        "kind": "studio",
+        "status": "active",
+        "order": 7,
+        "botId": "bot-06",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s008",
+        "kind": "studio",
+        "status": "active",
+        "order": 8,
+        "botId": "bot-07",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s009",
+        "kind": "studio",
+        "status": "active",
+        "order": 9,
+        "botId": "bot-08",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s010",
+        "kind": "studio",
+        "status": "active",
+        "order": 10,
+        "botId": "bot-09",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s011",
+        "kind": "studio",
+        "status": "active",
+        "order": 11,
+        "botId": "bot-10",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s012",
+        "kind": "studio",
+        "status": "active",
+        "order": 12,
+        "botId": "bot-11",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s013",
+        "kind": "studio",
+        "status": "active",
+        "order": 13,
+        "botId": "bot-12",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s014",
+        "kind": "studio",
+        "status": "active",
+        "order": 14,
+        "botId": "bot-13",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s015",
+        "kind": "studio",
+        "status": "active",
+        "order": 15,
+        "botId": "bot-14",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s016",
+        "kind": "studio",
+        "status": "active",
+        "order": 16,
+        "botId": "bot-15",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s017",
+        "kind": "studio",
+        "status": "active",
+        "order": 17,
+        "botId": "bot-16",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s018",
+        "kind": "studio",
+        "status": "vacant",
+        "order": 18,
+        "botId": null,
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s019",
+        "kind": "studio",
+        "status": "active",
+        "order": 19,
+        "botId": "bot-17",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s020",
+        "kind": "studio",
+        "status": "active",
+        "order": 20,
+        "botId": "bot-18",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s021",
+        "kind": "studio",
+        "status": "active",
+        "order": 21,
+        "botId": "bot-19",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s022",
+        "kind": "studio",
+        "status": "active",
+        "order": 22,
+        "botId": "bot-20",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s023",
+        "kind": "studio",
+        "status": "active",
+        "order": 23,
+        "botId": "bot-21",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s024",
+        "kind": "studio",
+        "status": "active",
+        "order": 24,
+        "botId": "bot-22",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s025",
+        "kind": "studio",
+        "status": "active",
+        "order": 25,
+        "botId": "bot-23",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s026",
+        "kind": "studio",
+        "status": "active",
+        "order": 26,
+        "botId": "bot-24",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s027",
+        "kind": "studio",
+        "status": "active",
+        "order": 27,
+        "botId": "bot-25",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s028",
+        "kind": "studio",
+        "status": "active",
+        "order": 28,
+        "botId": "bot-26",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s029",
+        "kind": "studio",
+        "status": "active",
+        "order": 29,
+        "botId": "bot-27",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s030",
+        "kind": "studio",
+        "status": "active",
+        "order": 30,
+        "botId": "bot-28",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s031",
+        "kind": "studio",
+        "status": "active",
+        "order": 31,
+        "botId": "bot-29",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      },
+      {
+        "id": "s032",
+        "kind": "studio",
+        "status": "active",
+        "order": 32,
+        "botId": "bot-30",
+        "createdAt": "2026-12-23T10:00:00.000Z"
+      }
+    ]
+  },
+  "projects": [
+    {
+      "id": "proj-app",
+      "name": "App",
+      "description": "桌面端与移动端界面",
+      "folderPath": "/workspace/iipark-app",
+      "color": "#2563EB",
+      "icon": "monitor"
+    },
+    {
+      "id": "proj-api",
+      "name": "API",
+      "description": "核心业务接口与数据服务",
+      "folderPath": "/workspace/iipark-api",
+      "color": "#059669",
+      "icon": "server"
+    },
+    {
+      "id": "proj-design",
+      "name": "Design",
+      "description": "视觉与像素设计资产",
+      "folderPath": "/workspace/iipark-design",
+      "color": "#D97706",
+      "icon": "palette"
+    }
+  ],
+  "roster": [
+    {
+      "botId": "bot-01",
+      "name": "小满",
+      "title": "全栈组长",
+      "purpose": "全栈组长职责范围（示例成员 #1）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "teal"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "plant",
+          "slot": "desk_left",
+          "variant": 0
+        },
+        {
+          "kind": "trophy",
+          "slot": "desk_right",
+          "variant": 0
+        },
+        {
+          "kind": "catbed",
+          "slot": "floor",
+          "variant": 0
+        }
+      ],
+      "studioId": "s001",
+      "preset": "lead",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 10,
+        "revised": 1,
+        "delivered": 11
+      },
+      "soulBytes": 188,
+      "memoryBytes": 250,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-02",
+      "name": "阿澄",
+      "title": "前端工匠",
+      "purpose": "前端工匠职责范围（示例成员 #2）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "amber"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s002",
+      "preset": "frontend",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 5,
+        "revised": 2,
+        "delivered": 6
+      },
+      "soulBytes": 196,
+      "memoryBytes": 260,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-03",
+      "name": "栗子",
+      "title": "后端守门人",
+      "purpose": "后端守门人职责范围（示例成员 #3）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bun",
+          "color": "rose"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rose"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 3
+        }
+      ],
+      "studioId": "s003",
+      "preset": "backend",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 3,
+        "revised": 0,
+        "delivered": 4
+      },
+      "soulBytes": 204,
+      "memoryBytes": 270,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-04",
+      "name": "阿澈",
+      "title": "测试猎手",
+      "purpose": "测试猎手职责范围（示例成员 #4）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "amber"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "navy"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        }
+      ],
+      "studioId": "s004",
+      "preset": "qa",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 0,
+        "revised": 1,
+        "delivered": 1
+      },
+      "soulBytes": 212,
+      "memoryBytes": 280,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-05",
+      "name": "小禾",
+      "title": "文档写手",
+      "purpose": "文档写手职责范围（示例成员 #5）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bob",
+          "color": "plum"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "moss"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s006",
+      "preset": "writer",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 1,
+        "revised": 2,
+        "delivered": 2
+      },
+      "soulBytes": 220,
+      "memoryBytes": 290,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-06",
+      "name": "南星",
+      "title": "调研员",
+      "purpose": "调研员职责范围（示例成员 #6）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "teal"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "plum"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s007",
+      "preset": "researcher",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 2,
+        "revised": 0,
+        "delivered": 3
+      },
+      "soulBytes": 228,
+      "memoryBytes": 300,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-07",
+      "name": "阿舟",
+      "title": "全栈组长",
+      "purpose": "全栈组长职责范围（示例成员 #7）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "navy"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 3
+        }
+      ],
+      "studioId": "s008",
+      "preset": "lead",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 3,
+        "revised": 1,
+        "delivered": 4
+      },
+      "soulBytes": 236,
+      "memoryBytes": 310,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-08",
+      "name": "桃子",
+      "title": "前端工匠",
+      "purpose": "前端工匠职责范围（示例成员 #8）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rust"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        }
+      ],
+      "studioId": "s009",
+      "preset": "frontend",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 0,
+        "revised": 2,
+        "delivered": 1
+      },
+      "soulBytes": 244,
+      "memoryBytes": 320,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-09",
+      "name": "阿木",
+      "title": "后端守门人",
+      "purpose": "后端守门人职责范围（示例成员 #9）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "teal"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s010",
+      "preset": "backend",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 1,
+        "revised": 0,
+        "delivered": 2
+      },
+      "soulBytes": 252,
+      "memoryBytes": 330,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-10",
+      "name": "林一",
+      "title": "测试猎手",
+      "purpose": "测试猎手职责范围（示例成员 #10）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "amber"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s011",
+      "preset": "qa",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 2,
+        "revised": 1,
+        "delivered": 3
+      },
+      "soulBytes": 260,
+      "memoryBytes": 340,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-11",
+      "name": "小满2",
+      "title": "文档写手",
+      "purpose": "文档写手职责范围（示例成员 #11）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bun",
+          "color": "rose"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rose"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 3
+        }
+      ],
+      "studioId": "s012",
+      "preset": "writer",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 3,
+        "revised": 2,
+        "delivered": 4
+      },
+      "soulBytes": 268,
+      "memoryBytes": 350,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-12",
+      "name": "阿澄2",
+      "title": "调研员",
+      "purpose": "调研员职责范围（示例成员 #12）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "amber"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "navy"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        }
+      ],
+      "studioId": "s013",
+      "preset": "researcher",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 0,
+        "revised": 0,
+        "delivered": 1
+      },
+      "soulBytes": 276,
+      "memoryBytes": 360,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-13",
+      "name": "栗子2",
+      "title": "全栈组长",
+      "purpose": "全栈组长职责范围（示例成员 #13）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bob",
+          "color": "plum"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "moss"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s014",
+      "preset": "lead",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 1,
+        "revised": 1,
+        "delivered": 2
+      },
+      "soulBytes": 284,
+      "memoryBytes": 370,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-14",
+      "name": "阿澈2",
+      "title": "前端工匠",
+      "purpose": "前端工匠职责范围（示例成员 #14）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "teal"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "plum"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s015",
+      "preset": "frontend",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 2,
+        "revised": 2,
+        "delivered": 3
+      },
+      "soulBytes": 292,
+      "memoryBytes": 380,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-15",
+      "name": "小禾2",
+      "title": "后端守门人",
+      "purpose": "后端守门人职责范围（示例成员 #15）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "navy"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 3
+        }
+      ],
+      "studioId": "s016",
+      "preset": "backend",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 3,
+        "revised": 0,
+        "delivered": 4
+      },
+      "soulBytes": 300,
+      "memoryBytes": 390,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-16",
+      "name": "南星2",
+      "title": "测试猎手",
+      "purpose": "测试猎手职责范围（示例成员 #16）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rust"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        }
+      ],
+      "studioId": "s017",
+      "preset": "qa",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 0,
+        "revised": 1,
+        "delivered": 1
+      },
+      "soulBytes": 308,
+      "memoryBytes": 400,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-17",
+      "name": "阿舟2",
+      "title": "文档写手",
+      "purpose": "文档写手职责范围（示例成员 #17）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "teal"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s019",
+      "preset": "writer",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 1,
+        "revised": 2,
+        "delivered": 2
+      },
+      "soulBytes": 316,
+      "memoryBytes": 410,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-18",
+      "name": "桃子2",
+      "title": "调研员",
+      "purpose": "调研员职责范围（示例成员 #18）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "amber"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s020",
+      "preset": "researcher",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 2,
+        "revised": 0,
+        "delivered": 3
+      },
+      "soulBytes": 324,
+      "memoryBytes": 420,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-19",
+      "name": "阿木2",
+      "title": "全栈组长",
+      "purpose": "全栈组长职责范围（示例成员 #19）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bun",
+          "color": "rose"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rose"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 3
+        }
+      ],
+      "studioId": "s021",
+      "preset": "lead",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 3,
+        "revised": 1,
+        "delivered": 4
+      },
+      "soulBytes": 332,
+      "memoryBytes": 430,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-20",
+      "name": "林一2",
+      "title": "前端工匠",
+      "purpose": "前端工匠职责范围（示例成员 #20）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "amber"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "navy"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        }
+      ],
+      "studioId": "s022",
+      "preset": "frontend",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 0,
+        "revised": 2,
+        "delivered": 1
+      },
+      "soulBytes": 340,
+      "memoryBytes": 440,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-21",
+      "name": "小满3",
+      "title": "后端守门人",
+      "purpose": "后端守门人职责范围（示例成员 #21）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bob",
+          "color": "plum"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "moss"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s023",
+      "preset": "backend",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 1,
+        "revised": 0,
+        "delivered": 2
+      },
+      "soulBytes": 348,
+      "memoryBytes": 450,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-22",
+      "name": "阿澄3",
+      "title": "测试猎手",
+      "purpose": "测试猎手职责范围（示例成员 #22）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "teal"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "plum"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s024",
+      "preset": "qa",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 2,
+        "revised": 1,
+        "delivered": 3
+      },
+      "soulBytes": 356,
+      "memoryBytes": 460,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-23",
+      "name": "栗子3",
+      "title": "文档写手",
+      "purpose": "文档写手职责范围（示例成员 #23）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "navy"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 3
+        }
+      ],
+      "studioId": "s025",
+      "preset": "writer",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 3,
+        "revised": 2,
+        "delivered": 4
+      },
+      "soulBytes": 364,
+      "memoryBytes": 470,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-24",
+      "name": "阿澈3",
+      "title": "调研员",
+      "purpose": "调研员职责范围（示例成员 #24）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rust"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        }
+      ],
+      "studioId": "s026",
+      "preset": "researcher",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 0,
+        "revised": 0,
+        "delivered": 1
+      },
+      "soulBytes": 372,
+      "memoryBytes": 480,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-25",
+      "name": "小禾3",
+      "title": "全栈组长",
+      "purpose": "全栈组长职责范围（示例成员 #25）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "teal"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s027",
+      "preset": "lead",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 1,
+        "revised": 1,
+        "delivered": 2
+      },
+      "soulBytes": 380,
+      "memoryBytes": 490,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-26",
+      "name": "南星3",
+      "title": "前端工匠",
+      "purpose": "前端工匠职责范围（示例成员 #26）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "ink"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "amber"
+        },
+        "accessory": "phones",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s028",
+      "preset": "frontend",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 2,
+        "revised": 2,
+        "delivered": 3
+      },
+      "soulBytes": 388,
+      "memoryBytes": 500,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-27",
+      "name": "阿舟3",
+      "title": "后端守门人",
+      "purpose": "后端守门人职责范围（示例成员 #27）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bun",
+          "color": "rose"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rose"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 3
+        }
+      ],
+      "studioId": "s029",
+      "preset": "backend",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 3,
+        "revised": 0,
+        "delivered": 4
+      },
+      "soulBytes": 396,
+      "memoryBytes": 510,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-28",
+      "name": "桃子3",
+      "title": "测试猎手",
+      "purpose": "测试猎手职责范围（示例成员 #28）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "amber"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "navy"
+        },
+        "accessory": "glasses",
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 0
+        }
+      ],
+      "studioId": "s030",
+      "preset": "qa",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 0,
+        "revised": 1,
+        "delivered": 1
+      },
+      "soulBytes": 404,
+      "memoryBytes": 520,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-29",
+      "name": "阿木3",
+      "title": "文档写手",
+      "purpose": "文档写手职责范围（示例成员 #29）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bob",
+          "color": "plum"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "moss"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 1
+        }
+      ],
+      "studioId": "s031",
+      "preset": "writer",
+      "retired": false,
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "stats": {
+        "praised": 1,
+        "revised": 2,
+        "delivered": 2
+      },
+      "soulBytes": 412,
+      "memoryBytes": 530,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-30",
+      "name": "林一3",
+      "title": "调研员",
+      "purpose": "调研员职责范围（示例成员 #30）",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "teal"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "plum"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "mug",
+          "slot": "desk_right",
+          "variant": 2
+        }
+      ],
+      "studioId": "s032",
+      "preset": "researcher",
+      "retired": false,
+      "agentType": "antigravity",
+      "modelId": "gemini-3-pro",
+      "stats": {
+        "praised": 2,
+        "revised": 0,
+        "delivered": 3
+      },
+      "soulBytes": 420,
+      "memoryBytes": 540,
+      "canUndoStyle": true
+    },
+    {
+      "botId": "bot-retired-1",
+      "name": "旧舟",
+      "title": "前后端顾问",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "fringe",
+          "color": "rust"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "teal"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [
+        {
+          "kind": "lamp",
+          "slot": "desk_left",
+          "variant": 0
+        }
+      ],
+      "studioId": null,
+      "retired": true,
+      "stats": {
+        "praised": 2,
+        "revised": 0,
+        "delivered": 2
+      },
+      "soulBytes": 90,
+      "memoryBytes": 0,
+      "canUndoStyle": false
+    },
+    {
+      "botId": "bot-retired-2",
+      "name": "旧禾",
+      "title": "前文档顾问",
+      "avatar": {
+        "v": 1,
+        "skin": 0,
+        "hair": {
+          "style": "bun",
+          "color": "rose"
+        },
+        "outfit": {
+          "style": "tee",
+          "color": "rose"
+        },
+        "accessory": null,
+        "hat": null
+      },
+      "deskProps": [],
+      "studioId": null,
+      "retired": true,
+      "stats": {
+        "praised": 1,
+        "revised": 1,
+        "delivered": 2
+      },
+      "soulBytes": 64,
+      "memoryBytes": 0,
+      "canUndoStyle": false
+    }
+  ],
+  "actors": [
+    {
+      "botId": "secretary",
+      "activity": "idle",
+      "taskCount": 0,
+      "label": "前台待命中",
+      "since": 1766510340000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-01",
+      "activity": "idle",
+      "taskId": "large-task-1-1",
+      "taskCount": 3,
+      "label": "小满 · idle",
+      "since": 1766510399000,
+      "robotCount": 8
+    },
+    {
+      "botId": "bot-02",
+      "activity": "queued",
+      "taskId": "large-task-2-1",
+      "taskCount": 1,
+      "label": "阿澄 · queued",
+      "since": 1766510398000,
+      "robotCount": 3
+    },
+    {
+      "botId": "bot-03",
+      "activity": "planning",
+      "taskId": "large-task-3-1",
+      "taskCount": 1,
+      "label": "栗子 · planning",
+      "since": 1766510397000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-04",
+      "activity": "reviewing",
+      "taskId": "large-task-4-1",
+      "taskCount": 1,
+      "label": "阿澈 · reviewing",
+      "since": 1766510396000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-05",
+      "activity": "thinking",
+      "taskId": "large-task-5-1",
+      "taskCount": 1,
+      "label": "小禾 · thinking",
+      "since": 1766510395000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-06",
+      "activity": "typing",
+      "taskId": "large-task-6-1",
+      "taskCount": 1,
+      "label": "南星 · typing",
+      "since": 1766510394000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-07",
+      "activity": "reading",
+      "taskId": "large-task-7-1",
+      "taskCount": 1,
+      "label": "阿舟 · reading",
+      "since": 1766510393000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-08",
+      "activity": "terminal",
+      "taskId": "large-task-8-1",
+      "taskCount": 1,
+      "label": "桃子 · terminal",
+      "since": 1766510392000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-09",
+      "activity": "browsing",
+      "taskId": "large-task-9-1",
+      "taskCount": 1,
+      "label": "阿木 · browsing",
+      "since": 1766510391000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-10",
+      "activity": "talking",
+      "taskId": "large-task-10-1",
+      "taskCount": 1,
+      "label": "林一 · talking",
+      "since": 1766510390000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-11",
+      "activity": "waiting_reply",
+      "taskId": "large-task-11-1",
+      "taskCount": 1,
+      "label": "小满2 · waiting_reply",
+      "since": 1766510389000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-12",
+      "activity": "knocking",
+      "taskId": "large-task-12-1",
+      "taskCount": 1,
+      "label": "阿澄2 · knocking",
+      "tone": "red",
+      "since": 1766510388000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-13",
+      "activity": "blocked",
+      "taskId": "large-task-13-1",
+      "taskCount": 1,
+      "label": "栗子2 · blocked",
+      "tone": "red",
+      "since": 1766510387000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-14",
+      "activity": "rate_limited",
+      "taskId": "large-task-14-1",
+      "taskCount": 1,
+      "label": "阿澈2 · rate_limited",
+      "tone": "red",
+      "since": 1766510386000,
+      "retryAt": 1766510460000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-15",
+      "activity": "paused",
+      "taskId": "large-task-15-1",
+      "taskCount": 1,
+      "label": "小禾2 · paused",
+      "since": 1766510385000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-16",
+      "activity": "reflecting",
+      "taskId": "large-task-16-1",
+      "taskCount": 1,
+      "label": "南星2 · reflecting",
+      "since": 1766510384000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-17",
+      "activity": "idle",
+      "taskCount": 0,
+      "label": "阿舟2 · idle",
+      "since": 1766510383000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-18",
+      "activity": "queued",
+      "taskId": "large-task-18-1",
+      "taskCount": 1,
+      "label": "桃子2 · queued",
+      "since": 1766510382000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-19",
+      "activity": "planning",
+      "taskId": "large-task-19-1",
+      "taskCount": 1,
+      "label": "阿木2 · planning",
+      "since": 1766510381000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-20",
+      "activity": "reviewing",
+      "taskId": "large-task-20-1",
+      "taskCount": 1,
+      "label": "林一2 · reviewing",
+      "since": 1766510380000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-21",
+      "activity": "thinking",
+      "taskId": "large-task-21-1",
+      "taskCount": 1,
+      "label": "小满3 · thinking",
+      "since": 1766510379000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-22",
+      "activity": "typing",
+      "taskId": "large-task-22-1",
+      "taskCount": 1,
+      "label": "阿澄3 · typing",
+      "since": 1766510378000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-23",
+      "activity": "reading",
+      "taskId": "large-task-23-1",
+      "taskCount": 1,
+      "label": "栗子3 · reading",
+      "since": 1766510377000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-24",
+      "activity": "terminal",
+      "taskId": "large-task-24-1",
+      "taskCount": 1,
+      "label": "阿澈3 · terminal",
+      "since": 1766510376000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-25",
+      "activity": "browsing",
+      "taskId": "large-task-25-1",
+      "taskCount": 1,
+      "label": "小禾3 · browsing",
+      "since": 1766510375000,
+      "robotCount": 1
+    },
+    {
+      "botId": "bot-26",
+      "activity": "talking",
+      "taskId": "large-task-26-1",
+      "taskCount": 1,
+      "label": "南星3 · talking",
+      "since": 1766510374000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-27",
+      "activity": "waiting_reply",
+      "taskId": "large-task-27-1",
+      "taskCount": 1,
+      "label": "阿舟3 · waiting_reply",
+      "since": 1766510373000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-28",
+      "activity": "knocking",
+      "taskId": "large-task-28-1",
+      "taskCount": 1,
+      "label": "桃子3 · knocking",
+      "tone": "gold",
+      "since": 1766510372000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-29",
+      "activity": "blocked",
+      "taskId": "large-task-29-1",
+      "taskCount": 1,
+      "label": "阿木3 · blocked",
+      "tone": "red",
+      "since": 1766510371000,
+      "robotCount": 0
+    },
+    {
+      "botId": "bot-30",
+      "activity": "rate_limited",
+      "taskId": "large-task-30-1",
+      "taskCount": 1,
+      "label": "林一3 · rate_limited",
+      "tone": "red",
+      "since": 1766510370000,
+      "retryAt": 1766510460000,
+      "robotCount": 0
+    }
+  ],
+  "robots": [
+    {
+      "id": "w:large-1-r1",
+      "botId": "bot-01",
+      "taskId": "large-task-1-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "协同执行单元 #1",
+      "state": "asking",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510399500
+    },
+    {
+      "id": "w:large-1-r2",
+      "botId": "bot-01",
+      "taskId": "large-task-1-1",
+      "source": "worker",
+      "agentType": "antigravity",
+      "title": "协同执行单元 #2",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510399000
+    },
+    {
+      "id": "w:large-1-r3",
+      "botId": "bot-01",
+      "taskId": "large-task-1-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "协同执行单元 #3",
+      "state": "running",
+      "tool": "read",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510398500
+    },
+    {
+      "id": "w:large-1-r4",
+      "botId": "bot-01",
+      "taskId": "large-task-1-1",
+      "source": "worker",
+      "agentType": "antigravity",
+      "title": "协同执行单元 #4",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510398000
+    },
+    {
+      "id": "s:large-1-r5",
+      "botId": "bot-01",
+      "taskId": "large-task-1-1",
+      "source": "subagent",
+      "agentType": "codex",
+      "title": "协同执行单元 #5",
+      "state": "queued",
+      "readOnly": true,
+      "branch": "worktree/large-5",
+      "workspaceMode": "isolated",
+      "since": 1766510397500
+    },
+    {
+      "id": "s:large-1-r6",
+      "botId": "bot-01",
+      "taskId": "large-task-1-1",
+      "source": "subagent",
+      "agentType": "antigravity",
+      "title": "协同执行单元 #6",
+      "state": "queued",
+      "readOnly": false,
+      "branch": "worktree/large-6",
+      "workspaceMode": "isolated",
+      "since": 1766510397000
+    },
+    {
+      "id": "s:large-1-r7",
+      "botId": "bot-01",
+      "taskId": "large-task-1-2",
+      "source": "native",
+      "agentType": "codex",
+      "title": "协同执行单元 #7",
+      "state": "queued",
+      "readOnly": true,
+      "since": 1766510396500
+    },
+    {
+      "id": "s:large-1-r8",
+      "botId": "bot-01",
+      "taskId": "large-task-1-2",
+      "source": "native",
+      "agentType": "antigravity",
+      "title": "协同执行单元 #8",
+      "state": "queued",
+      "readOnly": false,
+      "since": 1766510396000
+    },
+    {
+      "id": "w:large-2-r1",
+      "botId": "bot-02",
+      "taskId": "large-task-2-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 2 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510397800
+    },
+    {
+      "id": "w:large-2-r2",
+      "botId": "bot-02",
+      "taskId": "large-task-2-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 2 机器人 #2",
+      "state": "queued",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510397600
+    },
+    {
+      "id": "w:large-2-r3",
+      "botId": "bot-02",
+      "taskId": "large-task-2-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 2 机器人 #3",
+      "state": "queued",
+      "readOnly": true,
+      "workspaceMode": "shared",
+      "since": 1766510397400
+    },
+    {
+      "id": "w:large-6-r1",
+      "botId": "bot-06",
+      "taskId": "large-task-6-1",
+      "source": "worker",
+      "agentType": "antigravity",
+      "title": "任务 6 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510393800
+    },
+    {
+      "id": "w:large-7-r1",
+      "botId": "bot-07",
+      "taskId": "large-task-7-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 7 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510392800
+    },
+    {
+      "id": "w:large-8-r1",
+      "botId": "bot-08",
+      "taskId": "large-task-8-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 8 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510391800
+    },
+    {
+      "id": "w:large-9-r1",
+      "botId": "bot-09",
+      "taskId": "large-task-9-1",
+      "source": "worker",
+      "agentType": "antigravity",
+      "title": "任务 9 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510390800
+    },
+    {
+      "id": "w:large-22-r1",
+      "botId": "bot-22",
+      "taskId": "large-task-22-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 22 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510377800
+    },
+    {
+      "id": "w:large-23-r1",
+      "botId": "bot-23",
+      "taskId": "large-task-23-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 23 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510376800
+    },
+    {
+      "id": "w:large-24-r1",
+      "botId": "bot-24",
+      "taskId": "large-task-24-1",
+      "source": "worker",
+      "agentType": "antigravity",
+      "title": "任务 24 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510375800
+    },
+    {
+      "id": "w:large-25-r1",
+      "botId": "bot-25",
+      "taskId": "large-task-25-1",
+      "source": "worker",
+      "agentType": "codex",
+      "title": "任务 25 机器人 #1",
+      "state": "running",
+      "tool": "edit",
+      "readOnly": false,
+      "workspaceMode": "shared",
+      "since": 1766510374800
+    }
+  ],
+  "tasks": [
+    {
+      "taskId": "large-task-1-1",
+      "botId": "bot-01",
+      "sessionId": "sess-large-1-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "并行需求 1",
+      "state": "running",
+      "activity": "typing",
+      "label": "并行需求 1 · running",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 6,
+      "since": 1766510385000,
+      "updatedAt": "2025-12-23T17:19:45.000Z"
+    },
+    {
+      "taskId": "large-task-1-2",
+      "botId": "bot-01",
+      "sessionId": "sess-large-1-2",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "并行需求 2",
+      "state": "decision",
+      "activity": "knocking",
+      "label": "并行需求 2 · decision",
+      "tone": "gold",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 2,
+      "since": 1766510390000,
+      "updatedAt": "2025-12-23T17:19:50.000Z"
+    },
+    {
+      "taskId": "large-task-1-3",
+      "botId": "bot-01",
+      "sessionId": "sess-large-1-3",
+      "mounts": [
+        {
+          "projectId": "proj-design",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "并行需求 3",
+      "state": "delivered",
+      "activity": "knocking",
+      "label": "并行需求 3 · delivered",
+      "tone": "green",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510395000,
+      "updatedAt": "2025-12-23T17:19:55.000Z"
+    },
+    {
+      "taskId": "large-task-2-1",
+      "botId": "bot-02",
+      "sessionId": "sess-large-2-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #2",
+      "state": "queued",
+      "activity": "queued",
+      "label": "阿澄 · queued",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 3,
+      "since": 1766510398000,
+      "updatedAt": "2025-12-23T17:19:58.000Z"
+    },
+    {
+      "taskId": "large-task-3-1",
+      "botId": "bot-03",
+      "sessionId": "sess-large-3-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #3",
+      "state": "planning",
+      "activity": "planning",
+      "label": "栗子 · planning",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510397000,
+      "updatedAt": "2025-12-23T17:19:57.000Z"
+    },
+    {
+      "taskId": "large-task-4-1",
+      "botId": "bot-04",
+      "sessionId": "sess-large-4-1",
+      "mounts": [],
+      "title": "任务 #4",
+      "state": "reviewing",
+      "activity": "reviewing",
+      "label": "阿澈 · reviewing",
+      "progress": {
+        "met": 0,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510396000,
+      "updatedAt": "2025-12-23T17:19:56.000Z"
+    },
+    {
+      "taskId": "large-task-5-1",
+      "botId": "bot-05",
+      "sessionId": "sess-large-5-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #5",
+      "state": "considering",
+      "activity": "thinking",
+      "label": "小禾 · thinking",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510395000,
+      "updatedAt": "2025-12-23T17:19:55.000Z"
+    },
+    {
+      "taskId": "large-task-6-1",
+      "botId": "bot-06",
+      "sessionId": "sess-large-6-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #6",
+      "state": "running",
+      "activity": "typing",
+      "label": "南星 · typing",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510394000,
+      "updatedAt": "2025-12-23T17:19:54.000Z"
+    },
+    {
+      "taskId": "large-task-7-1",
+      "botId": "bot-07",
+      "sessionId": "sess-large-7-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #7",
+      "state": "running",
+      "activity": "reading",
+      "label": "阿舟 · reading",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510393000,
+      "updatedAt": "2025-12-23T17:19:53.000Z"
+    },
+    {
+      "taskId": "large-task-8-1",
+      "botId": "bot-08",
+      "sessionId": "sess-large-8-1",
+      "mounts": [],
+      "title": "任务 #8",
+      "state": "running",
+      "activity": "terminal",
+      "label": "桃子 · terminal",
+      "progress": {
+        "met": 0,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510392000,
+      "updatedAt": "2025-12-23T17:19:52.000Z"
+    },
+    {
+      "taskId": "large-task-9-1",
+      "botId": "bot-09",
+      "sessionId": "sess-large-9-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #9",
+      "state": "running",
+      "activity": "browsing",
+      "label": "阿木 · browsing",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510391000,
+      "updatedAt": "2025-12-23T17:19:51.000Z"
+    },
+    {
+      "taskId": "large-task-10-1",
+      "botId": "bot-10",
+      "sessionId": "sess-large-10-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #10",
+      "state": "running",
+      "activity": "talking",
+      "label": "林一 · talking",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510390000,
+      "updatedAt": "2025-12-23T17:19:50.000Z"
+    },
+    {
+      "taskId": "large-task-11-1",
+      "botId": "bot-11",
+      "sessionId": "sess-large-11-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #11",
+      "state": "waiting",
+      "activity": "waiting_reply",
+      "label": "小满2 · waiting_reply",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510389000,
+      "updatedAt": "2025-12-23T17:19:49.000Z"
+    },
+    {
+      "taskId": "large-task-12-1",
+      "botId": "bot-12",
+      "sessionId": "sess-large-12-1",
+      "mounts": [],
+      "title": "任务 #12",
+      "state": "approval",
+      "activity": "knocking",
+      "label": "阿澄2 · knocking",
+      "tone": "red",
+      "progress": {
+        "met": 0,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510388000,
+      "updatedAt": "2025-12-23T17:19:48.000Z"
+    },
+    {
+      "taskId": "large-task-13-1",
+      "botId": "bot-13",
+      "sessionId": "sess-large-13-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #13",
+      "state": "interrupted",
+      "activity": "blocked",
+      "label": "栗子2 · blocked",
+      "tone": "red",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510387000,
+      "updatedAt": "2025-12-23T17:19:47.000Z"
+    },
+    {
+      "taskId": "large-task-14-1",
+      "botId": "bot-14",
+      "sessionId": "sess-large-14-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #14",
+      "state": "interrupted",
+      "activity": "rate_limited",
+      "label": "阿澈2 · rate_limited",
+      "tone": "red",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510386000,
+      "updatedAt": "2025-12-23T17:19:46.000Z"
+    },
+    {
+      "taskId": "large-task-15-1",
+      "botId": "bot-15",
+      "sessionId": "sess-large-15-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #15",
+      "state": "paused",
+      "activity": "paused",
+      "label": "小禾2 · paused",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510385000,
+      "updatedAt": "2025-12-23T17:19:45.000Z"
+    },
+    {
+      "taskId": "large-task-16-1",
+      "botId": "bot-16",
+      "sessionId": "sess-large-16-1",
+      "mounts": [],
+      "title": "任务 #16",
+      "state": "delivered",
+      "activity": "reflecting",
+      "label": "南星2 · reflecting",
+      "progress": {
+        "met": 0,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510384000,
+      "updatedAt": "2025-12-23T17:19:44.000Z"
+    },
+    {
+      "taskId": "large-task-18-1",
+      "botId": "bot-18",
+      "sessionId": "sess-large-18-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #18",
+      "state": "queued",
+      "activity": "queued",
+      "label": "桃子2 · queued",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510382000,
+      "updatedAt": "2025-12-23T17:19:42.000Z"
+    },
+    {
+      "taskId": "large-task-19-1",
+      "botId": "bot-19",
+      "sessionId": "sess-large-19-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #19",
+      "state": "planning",
+      "activity": "planning",
+      "label": "阿木2 · planning",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510381000,
+      "updatedAt": "2025-12-23T17:19:41.000Z"
+    },
+    {
+      "taskId": "large-task-20-1",
+      "botId": "bot-20",
+      "sessionId": "sess-large-20-1",
+      "mounts": [],
+      "title": "任务 #20",
+      "state": "reviewing",
+      "activity": "reviewing",
+      "label": "林一2 · reviewing",
+      "progress": {
+        "met": 0,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510380000,
+      "updatedAt": "2025-12-23T17:19:40.000Z"
+    },
+    {
+      "taskId": "large-task-21-1",
+      "botId": "bot-21",
+      "sessionId": "sess-large-21-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #21",
+      "state": "considering",
+      "activity": "thinking",
+      "label": "小满3 · thinking",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510379000,
+      "updatedAt": "2025-12-23T17:19:39.000Z"
+    },
+    {
+      "taskId": "large-task-22-1",
+      "botId": "bot-22",
+      "sessionId": "sess-large-22-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #22",
+      "state": "running",
+      "activity": "typing",
+      "label": "阿澄3 · typing",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510378000,
+      "updatedAt": "2025-12-23T17:19:38.000Z"
+    },
+    {
+      "taskId": "large-task-23-1",
+      "botId": "bot-23",
+      "sessionId": "sess-large-23-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #23",
+      "state": "running",
+      "activity": "reading",
+      "label": "栗子3 · reading",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510377000,
+      "updatedAt": "2025-12-23T17:19:37.000Z"
+    },
+    {
+      "taskId": "large-task-24-1",
+      "botId": "bot-24",
+      "sessionId": "sess-large-24-1",
+      "mounts": [],
+      "title": "任务 #24",
+      "state": "running",
+      "activity": "terminal",
+      "label": "阿澈3 · terminal",
+      "progress": {
+        "met": 0,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510376000,
+      "updatedAt": "2025-12-23T17:19:36.000Z"
+    },
+    {
+      "taskId": "large-task-25-1",
+      "botId": "bot-25",
+      "sessionId": "sess-large-25-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #25",
+      "state": "running",
+      "activity": "browsing",
+      "label": "小禾3 · browsing",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 1,
+      "since": 1766510375000,
+      "updatedAt": "2025-12-23T17:19:35.000Z"
+    },
+    {
+      "taskId": "large-task-26-1",
+      "botId": "bot-26",
+      "sessionId": "sess-large-26-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #26",
+      "state": "running",
+      "activity": "talking",
+      "label": "南星3 · talking",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510374000,
+      "updatedAt": "2025-12-23T17:19:34.000Z"
+    },
+    {
+      "taskId": "large-task-27-1",
+      "botId": "bot-27",
+      "sessionId": "sess-large-27-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #27",
+      "state": "waiting",
+      "activity": "waiting_reply",
+      "label": "阿舟3 · waiting_reply",
+      "progress": {
+        "met": 3,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510373000,
+      "updatedAt": "2025-12-23T17:19:33.000Z"
+    },
+    {
+      "taskId": "large-task-28-1",
+      "botId": "bot-28",
+      "sessionId": "sess-large-28-1",
+      "mounts": [],
+      "title": "任务 #28",
+      "state": "decision",
+      "activity": "knocking",
+      "label": "桃子3 · knocking",
+      "tone": "gold",
+      "progress": {
+        "met": 0,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510372000,
+      "updatedAt": "2025-12-23T17:19:32.000Z"
+    },
+    {
+      "taskId": "large-task-29-1",
+      "botId": "bot-29",
+      "sessionId": "sess-large-29-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #29",
+      "state": "interrupted",
+      "activity": "blocked",
+      "label": "阿木3 · blocked",
+      "tone": "red",
+      "progress": {
+        "met": 1,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510371000,
+      "updatedAt": "2025-12-23T17:19:31.000Z"
+    },
+    {
+      "taskId": "large-task-30-1",
+      "botId": "bot-30",
+      "sessionId": "sess-large-30-1",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "任务 #30",
+      "state": "interrupted",
+      "activity": "rate_limited",
+      "label": "林一3 · rate_limited",
+      "tone": "red",
+      "progress": {
+        "met": 2,
+        "total": 4
+      },
+      "robotCount": 0,
+      "since": 1766510370000,
+      "updatedAt": "2025-12-23T17:19:30.000Z"
+    }
+  ],
+  "recentCompleted": [],
+  "queue": [
+    {
+      "id": "large-task-1-2",
+      "kind": "decision",
+      "tone": "gold",
+      "taskIds": [
+        "large-task-1-2"
+      ],
+      "botIds": [
+        "bot-01"
+      ],
+      "count": 1,
+      "title": "并行需求 2",
+      "summary": "等待 BOSS 拍板方案。",
+      "since": "2025-12-23T17:19:50.000Z",
+      "updatedAt": "2025-12-23T17:19:50.000Z"
+    },
+    {
+      "id": "large-task-1-3",
+      "kind": "delivered",
+      "tone": "green",
+      "taskIds": [
+        "large-task-1-3"
+      ],
+      "botIds": [
+        "bot-01"
+      ],
+      "count": 1,
+      "title": "并行需求 3",
+      "summary": "已完成交付，待验收。",
+      "since": "2025-12-23T17:19:55.000Z",
+      "updatedAt": "2025-12-23T17:19:55.000Z"
+    }
+  ],
+  "capacity": {
+    "jobs": {
+      "used": 3,
+      "max": 3
+    },
+    "workers": {
+      "used": 3,
+      "max": 3
+    }
+  },
+  "secretary": {
+    "id": "secretary",
+    "name": "林汐",
+    "title": "首席秘书",
+    "avatar": {
+      "v": 1,
+      "skin": 0,
+      "hair": {
+        "style": "bun",
+        "color": "ink"
+      },
+      "outfit": {
+        "style": "shirt",
+        "color": "teal"
+      },
+      "accessory": "badge",
+      "hat": null
+    },
+    "config": {
+      "agentType": "codex",
+      "modelId": "gpt-5.4",
+      "reasoningEffort": "medium",
+      "serviceTier": "default"
+    },
+    "soulBytes": 210,
+    "memoryBytes": 160,
+    "busyThreads": 0
+  },
+  "threads": [],
+  "recentSoul": []
+}

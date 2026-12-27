@@ -1,0 +1,56 @@
+.review-checks, .review-material, .review-material > section, .review-check > div,
+.review-worker-body, .review-notes dd, .review-source > * { min-width: 0; overflow-wrap: anywhere; }
+.review-material > section + section { margin-top: 24px; }
+.review-goal { --agent-ink: #edf4ff; margin: 4px 0; }
+.review-material > section > h3 { margin-bottom: 8px; }
+.review-check {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 0;
+  align-items: start;
+}
+.review-check > svg { margin-top: 4px; }
+.review-check + .review-check, .review-notes + .review-notes { border-top: 1px solid var(--border); }
+.review-check > div > details { margin: 4px 0 0; }
+.review-check > div > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  padding: 2px 0;
+  color: var(--teal);
+  width: fit-content;
+  font-size: 12px;
+}
+.review-check > div > details[open] > summary svg { transform: rotate(90deg); }
+.review-unlinked { margin-top: 16px; }
+.review-source {
+  border-left: 2px solid #38526b;
+  margin: 8px 0;
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 14px;
+}
+.review-source-id { color: var(--sub); font-family: ui-monospace, monospace; flex: none; }
+.review-source p { padding: 0; }
+.review-notes {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 14px;
+  padding: 10px 0;
+  margin: 0;
+}
+.review-notes dt { color: var(--sub); line-height: 1.75; }
+.review-notes dt:first-child { color: var(--teal); }
+.review-notes dd { margin: 0; }
+.review-option { display: flex; align-items: baseline; gap: 8px; }
+.review-option svg { align-self: flex-start; margin-top: 3px; }
+.review-path { display: block; margin: 8px 0; overflow-wrap: anywhere; color: var(--light); }
+.iipark-chat-bubble.is-employee { white-space: normal; width: fit-content; min-width: 0; }
+.iipark-chat-bubble.is-employee[data-kind=error] { border-color: #854957; background: #321e2b; }
+.studio-progress, .studio-progress > *, .studio-decision > div > * { min-width: 0; }
+.studio-progress { grid-template-columns: minmax(0, 1fr); }
+.studio-progress p { white-space: normal; }
+.studio-progress > button { white-space: normal; text-align: left; overflow-wrap: anywhere; }

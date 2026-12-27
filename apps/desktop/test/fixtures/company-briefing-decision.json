@@ -1,0 +1,496 @@
+{
+  "primary": {
+    "seq": 12,
+    "taskId": "task-decision-1",
+    "botId": "bot-arin",
+    "kind": "decision",
+    "tone": "gold",
+    "sessionId": "sess-arin-1",
+    "mounts": [
+      {
+        "projectId": "proj-app",
+        "access": "write",
+        "mountedBy": "boss"
+      },
+      {
+        "projectId": "proj-api",
+        "access": "write",
+        "mountedBy": "secretary"
+      }
+    ],
+    "title": "旧主题兼容层取舍",
+    "goal": "将接见台与设置页切换至新 Design Token 体系，同时决定旧主题 CSS 变量兼容层是否保留。",
+    "summary": "检测到 14 处旧版 CSS 变量仍被历史样式表引用，需拍板迁移策略。",
+    "state": "decision",
+    "updatedAt": "2026-12-23T17:56:40.000Z",
+    "decision": {
+      "kind": "choice",
+      "question": "是否保留旧主题 CSS 变量兼容层，还是直接完成全量迁移？",
+      "allowCustom": true,
+      "options": [
+        {
+          "index": 0,
+          "label": "保留薄兼容映射层并标注废弃计划",
+          "impact": "现有主题插件和历史样式零回归，后续可在 Phase 2 统一清理；额外增加约 35 行映射变量。",
+          "recommended": true
+        },
+        {
+          "index": 1,
+          "label": "直接全量替换为新 Design Token",
+          "impact": "样式最干净、零历史包袱，但需同步改动 14 处旧组件并增加一轮全页面视觉回归。",
+          "recommended": false
+        },
+        {
+          "index": 2,
+          "label": "仅在公司模块启用新 Token，旧页面维持现状",
+          "impact": "本次改动范围最小、交付最快，但同一窗口内新旧页面会出现轻微色阶差异。",
+          "recommended": false
+        }
+      ]
+    },
+    "evidence": {
+      "checks": [
+        {
+          "text": "盘点全部旧主题 CSS 变量引用点 [1]",
+          "met": true
+        },
+        {
+          "text": "评估兼容层与全量迁移的改动面与风险 [2]",
+          "met": true
+        },
+        {
+          "text": "按选定方案完成代码修改与视觉核验",
+          "met": false
+        }
+      ],
+      "evidence": [
+        "[1] 检索变量引用 · 命中 14 处（settings 6 处、sidebar 5 处、workbench 3 处）",
+        "[2] 兼容映射原型验证 · 35 行变量别名即可覆盖全部历史键"
+      ],
+      "moves": [
+        {
+          "finding": "发现跨组件共享 14 处旧变量",
+          "action": "整理 3 套可执行取舍方案提交 BOSS 拍板"
+        }
+      ]
+    },
+    "workers": [
+      {
+        "id": "w-arin-dec-1",
+        "title": "扫描旧变量引用",
+        "state": "completed",
+        "agentType": "codex",
+        "readOnly": true,
+        "sessionId": "sess-arin-1",
+        "report": "已列出 14 处引用及对应组件影响范围。"
+      }
+    ],
+    "messages": [
+      {
+        "id": "chat-dec-1",
+        "role": "owner",
+        "text": "那 14 处引用里有没有影响核心聊天界面的？",
+        "at": "2026-12-23T17:56:55.000Z",
+        "kind": "message"
+      },
+      {
+        "id": "chat-dec-2",
+        "role": "employee",
+        "text": "主聊天画布不在其中，主要是侧栏分组标题、旧设置页边框和员工工作台列表卡片。",
+        "at": "2026-12-23T17:57:02.000Z",
+        "kind": "message"
+      }
+    ],
+    "responding": false
+  },
+  "cases": {
+    "twoOptions": {
+      "seq": 12,
+      "taskId": "task-decision-2opt",
+      "botId": "bot-lizi",
+      "kind": "decision",
+      "tone": "gold",
+      "sessionId": "sess-lizi-2opt",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "缓存失效策略选择",
+      "goal": "为项目列表接口增加本地缓存并明确更新策略。",
+      "summary": "需要在事件主动失效与短 TTL 兜底之间选择策略。",
+      "state": "decision",
+      "updatedAt": "2026-12-23T17:50:00.000Z",
+      "decision": {
+        "kind": "choice",
+        "question": "项目元数据缓存采用哪种刷新策略？",
+        "allowCustom": true,
+        "options": [
+          {
+            "index": 0,
+            "label": "写操作同步广播刷新（事件驱动）",
+            "impact": "项目改名或编辑职责后园区即时同步，无脏读窗口；只需在 ProjectStore CRUD 补 3 处回调。",
+            "recommended": true
+          },
+          {
+            "index": 1,
+            "label": "30 秒 TTL 惰性过期",
+            "impact": "无需接入 CRUD 钩子，但编辑项目说明后最多会有 30 秒延迟才在秘书上下文生效。",
+            "recommended": false
+          }
+        ]
+      },
+      "evidence": {
+        "checks": [
+          {
+            "text": "定位 ProjectStore 全部写入口 [1]",
+            "met": true
+          },
+          {
+            "text": "实现并验证缓存同步",
+            "met": false
+          }
+        ],
+        "evidence": [
+          "[1] ProjectStore 仅有 create/update/delete/transferProject 4 个写入口"
+        ],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    },
+    "fourOptions": {
+      "seq": 12,
+      "taskId": "task-decision-4opt",
+      "botId": "bot-mina",
+      "kind": "decision",
+      "tone": "gold",
+      "sessionId": "sess-mina-4opt",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        },
+        {
+          "projectId": "proj-design",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "窄窗接见台默认页签策略",
+      "goal": "在 980×640 低高度小窗口下保持接见台阅读与决策效率。",
+      "summary": "四个长方案同时出现时，需决定低高度窗口的默认折叠与滚动策略。",
+      "state": "decision",
+      "updatedAt": "2026-12-23T17:51:00.000Z",
+      "decision": {
+        "kind": "choice",
+        "question": "在 980×640 低高度窗口下，决策方案区与沟通区如何排布最顺手？",
+        "allowCustom": true,
+        "options": [
+          {
+            "index": 0,
+            "label": "方案区限高独立滚动 + 选定后可一键折叠",
+            "impact": "始终保留沟通输入框在可视区底部，同时允许快速重看全部四个方案的完整影响说明，适合边问边选。",
+            "recommended": true
+          },
+          {
+            "index": 1,
+            "label": "方案区与沟通区改为右栏内双子页签",
+            "impact": "每块区域垂直空间最充裕，但追问时需要来回切页签对照方案内容，操作步数增加一倍。",
+            "recommended": false
+          },
+          {
+            "index": 2,
+            "label": "整条右栏统一纵向滚动",
+            "impact": "实现最简单，但四个长方案会把沟通输入框挤出首屏，需要频繁滚到底部发消息。",
+            "recommended": false
+          },
+          {
+            "index": 3,
+            "label": "低于 700px 高度时强制切换全屏模式",
+            "impact": "最大化可用高度，但在小屏多任务对照其它窗口时可能略显突兀。",
+            "recommended": false
+          }
+        ]
+      },
+      "evidence": {
+        "checks": [
+          {
+            "text": "测算 980×640 窗口下的净可用高度 [1]",
+            "met": true
+          },
+          {
+            "text": "按确定方案实现响应式断点",
+            "met": false
+          }
+        ],
+        "evidence": [
+          "[1] 扣除顶栏与边距后净高约 560px，4 项长方案完全展开需约 440px"
+        ],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    },
+    "groupDraft": {
+      "seq": 12,
+      "taskId": "task-decision-group",
+      "botId": "bot-arin",
+      "kind": "decision",
+      "tone": "gold",
+      "sessionId": "sess-arin-group",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "需求群接口字段确认",
+      "goal": "对接结算回调字段格式并完成接口适配。",
+      "summary": "需求文档未写明退款回调时间戳精度，需向需求群确认或按约定兜底。",
+      "state": "decision",
+      "updatedAt": "2026-12-23T17:52:00.000Z",
+      "decision": {
+        "kind": "choice",
+        "question": "结算服务退款回调的 `refundedAt` 未写明是秒级还是毫秒级时间戳，如何处理？",
+        "allowCustom": true,
+        "groupName": "REQ-42 · 结算退款对账",
+        "groupDraft": "请问结算回调里的 refundedAt 字段约定是秒级还是毫秒级 Unix 时间戳？确认后我这边立刻补齐解析和单测。",
+        "options": [
+          {
+            "index": 0,
+            "label": "先在需求群确认字段精度，收到回复后再继续",
+            "impact": "避免猜错上线出错；你可以审核上方群消息草稿后显式点击发送到需求群。",
+            "recommended": true
+          },
+          {
+            "index": 1,
+            "label": "本地同时兼容秒级与毫秒级时间戳",
+            "impact": "不阻塞当前开发进度，但需在交付说明里标明兼容假设待联调核实。",
+            "recommended": false
+          }
+        ]
+      },
+      "evidence": {
+        "checks": [
+          {
+            "text": "核对 PRD 与既有回调结构体 [1]",
+            "met": true
+          },
+          {
+            "text": "确认字段精度并完成适配",
+            "met": false
+          }
+        ],
+        "evidence": [
+          "[1] PRD 与接口文档均未标注单位"
+        ],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    },
+    "stalled": {
+      "seq": 12,
+      "taskId": "task-decision-stalled",
+      "botId": "bot-ache",
+      "kind": "decision",
+      "tone": "gold",
+      "sessionId": "sess-ache-stalled",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "偶发超时用例稳定化",
+      "goal": "消除登录续期并发测试中的偶发超时。",
+      "summary": "连续三次核验未新增通过项：并发抢占锁用例仍偶发超时。",
+      "state": "decision",
+      "updatedAt": "2026-12-23T17:53:00.000Z",
+      "decision": {
+        "kind": "choice",
+        "question": "连续三次核验均未新增通过项（未通过：并发续期锁测试在 5s 内稳定完成）。请选择下一步处理方式：",
+        "allowCustom": true,
+        "options": [
+          {
+            "index": 0,
+            "label": "按当前建议继续推进未通过项",
+            "impact": "保留已通过的 4 项成果，集中排查并修复并发续期锁超时问题。",
+            "recommended": true
+          },
+          {
+            "index": 1,
+            "label": "先独立复核阻塞原因，暂不继续修改",
+            "impact": "只读诊断超时根因并输出明确定位报告，避免在原因未明前反复改动代码。",
+            "recommended": false
+          },
+          {
+            "index": 2,
+            "label": "调整实现路径并重新制定执行方案",
+            "impact": "保留验收目标不变，放弃当前局部修补思路，改用确定性时钟或显式栅栏重写方案。",
+            "recommended": false
+          }
+        ]
+      },
+      "evidence": {
+        "checks": [
+          {
+            "text": "单线程续期回归用例通过 [1]",
+            "met": true
+          },
+          {
+            "text": "并发续期锁测试在 5s 内稳定完成",
+            "met": false
+          }
+        ],
+        "evidence": [
+          "[1] 连续 3 轮执行仍有 1/5 次在并发抢锁处超时"
+        ],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    },
+    "mountAsk": {
+      "seq": 12,
+      "taskId": "task-decision-mount-ask",
+      "botId": "bot-mina",
+      "kind": "decision",
+      "tone": "gold",
+      "sessionId": "sess-mina-mount",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "修复客户端登录态失效",
+      "goal": "排查并修复桌面端刷新令牌后登录态意外失效的问题。",
+      "summary": "客户端刷新逻辑依赖服务端 Token 返回结构，小满申请在当前任务内读写关联 #API 项目。",
+      "state": "decision",
+      "updatedAt": "2026-12-23T17:54:00.000Z",
+      "decision": {
+        "kind": "mount",
+        "question": "小满希望关联项目「API」以同步排查并修改刷新令牌接口，请确认本次任务的访问范围：",
+        "projectId": "proj-api",
+        "reason": "客户端刷新逻辑依赖服务端 Token 返回结构，需要在接口响应中补齐过期时间戳字段。",
+        "allowCustom": false,
+        "options": [
+          {
+            "index": 0,
+            "action": "write",
+            "label": "允许读写并继续",
+            "impact": "可以同步修改客户端与服务端，仍遵守现有操作审批规则。",
+            "recommended": false
+          },
+          {
+            "index": 1,
+            "action": "read",
+            "label": "仅允许读取",
+            "impact": "可以参考服务端接口实现，修改范围保持在原项目 App 内。",
+            "recommended": true
+          },
+          {
+            "index": 2,
+            "action": "keep",
+            "label": "保持原范围",
+            "impact": "不关联该项目，继续仅在现有项目范围内处理。",
+            "recommended": false
+          }
+        ]
+      },
+      "evidence": {
+        "checks": [
+          {
+            "text": "复现客户端刷新令牌后返回 401 [1]",
+            "met": true
+          },
+          {
+            "text": "定位服务端响应字段并完成修复",
+            "met": false
+          }
+        ],
+        "evidence": [
+          "[1] 客户端期望 expiresAt 毫秒戳，实际响应缺少该字段"
+        ],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    },
+    "mountPlan": {
+      "seq": 12,
+      "taskId": "task-decision-mount-plan",
+      "botId": "bot-nanxing",
+      "kind": "decision",
+      "tone": "gold",
+      "sessionId": "sess-nanxing-mount",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "read",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "登录链路只读审计",
+      "goal": "在只读模式下梳理客户端与服务端的登录态边界。",
+      "summary": "当前任务处于只读规划上限（plan），不能升级为可写挂载，仅可选择只读关联或保持原范围。",
+      "state": "decision",
+      "updatedAt": "2026-12-23T17:54:30.000Z",
+      "decision": {
+        "kind": "mount",
+        "question": "当前任务处于只读规划模式，南星希望关联项目「API」以便核对服务端实现：",
+        "projectId": "proj-api",
+        "reason": "需要对照服务端鉴权中间件源码确认刷新窗口时长。",
+        "allowCustom": false,
+        "options": [
+          {
+            "index": 0,
+            "action": "read",
+            "label": "仅允许读取",
+            "impact": "允许只读查阅 API 源码，严格保持整个任务的只读规划上限。",
+            "recommended": true
+          },
+          {
+            "index": 1,
+            "action": "keep",
+            "label": "保持原范围",
+            "impact": "不关联该项目，仅基于当前项目 App 输出分析结论。",
+            "recommended": false
+          }
+        ]
+      },
+      "evidence": {
+        "checks": [
+          {
+            "text": "梳理客户端鉴权流程 [1]",
+            "met": true
+          },
+          {
+            "text": "核对服务端刷新窗口并给出结论",
+            "met": false
+          }
+        ],
+        "evidence": [
+          "[1] 已定位客户端 refreshToken 调用点"
+        ],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    }
+  }
+}

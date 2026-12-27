@@ -1,0 +1,183 @@
+<!doctype html>
+<meta charset="UTF-8">
+<title>Chat and store error checks</title>
+<div id="root"></div>
+<output style="position:fixed;inset:0 0 auto;z-index:99999;background:#132;color:white"></output>
+<script type="module">
+// Vite + simulated IPC only. Never connects to an Electron session or a provider.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/settings.css'
+import '../src/renderer/styles/language.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkStore, IIParkProvider, ipcMessage } from '../src/renderer/state/store.js'
+import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+import { App } from '../src/renderer/App.js'
+import { SettingsModal } from '../src/renderer/components/SettingsModal.js'
+import { OfficeQueue } from '../src/renderer/components/OfficeQueue.js'
+import { TaskBrowser } from '../src/renderer/components/TaskBrowser.js'
+import { AudienceModal } from '../src/renderer/components/AudienceModal.js'
+import { BossChatModal } from '../src/renderer/components/BossChatModal.js'
+import { EmployeeChatModal } from '../src/renderer/components/EmployeeChatModal.js'
+import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+import { IIPARK_IPC } from '../src/shared/iipark-api.js'
+
+const value = 'ملف {{value}} $& / 草稿'
+const notice = source => mainErrorName('listRead', source) + ': ' + mainNoticeText(source, 'listRead', value)
+const raw = Error("Error invoking remote method '" + IIPARK_IPC.COMPANY_COMMAND + "': " + notice('zh-CN'))
+const text = notice('pt-BR') // Deliberately identical to an application marker, but from a user.
+const date = '2026-01-01T01:00:00Z'
+const member = { name: value, botId: 'staff', title: 'Demo' }
+const entry = { id: 'report', sessionId: 'person', botIds: ['staff'], title: value, summary: text, workItemId: 'task', updatedAt: date }
+const session = {
+  status: 'idle', title: value, titleSource: 'user', spaceKey: 'mock', agentType: 'codex', updatedAt: date,
+  permissionMode: 'ask', usage: { percent: 25, usedTokens: 1250, contextWindow: 5000, requestCredits: 12.5 },
+  lastErrorNotice: notice('pt-BR'), lastError: 'legacy',
+  messages: [{ id: 'm1', role: 'user', createdAt: date, blocks: [], text }]
+}
+const boss = { ...session, id: 'boss', bossChat: true }
+const person = { ...session, id: 'person', employeeChatBotId: member.botId, employeeHomeChat: true }
+let reads = 0, sends = 0, revision = 0
+const captions = { goal: 'main.goalDescription', review: 'chat.review', plan: 'chat.plan', compact: 'chat.compact', fork: 'chat.fork', mcp: 'chat.mcp' }
+const commands = Object.keys(captions).map(name => ({
+  name, agentType: 'codex', kind: name === 'plan' ? 'workflow' : 'rpc', description: 'old caption', inputHint: value
+}))
+commands.push({ ...commands[1], pluginId: 'third-party', description: value },
+  { ...commands[1], kind: 'skill', path: '/demo/review', description: text })
+const skills = [{ slug: 'orchestration', name: 'original', path: 'iipark://skills/orchestration', description: 'cached', source: 'local' }]
+window.fetch = async () => { throw Error('offline') }
+window.iipark = {
+  company: {},
+  providers: { capabilities: async () => ({ codex: { commands, skills, plugins: [], apps: [], mcpServers: [] } }) },
+  sessions: {
+    get: async id => { reads++; return id === 'boss' ? boss : person },
+    list: async () => [boss, person],
+    listWorkItems: async () => { throw raw },
+    onEvent: () => () => {},
+    send: async input => {
+      sends++
+      check(input.text === value, 'outgoing text')
+      return sends === 1 ? { ok: false, error: 'legacy', mainNotice: notice('zh-CN') } : { ok: false, error: value }
+    }
+  }
+}
+const store = new IIParkStore('mock')
+store.connect = () => () => {}
+store.providers = [{ id: 'codex', name: 'Codex', installed: true, enabled: true, authStatus: 'authenticated' }]
+store.accounts = { providers: { codex: { supported: true, activeAccountId: 'demo', accounts: [{ id: 'demo', label: value }] } } }
+store.settings = { defaultAgentType: 'codex', defaultModelByAgent: {}, defaultEffortByAgent: {} }
+store.catalog = { codex: { defaultModelId: 'demo', models: [{ id: 'demo', displayName: 'Test' }] } }
+languageClient.connect({ onChange: () => () => {}, set: async locale => ({ preference: locale, locale, revision: ++revision }) }, document.documentElement)
+let renderError
+const root = createRoot(document.getElementById('root'), { onUncaughtError: err => { renderError = err } })
+const find = selector => document.querySelector(selector)
+const wait = () => new Promise(resolve => setTimeout(resolve, 25))
+function check(ok, label) {
+  if (renderError) throw renderError
+  if (!ok) throw Error(getLanguage().locale + ' ' + label)
+}
+async function render(child, selector) {
+  root.render(h(IIParkProvider, { store }, h(TaskBrowser, null, child)))
+  await wait()
+  for (let i = 0; !find(selector) && i < 50; i++) await wait()
+  check(find(selector), selector)
+}
+function input(value) {
+  const node = find('.chat-input textarea')
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(node, value)
+  node.dispatchEvent(new Event('input', { bubbles: true }))
+  return node
+}
+async function cycle(run, codes = getLanguage().languages.map(row => row.code)) {
+  for (const code of codes) {
+    await languageClient.setLanguage(code)
+    await wait()
+    const lang = getLanguage()
+    check(document.documentElement.dir === lang.dir, 'direction')
+    run(lang, mainNoticeText(code, 'listRead', value))
+  }
+}
+async function test() {
+  store.fail(raw)
+  await render(h(App), '.startup .danger')
+  await cycle((lang, expected) => {
+    check(find('.startup .danger').textContent === expected && ipcMessage(raw) === expected, 'startup and legacy errors')
+  })
+  // Even a consumer that stores the immediate string must never show the wire type.
+  for (const code of ['pt-BR', 'zh-CN', 'ar']) {
+    await languageClient.setLanguage(code)
+    await render(h(OfficeQueue, { key: code, queue: [], roster: [], onClose() {}, onSelect() {}, onOpenTask() {} }), '.office-queue-list [role=alert]')
+    check(find('.office-queue-list [role=alert]').textContent === mainNoticeText(code, 'listRead', value), 'legacy error display')
+  }
+  store.hud = { config: { ui: {} }, roster: [member], queue: [entry], tasks: [] }
+  await render(h(BossChatModal, { sessions: [boss], refresh: async () => {}, onClose() {} }), '.boss-chat textarea')
+  const draft = input(value)
+  await wait()
+  find('.chat-tools button.primary').click()
+  await wait()
+  await cycle(({ t, intlLocale }, expected) => {
+    check(find('.chat-input [role=alert]')?.textContent === expected, 'cached send error')
+    check(find('.chat-feed .work-warning')?.textContent === expected, 'session error')
+    check(draft.isConnected && draft.value === value && sends === 1 && reads === 1, 'draft and requests')
+    check(find('.work-message').textContent.includes(text), 'opaque user text')
+    check(find('.work-identity h2').textContent === value, 'custom title')
+    check(find('.chat-capacity').ariaLabel.includes((1250).toLocaleString(intlLocale)), 'localized token count')
+    check(find('.chat-attach').ariaLabel === t('chat.add'), 'attachment')
+  })
+  find('.chat-tools button.primary').click()
+  await wait()
+  await cycle(() => check(find('.chat-input [role=alert]').textContent === value, 'external error'), ['en', 'ar', 'pt-BR'])
+  input('/')
+  await wait()
+  await cycle(({ t }) => {
+    check(find('.chat-commands').textContent.includes(t('chat.status')), 'open commands')
+    const buttons = [...document.querySelectorAll('.chat-commands button')]
+    for (const [name, key] of Object.entries(captions)) {
+      check(buttons.some(b => b.querySelector('code').textContent === '/' + name && b.title === t(key)), name)
+    }
+    check(buttons.some(b => b.title === t('people.orchestrateHelp')), 'built-in skill')
+    check(buttons.some(b => b.title === text) && buttons.some(b => b.title === value), 'external commands')
+    check(commands[1].description === 'old caption' && commands[1].inputHint === value, 'command payload')
+  })
+  const account = store.accounts.providers.codex
+  account.unsupportedReason = 'original'
+  account.unsupportedReasonNotice = mainErrorName('accountOwnership', 'pt-BR') + ': ' + mainNoticeText('pt-BR', 'accountOwnership')
+  const status = Array.from(document.querySelectorAll('.chat-commands button')).find(node => node.textContent.startsWith('/status'))
+  status.click()
+  await wait()
+  await cycle(({ t, locale }) => {
+    const status = find('.chat-ref[role=status]').textContent
+    check(status.includes(t('chat.context')) && status.includes(mainNoticeText(locale, 'accountOwnership')), 'open status')
+  })
+  await render(h(EmployeeChatModal, { member, sessionId: person.id, onClose() {} }), '.employee-chat:not(.boss-chat) textarea')
+  const message = input(value)
+  await wait()
+  find('.replace-home').click()
+  await wait()
+  await cycle(({ t }, expected) => {
+    check(find('.iipark-dialog-body p')?.textContent === t('chat.transfer'), 'replace confirmation')
+    check(find('.chat-feed .work-warning')?.textContent === expected, 'employee error')
+    check(message.isConnected && message.value === value && reads === 2, 'employee draft')
+  })
+  await render(h(AudienceModal, { selected: entry, onSelect() {}, onClose() {} }), '.iipark-audience textarea')
+  const reply = input(value)
+  await cycle(({ t }, expected) => {
+    check(find('.iipark-audience').ariaLabel === t('chat.audience'), 'audience label')
+    check(find('.audience-report').textContent.includes(text), 'opaque report')
+    check(find('.audience-feed .work-warning').textContent === expected, 'report error')
+    check(reply.isConnected && reply.value === value && reads === 3, 'report reply')
+  })
+  store.refreshProviders = async () => store.providers
+  store.refreshAccounts = async () => store.accounts
+  store.refreshCatalog = async () => store.catalog
+  store.refreshQuota = async () => store.quota
+  account.supported = false
+  account.loadError = 'legacy'
+  account.loadErrorNotice = mainErrorName('accountRecords', 'zh-CN') + ': ' + mainNoticeText('zh-CN', 'accountRecords', value)
+  await render(h(SettingsModal, { initialTab: 'codex', onClose() {} }), '.settings-provider')
+  await cycle(({ locale }) => check(find('.settings-provider').textContent.includes(mainNoticeText(locale, 'accountRecords', value)), 'account error'))
+}
+function report(value) { find('output').textContent = document.title = value }
+test().then(() => report('PASS · 26 languages, store, chat, composer, employee and audience'), err => report('FAIL · ' + err.stack))
+</script>

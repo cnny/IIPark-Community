@@ -1,0 +1,165 @@
+import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { useLanguage } from '../state/i18n.js'
+import { Copy, ExternalLink, Settings2, KeyRound, LogIn, Pencil, Save, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import type { AgentAccountItem, AgentAccountLoginStartResult, AgentAccountMutationResult, ProviderAccountsSnapshot } from '../../shared/types.js'
+import { KEY_PROVIDERS, usesProviderKey } from '../../shared/agents.js'
+import { cliInstalled } from '../state/providerAccess.js'
+import { useIIParkStore } from '../state/store.js'
+import { IIParkSelect } from './IIParkSelect.js'
+
+type Mutation = () => Promise<AgentAccountLoginStartResult | AgentAccountMutationResult>
+
+export function ProviderAccounts({ snapshot, name, enabled }: {
+  snapshot: ProviderAccountsSnapshot
+  name: string
+  enabled: boolean
+}) {
+  const { t } = useLanguage()
+  const store = useIIParkStore()
+  const api = window.iipark.providers
+  const { provider, activeAccountId, accounts, pendingLogin: login } = snapshot
+  const [mode, setMode] = useState<'add' | 'rename' | 'remove'>()
+  const [label, setLabel] = useState('')
+  const [integration, setIntegration] = useState('')
+  const [method, setMethod] = useState('')
+  const [region, setRegion] = useState('')
+  const [code, setCode] = useState('')
+  const [error, setError] = useLocalizedError()
+  const [busy, setBusy] = useState(false)
+  const [managing, setManaging] = useState(false)
+  const active = accounts.find(account => account.id === activeAccountId)
+  const credential = usesProviderKey(provider) ? KEY_PROVIDERS[provider] : null
+
+  const credentialLabel = provider === 'copilot' ? 'GitHub · ' + t('providers.github')
+    : provider === 'qoder' ? 'Qoder · ' + t('providers.token')
+    : provider === 'kiro' ? 'Kiro · ' + t('providers.key') + ' · ' + t('providers.kiro')
+    : 'CodeBuddy · ' + t('providers.key')
+  const run = async (perform: Mutation) => {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await perform()
+      store.updateAccounts(result.state)
+      if (!result.ok) return setError(result.error || (translate => translate('common.accounts') + ' · ' + translate('common.failed')))
+      setMode(undefined)
+      setManaging(false)
+      setCode('')
+      setLabel('')
+    } catch (err) {
+      setError(err instanceof Error ? ipcError(err) : translate => translate('common.accounts') + ' · ' + translate('common.failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+  // A form or menu can still be open when a disable completes.
+  const canLogin = () => enabled && store.providers.some(p => p.id === provider && p.enabled && cliInstalled(p))
+  const reauthenticate = (account: AgentAccountItem) => {
+    if (busy || !canLogin() || account.canReauthenticate === false) return
+    void run(() => api.reauthenticateAccount({ provider, accountId: account.id }))
+  }
+  const finish = () => {
+    if (busy || !canLogin() || !login?.acceptsInput || !code.trim()) return
+    if (credential) setCode('')
+    void run(() => api.finishLogin({ provider, loginSessionId: login.loginSessionId, code: code.trim() }))
+  }
+  useEffect(() => setCode(''), [login?.loginSessionId, enabled])
+  useEffect(() => {
+    if (!enabled && mode === 'add') setMode(undefined)
+  }, [enabled, mode])
+
+  return <div className="provider-accounts" aria-label={name + ' · ' + t('common.accounts')}>
+    {!login && !mode && <div className="account-picker">
+      {accounts.length ? <IIParkSelect aria-label={name + ' · ' + t('providers.switchAccount')} value={activeAccountId ?? ''} disabled={busy}
+        onChange={accountId => {
+          const account = accounts.find(a => a.id === accountId)
+          if (account?.needsSignIn) return reauthenticate(account)
+          void run(() => api.selectAccount({ provider, accountId: accountId || null }))
+        }}
+        options={[
+          ...accounts.map(a => ({ value: a.id, disabled: a.needsSignIn && (!enabled || a.canReauthenticate === false), label: a.label + (a.planType ? ' · ' + a.planType : '') + (a.needsSignIn ? ' · ' + t('common.needsLogin') : '') })),
+          { value: '', label: t('providers.noAccount') }
+        ]} /> : <small>{t('providers.noAccount')}</small>}
+      {enabled && <button type="button" className="small accent" disabled={busy}
+        onClick={() => {
+          if (!canLogin()) return
+          setLabel(''); setRegion(''); setMode('add'); setError('')
+        }}><UserPlus size={15} />{t('providers.addAccount')}</button>}
+      {active && <button type="button" className="small ghost" aria-expanded={managing}
+        onClick={() => setManaging(!managing)}><Settings2 size={15} />{t('providers.manage')}</button>}
+      {active && managing && <div className="account-manage">
+        {enabled && active.canReauthenticate !== false && <button type="button" className="small" disabled={busy}
+          onClick={() => reauthenticate(active)}><LogIn size={15} />{t('providers.relogin')}</button>}
+        <button type="button" className="small" disabled={busy}
+          onClick={() => { setLabel(active.displayName ?? ''); setMode('rename') }}><Pencil size={15} />{t('common.rename')}</button>
+        <button type="button" className="small ghost" disabled={busy} onClick={() => setMode('remove')}><Trash2 size={15} />{t('common.remove')}</button>
+      </div>}
+    </div>}
+    {enabled && !login && !mode && accounts.some(account => account.canReauthenticate === false) &&
+      <small>{t('providers.reauth')}</small>}
+    {login ? <div className="account-auth">
+      <strong><KeyRound size={15} /> {login.kind === 'add' ? t('providers.addAccount') : t('providers.relogin')} · {name}</strong>
+      {credential && <small>
+        {credentialLabel} · {t('providers.encrypted')}{' '}
+        <a href={credential.docs} onClick={event => {
+          event.preventDefault()
+          void window.iipark.workspace.openExternal(credential.docs).catch(() => setError(translate => translate('providers.docs') + ' · ' + translate('common.unavailable')))
+        }}>{t('providers.info')} <ExternalLink size={14} /></a>
+      </small>}
+      {enabled && login.authUrl && <>
+        <a href={login.authUrl} onClick={e => {
+          e.preventDefault()
+          if (!canLogin()) return
+          void window.iipark.workspace.openExternal(login.authUrl!).then(result => {
+            if (!result.ok) setError(translate => translate('providers.linkError'))
+          }).catch(() => setError(translate => translate('providers.linkError')))
+        }}>{login.authUrl}</a>
+        <button type="button" className="small" onClick={() => void navigator.clipboard.writeText(login.authUrl!)
+          .catch(() => setError(translate => translate('providers.copyError')))}><Copy size={15} />{t('providers.copy')}</button>
+      </>}
+      {enabled && login.userCode && <div>{t('providers.device')} <code>{login.userCode}</code></div>}
+      {login.error ? <div className="inline-error" role="alert">{login.error}</div>
+        : login.acceptsInput && !login.ready ? <input type="password" autoComplete="off" aria-label={credential ? credentialLabel : t('providers.paste')}
+            placeholder={credential ? t('providers.pasteKey') : t('providers.paste')} disabled={busy || !enabled} value={code} onChange={e => setCode(e.target.value)} />
+        : <small role="status">{login.ready ? t('common.saving') : t('common.signIn') + ' · ' + t('common.waiting')}</small>}
+      <div className="account-picker">
+        {login.acceptsInput && !login.ready && !login.error && <button type="button" className="small primary"
+          disabled={busy || !enabled || !code.trim()} onClick={finish}><ShieldCheck size={15} />{credential ? t('providers.verify') : t('common.signIn')}</button>}
+        <button type="button" className="small" disabled={login.ready}
+          onClick={() => void run(() => api.cancelLogin({ provider, loginSessionId: login.loginSessionId }))}>
+          <X size={15} />{login.error ? t('common.close') : t('common.cancel')}</button>
+      </div>
+    </div> : mode && <form className="account-picker" onSubmit={e => {
+      e.preventDefault()
+      if (busy || (mode === 'add' && !canLogin())) return
+      if (mode === 'add') void run(() => api.addAccount({
+        provider, mode: 'login', displayName: label.trim() || null,
+        ...(provider === 'workbuddy' ? { loginProvider: region } : {}),
+        ...(provider === 'opencode' ? { loginProvider: integration.trim(), loginMethod: method.trim() || undefined } : {})
+      }))
+      if (mode === 'rename' && active) void run(() => api.renameAccount({ provider, accountId: active.id, displayName: label.trim() || null }))
+      if (mode === 'remove' && active) void run(() => api.removeAccount({ provider, accountId: active.id }))
+    }}>
+      {mode === 'remove' ? <span>{t('providers.deleteAccount', { value: '\u2068' + (active?.label ?? '') + '\u2069' })}</span>
+        : <input aria-label={t('providers.editLabel')} autoFocus value={label} maxLength={80} placeholder={t('providers.editLabel') + ' · ' + t('providers.optional')}
+            onChange={e => setLabel(e.target.value)} />}
+      {mode === 'add' && provider === 'opencode' && <>
+        <input required placeholder={t('providers.service') + ' · github-copilot'} aria-label={t('providers.service')} value={integration} onChange={e => setIntegration(e.target.value)} />
+        <input placeholder={t('providers.method') + ' · ' + t('providers.optional')} aria-label={t('providers.method')} value={method} onChange={e => setMethod(e.target.value)} />
+      </>}
+      {mode === 'add' && provider === 'workbuddy' && <IIParkSelect aria-label={'CodeBuddy · ' + t('providers.region')}
+        value={region} onChange={setRegion} disabled={busy} placeholder={'CodeBuddy · ' + t('providers.region')} options={[
+          { value: 'internal', label: t('providers.china') + ' · copilot.tencent.com' },
+          { value: 'international', label: t('providers.international') + ' · codebuddy.ai' }
+        ]} />}
+      <button type="submit" className={mode === 'remove' ? 'small danger-btn' : 'small primary'}
+        disabled={busy || (mode === 'add' && (!enabled || (provider === 'workbuddy' && !region)))}>
+        {mode === 'remove' ? <><Trash2 size={15} />{t('common.confirmRemove')}</>
+          : mode === 'rename' ? <><Save size={15} />{t('common.save')}</>
+          : credential ? <><KeyRound size={15} />{t('providers.pasteKey')}</> : <><LogIn size={15} />{t('common.signIn')}</>}
+      </button>
+      <button type="button" className="small" disabled={busy} onClick={() => { setMode(undefined); setError('') }}>{t('common.cancel')}</button>
+    </form>}
+    {error && <div role="alert" className="inline-error">{error}</div>}
+  </div>
+}

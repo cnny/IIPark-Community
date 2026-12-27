@@ -1,0 +1,35 @@
+{
+  "name": "iipark-community",
+  "version": "1.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "IIPark Community — Pixel AI Company Desktop Workbench",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:protocol": "npm run build --workspace=@iipark/protocol",
+    "build:connector": "npm run build --workspace=@iipark/connector",
+    "build:desktop": "npm run build --workspace=@iipark/community-desktop",
+    "build": "npm run build:protocol && npm run build:connector && npm run build:desktop",
+    "icons": "npm run icons --workspace=@iipark/community-desktop",
+    "typecheck": "npm run typecheck --workspace=@iipark/protocol && npm run typecheck --workspace=@iipark/connector && npm run typecheck --workspace=@iipark/community-desktop",
+    "test": "npm run test --workspace=@iipark/community-desktop",
+    "dev:renderer": "npm run dev:renderer --workspace=@iipark/community-desktop",
+    "start": "env -u ELECTRON_RUN_AS_NODE npm run start --workspace=@iipark/community-desktop",
+    "package:macos": "npm run build && node apps/desktop/scripts/package-macos.mjs",
+    "update:macos": "node apps/desktop/scripts/prepare-update.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "@electron/asar": "4.3.4",
+    "@electron/fuses": "2.1.3"
+  }
+}

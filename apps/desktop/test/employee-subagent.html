@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<title>机器人会话交互检查</title>
+<style>
+  html, body { margin: 0; }
+  .light .employee-chat .chat-feed {
+    color-scheme: light; --agent-ink: #26384a; --teal: #096e61; background: #f5f8fc;
+  }
+  iframe { border: 0; width: 660px; height: 740px; max-height: 100vh; margin: auto; }
+  output { position:fixed; inset:0 0 auto; z-index:100000; font:13px/1.5 sans-serif; color:white; background:#164638 }
+</style>
+<div id="root"></div>
+<output></output>
+<script type="module">
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/edition.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkProvider, IIParkStore } from '../src/renderer/state/store.js'
+import { botConversations, readRobotTrace } from '../src/main/company/robot-trace.js'
+import { EmployeeChatModal } from '../src/renderer/components/EmployeeChatModal.js'
+
+// Run the desktop Vite server, then open /test/employee-subagent.html?run[&narrow][&light].
+// Use ?scope for branch ownership, late replies and a rapid switch between chats.
+// Omit both flags for interactive use. All sessions and events below are synthetic.
+const options = new URLSearchParams(location.search)
+const log = document.querySelector('output')
+const result = s => { log.textContent = s; window.top.document.title = s }
+window.onerror = message => result(String(message))
+window.onunhandledrejection = e => result(String(e.reason))
+if (options.has('narrow')) {
+  const frame = document.createElement('iframe')
+  options.delete('narrow')
+  frame.src = '?' + options
+  document.body.replaceChildren(frame)
+} else {
+  mount()
+}
+
+function mount() {
+  const avatar = { v: 1, skin: 1, hair: { style: 'bob', color: 'teal' }, outfit: { style: 'hoodie', color: 'teal' } }
+  const store = new IIParkStore('personal')
+  const member = { botId: 'demo', name: '小栀', title: '前端工程师', avatar }
+  const createdAt = '2026-12-27T14:39:49Z'
+  const text = (id, text, role = 'assistant') => ({ id, createdAt, role, text, blocks: [] })
+  const task = (id, title) => ({ id, title, source: 'iipark', childSessionId: 'job-' + id, status: 'running' })
+  const reply = text('turn', '已分配两个检查任务，正在等待执行结果。')
+  reply.subagents = [task('a', '核对界面元素和键盘操作，验证长内容布局'), task('b', '检查消息更新和滚动位置')]
+  const chat = { id: 'chat', spaceKey: 'personal', title: '工作会话交互检查', employeeChatBotId: member.botId,
+    agentType: 'codex', updatedAt: createdAt, status: 'idle', messages: [
+      text('q', '确认不同窗口下的布局和内容更新。', 'user'), reply
+    ] }
+  const worker = (id, messages) => ({ id: 'job-' + id, spaceKey: chat.spaceKey, sessionRole: 'subagent', status: 'running',
+    subagentMeta: { parentSessionId: chat.id, parentMessageId: reply.id, subagentId: id }, messages })
+  const first = worker('a', [
+    { ...text('instruction', '请验证任务行的完整可点击范围。', 'user'), automated: true },
+    { ...text('a1'), blocks: [{ type: 'thinking', id: 'hidden', text: 'HIDDEN' },
+      { type: 'text', id: 'visible', commentary: true, text: '正在核对任务行的箭头、标题、留白和状态。' }] },
+    text('a2', '检查结果 A，键盘可访问。')
+  ])
+  const second = worker('b', [text('b1', '检查结果 B，已开始滚动测试。')])
+  const data = { chat, 'job-a': first, 'job-b': second }
+  const listeners = new Set()
+  const reads = []
+  store.robotTrace = async (chatId, robotId) => {
+    const branch = botConversations(Object.values(data)).get(chatId)
+    return readRobotTrace(branch, robotId, async (parentId, id) =>
+      parentId === chat.id && id === 'c' ? [{ type: 'text', id: 'inline', text: '原生结果 C' }] : [])
+  }
+  const emit = sessionId => listeners.forEach(fn => fn({ sessionId, type: 'turn_completed' }))
+  store.hud = { queue: [], tasks: [], config: { robotAvatars: { 's:a': avatar, 's:b': avatar } } }
+  store.connect = () => () => {}
+  window.iipark = { company: {}, providers: { capabilities: async () => ({}) }, sessions: {
+    get: async id => { reads.push(id); return structuredClone(data[id]) },
+    list: async () => Object.values(data).filter(s => s.employeeChatBotId),
+    onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn) }
+  } }
+
+  if (options.has('light')) document.body.classList.add('light')
+  if (options.has('run')) {
+    chat.messages.unshift(text('earlier', '早先的对话。'.repeat(390)))
+    chat.messages.push(text('later', '后面的对话。'.repeat(330)))
+    reply.subagents[0].title = '键盘操作'
+    reply.subagents.push({ id: 'c', source: 'native', title: '原生任务', status: 'completed' })
+  }
+  if (options.has('scope')) {
+    reply.text = ''
+    reply.subagents.forEach(agent => { agent.title = '同名任务' })
+    const native = { id: 'c', source: 'native', title: '多回合代理', status: 'completed' }
+    reply.subagents.push(native)
+    chat.messages.push({ ...text('latest', ''), subagents: [native] })
+    const otherAgent = { ...reply.subagents[0], childSessionId: 'other-job' }
+    data.other = { ...chat, id: 'other', title: '另一独立会话', messages: [{ ...reply, subagents: [otherAgent] }] }
+    data['other-job'] = { ...worker('a', [text('a1', '切换后的新会话')]), id: 'other-job',
+      subagentMeta: { ...first.subagentMeta, parentSessionId: 'other' } }
+  }
+  if (options.has('long') || options.has('run')) {
+    reply.subagents[1].title += '验证长标题'.repeat(12)
+    second.messages.push(text('code', '```ts\n' + 'const value = "' + 'x'.repeat(520) + '"\n```\n\n' + '长段落'.repeat(550)))
+  }
+  createRoot(document.getElementById('root')).render(h(IIParkProvider, { store }, h(EmployeeChatModal, { member, sessionId: chat.id })))
+
+  async function check() {
+    let count = 0
+    const assert = (condition, name) => {
+      if (!condition) throw new Error('FAIL ' + name)
+      count++
+    }
+    const wait = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+    async function until(test, label) {
+      for (let i = 0; i < 80 && !test(); i++) await wait()
+      assert(test(), label)
+    }
+    const buttons = () => document.querySelectorAll('.work-child-toggle')
+    const body = el => document.getElementById(el.getAttribute('aria-controls'))
+    if (options.has('scope')) {
+      await until(() => buttons().length === 4, 'empty parent replies with tasks')
+      const [a, b, past, latest] = buttons()
+      assert(a.innerText === b.innerText, 'identical labels')
+      a.click()
+      b.click()
+      await until(() => body(a).innerText.includes('进展说明') && body(b).innerText.includes('结果 B'), 'distinct workers')
+      const delta = '父消息已结束，子会话仍在继续'
+      first.messages[1].blocks[1].text += delta
+      listeners.forEach(fn => fn({ type: 'text_delta', sessionId: first.id, messageId: 'a1', blockId: 'visible',
+        parentSessionId: chat.id, rootSessionId: chat.id, commentary: true, delta }))
+      await until(() => body(a).innerText.includes('仍在继续'), 'child-only event after parent idle')
+      assert(!body(b).innerText.includes('仍在继续'), 'same title isolation')
+      past.click()
+      latest.click()
+      await until(() => body(past).innerText.includes('无法读取') && body(latest).innerText.includes('原生结果 C'), 'last mirror')
+      assert(!body(past).innerText.includes('原生结果 C'), 'older native turn cannot borrow the new trace')
+
+      let approval
+      window.iipark.sessions.respondApproval = async input => { approval = input; return { ok: true } }
+      second.messages.push({ ...text('approval'), blocks: [{
+        type: 'approval', id: 'approve', approvalId: 'approval-b', title: '操作确认', summary: '测试审批',
+        status: 'pending', options: [{ optionId: 'allow', label: '同意' }]
+      }] })
+      emit(second.id)
+      await until(() => body(b).querySelector('.work-options button'), 'approval')
+      body(b).querySelector('.work-options button').click()
+      await until(() => approval, 'approval sent')
+      assert(approval.sessionId === second.id && approval.approvalId === 'approval-b', 'approval target')
+
+      // A handover changes branch ownership while an old row still holds the ID.
+      const before = reads.filter(id => id === first.id).length
+      first.subagentMeta.parentSessionId = 'other'
+      emit(first.id)
+      await until(() => body(a).innerText.includes('无法读取'), 'handover clears old transcript')
+      assert(reads.filter(id => id === first.id).length === before, 'no stale session read')
+      first.subagentMeta.parentSessionId = chat.id
+      const get = window.iipark.sessions.get
+      let release
+      window.iipark.sessions.get = id => id === first.id ? new Promise(resolve => { release = resolve }) : get(id)
+      body(a).querySelector('button').click()
+      await until(() => release, 'old read in flight')
+      document.querySelector('.conversation-open[title="另一独立会话"]').click()
+      await until(() => buttons().length === 1, 'switch chat')
+      const next = buttons()[0]
+      next.click()
+      await until(() => body(next).innerText.includes('切换后的新会话'), 'same turn and worker IDs, different root')
+      release(structuredClone(first))
+      await wait()
+      assert(!body(next).innerText.includes('结果 A') && !body(next).innerText.includes('仍在继续'), 'late result ignored')
+      result('PASS ' + count + ' / scope')
+      return
+    }
+
+    await until(() => buttons().length === 3, 'three tasks')
+    const [a, b, c] = buttons()
+    const feed = document.querySelector('.chat-feed')
+    const baseline = listeners.size
+    const rect = node => node.getBoundingClientRect()
+    a.scrollIntoView({ block: 'center' })
+    await wait()
+    const top = feed.scrollTop
+    const title = a.querySelector('.work-child-title')
+    const range = document.createRange()
+    range.selectNodeContents(title)
+    const empty = (rect(range).right + rect(title).right) / 2
+    assert(empty > rect(range).right, 'visible whitespace')
+    for (const target of ['svg', '.work-child-avatar', '.work-child-title', 'gap', 'small']) {
+      for (const open of [true, false]) {
+        const box = target === 'gap' ? null : rect(a.querySelector(target))
+        const x = box ? box.left + 5 : empty
+        const y = rect(a).top + rect(a).height / 2
+        const node = document.elementFromPoint(x, y)
+        assert(node?.closest('button') === a, target + ' hit')
+        node.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }))
+        await until(() => a.getAttribute('aria-expanded') === String(open) &&
+          (open ? body(a).innerText.includes('结果 A') : body(a).hidden), target + ' toggle')
+        assert(!body(a).textContent.includes('HIDDEN'), 'private thinking')
+      }
+    }
+    assert(listeners.size === baseline, 'unsubscribed')
+    a.click()
+    b.click()
+    await until(() => body(a).innerText.includes('结果 A') && body(b).innerText.includes('结果 B'), 'two conversations')
+    assert(!body(a).innerText.includes('结果 B') && !body(b).innerText.includes('结果 A'), 'isolated')
+    first.messages.push(text('a3', '增量进展'))
+    emit(first.id)
+    await until(() => body(a).innerText.includes('增量进展'), 'live')
+    assert(!body(b).innerText.includes('增量进展'), 'isolated live')
+    b.click()
+    await wait()
+    a.click()
+    await wait()
+    assert(Math.abs(feed.scrollTop - top) < 2, 'multi-collapse ' + top + ' -> ' + feed.scrollTop)
+    b.click()
+    await until(() => body(b).querySelector('pre'), 'code')
+    await wait()
+    const pane = body(b)
+    const scroll = feed.scrollTop
+    assert(pane.scrollHeight > pane.clientHeight && pane.clientHeight <= innerHeight * 0.43, 'bounded height')
+    assert([feed, b, pane, pane.querySelector('pre')].every(el => el.scrollWidth <= el.clientWidth + 1), 'width')
+    assert(rect(b).top >= rect(feed).top - 1 && rect(pane).bottom <= rect(feed).bottom + 1, 'panel within feed')
+    pane.scrollTop = 120
+    await wait()
+    assert(pane.scrollTop > 0 && feed.scrollTop === scroll, 'independent scrolling')
+    second.messages.push(text('b3', '滚动中更新'))
+    emit(second.id)
+    await until(() => pane.innerText.includes('滚动中更新'), 'update while reading')
+    assert(pane.scrollTop === 120 && feed.scrollTop === scroll, 'reading position preserved')
+    pane.scrollTop = pane.scrollHeight
+    second.messages.push(text('b4', '末尾更新'))
+    emit(second.id)
+    await until(() => pane.innerText.includes('末尾更新'), 'update at end')
+    assert(pane.scrollHeight - pane.scrollTop - pane.clientHeight < 2, 'follow at end')
+    b.click()
+    await wait()
+    assert(Math.abs(feed.scrollTop - top) < 2, 'restore ' + top + ' -> ' + feed.scrollTop)
+    c.click()
+    await until(() => body(c).innerText.includes('原生结果 C'), 'native')
+    c.click()
+    const get = window.iipark.sessions.get
+    let resolve
+    window.iipark.sessions.get = () => new Promise(done => { resolve = done })
+    a.click()
+    await until(() => resolve && body(a).innerText.includes('正在读取'), 'loading')
+    a.click()
+    await wait()
+    window.iipark.sessions.get = get
+    data[first.id] = worker('a', [])
+    a.click()
+    await until(() => body(a).innerText.includes('等待'), 'empty')
+    resolve(first)
+    await wait()
+    assert(!body(a).innerText.includes('结果 A'), 'late response')
+    data[first.id] = { ...first, subagentMeta: { ...first.subagentMeta, parentSessionId: 'other' } }
+    emit(first.id)
+    await until(() => body(a).querySelector('button'), 'unavailable')
+    assert(!body(a).innerText.includes('结果 A'), 'wrong parent')
+    data[first.id] = first
+    body(a).querySelector('button').click()
+    await until(() => body(a).innerText.includes('结果 A'), 'retry')
+    let response
+    window.iipark.sessions.respondQuestion = async value => { response = value; return { ok: true } }
+    first.messages.push({ ...text('ask'), blocks: [{
+      type: 'ask_question', id: 'ask-a', questionId: 'question-a', status: 'pending', question: '测试提问',
+      options: [{ optionId: 'one', label: '答复' }]
+    }] })
+    emit(first.id)
+    await until(() => body(a).querySelector('.work-options button'), 'child question')
+    body(a).querySelector('.work-options button').click()
+    await until(() => response, 'answered')
+    assert(response.sessionId === first.id && response.questionId === 'question-a', 'child target')
+    body(a).focus()
+    body(a).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wait()
+    assert(document.activeElement === a && body(a).hidden, 'escape and return focus')
+    result('PASS ' + count + ' / ' + a.offsetWidth + 'px / ' + getComputedStyle(a).colorScheme +
+      ' / restore ' + top + ' / ' + scroll + ' / ' + feed.scrollTop)
+  }
+  if (options.has('run') || options.has('scope')) void check()
+}
+</script>

@@ -1,0 +1,361 @@
+{
+  "primary": {
+    "seq": 12,
+    "taskId": "task-approval-1",
+    "botId": "bot-lizi",
+    "kind": "approval",
+    "tone": "red",
+    "sessionId": "sess-lizi-1",
+    "mounts": [
+      {
+        "projectId": "proj-api",
+        "access": "write",
+        "mountedBy": "boss"
+      }
+    ],
+    "title": "数据库迁移冒烟验证",
+    "goal": "验证用户令牌表新增索引的迁移脚本在本地测试库可重复执行且可回滚。",
+    "summary": "执行者请求运行本地 SQLite/MySQL 迁移验证命令，超出自动授权范围，需要你确认。",
+    "state": "approval",
+    "updatedAt": "2026-12-23T17:57:40.000Z",
+    "approval": {
+      "sessionId": "sess-lizi-worker-1",
+      "promptId": "appr-migration-001",
+      "type": "approval",
+      "title": "执行迁移冒烟脚本",
+      "detail": "将在 /workspace/iipark-api 下运行本地测试库迁移脚本以验证幂等性。",
+      "command": "npm run db:migrate:verify -- --env=test",
+      "recommendedOptionId": "allow_once",
+      "advice": {
+        "recommendation": "允许本次在本地测试库执行迁移校验脚本。",
+        "impact": "仅操作本地隔离测试库，不会连接远程环境或改动生产数据。",
+        "alternative": "如果希望先查看脚本内容，可拒绝本次操作或打开执行会话核对。"
+      },
+      "prompt": {
+        "type": "approval",
+        "id": "blk-appr-001",
+        "approvalId": "appr-migration-001",
+        "title": "执行迁移冒烟脚本",
+        "summary": "在本地测试库运行迁移幂等性校验脚本",
+        "command": "npm run db:migrate:verify -- --env=test",
+        "options": [
+          {
+            "optionId": "allow_once",
+            "label": "仅本次允许",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "reject_once",
+            "label": "拒绝本次操作",
+            "kind": "reject_once"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "evidence": {
+      "checks": [
+        {
+          "text": "编写幂等迁移 SQL 与回滚语句 [1]",
+          "met": true
+        },
+        {
+          "text": "本地测试库验证首次执行与重复执行",
+          "met": false
+        }
+      ],
+      "evidence": [
+        "[1] modified migrations/20261223_token_idx.sql"
+      ],
+      "moves": []
+    },
+    "workers": [
+      {
+        "id": "w-lizi-1",
+        "title": "执行迁移冒烟检查",
+        "state": "approval",
+        "agentType": "antigravity",
+        "readOnly": false,
+        "sessionId": "sess-lizi-worker-1"
+      }
+    ],
+    "messages": [],
+    "responding": false
+  },
+  "cases": {
+    "askQuestion": {
+      "seq": 12,
+      "taskId": "task-ask-1",
+      "botId": "bot-mina",
+      "kind": "approval",
+      "tone": "red",
+      "sessionId": "sess-mina-ask",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "确认快捷键冲突处理",
+      "goal": "为公司项目库抽屉添加快捷键入口。",
+      "summary": "执行者提出自由输入问题，需要你指定项目库快捷键或提供自定义按键。",
+      "state": "approval",
+      "updatedAt": "2026-12-23T17:57:50.000Z",
+      "approval": {
+        "sessionId": "sess-mina-ask",
+        "promptId": "q-shortcut-001",
+        "type": "ask_question",
+        "title": "项目库抽屉快捷键",
+        "detail": "⌘P 已被部分用户习惯用于文件跳转，项目库抽屉希望绑定哪个快捷键？",
+        "recommendedOptionId": "opt-none",
+        "advice": {
+          "recommendation": "建议暂不绑定全局快捷键，避免和现有编辑器习惯冲突。",
+          "impact": "用户仍可通过顶栏和园区档案架一键打开项目库。",
+          "alternative": "也可以直接在下方自由输入你偏好的组合键。"
+        },
+        "prompt": {
+          "type": "ask_question",
+          "id": "blk-q-001",
+          "questionId": "q-shortcut-001",
+          "title": "项目库抽屉快捷键",
+          "question": "项目库抽屉希望绑定哪个快捷键？",
+          "options": [
+            {
+              "optionId": "opt-cmd-shift-p",
+              "label": "⌘⇧P",
+              "description": "避免与文件跳转冲突"
+            },
+            {
+              "optionId": "opt-none",
+              "label": "暂不绑定全局快捷键",
+              "description": "仅保留顶栏入口与园区档案架点击"
+            }
+          ],
+          "allowFreeText": true,
+          "status": "pending"
+        }
+      },
+      "evidence": {
+        "checks": [],
+        "evidence": [],
+        "moves": []
+      },
+      "workers": [
+        {
+          "id": "w-mina-ask",
+          "title": "接入项目库入口",
+          "state": "approval",
+          "agentType": "codex",
+          "readOnly": false,
+          "sessionId": "sess-mina-ask"
+        }
+      ],
+      "messages": [],
+      "responding": false
+    },
+    "missingPrompt": {
+      "seq": 12,
+      "taskId": "task-approval-noprompt",
+      "botId": "bot-lizi",
+      "kind": "approval",
+      "tone": "red",
+      "sessionId": "sess-lizi-noprompt",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "无法核实的工具请求",
+      "goal": "更新接口限流阈值配置。",
+      "summary": "我没能核实这项请求，已暂停该步骤。请打开执行会话核对当前状态或亲自接管。",
+      "state": "approval",
+      "updatedAt": "2026-12-23T17:58:00.000Z",
+      "evidence": {
+        "checks": [],
+        "evidence": [],
+        "moves": []
+      },
+      "workers": [
+        {
+          "id": "w-lizi-np",
+          "title": "更新限流配置",
+          "state": "approval",
+          "agentType": "antigravity",
+          "readOnly": false,
+          "sessionId": "sess-lizi-noprompt"
+        }
+      ],
+      "messages": [],
+      "responding": false
+    },
+    "interrupted": {
+      "seq": 12,
+      "taskId": "task-interrupted-1",
+      "botId": "bot-xiaohe",
+      "kind": "interrupted",
+      "tone": "red",
+      "sessionId": "sess-xiaohe-1",
+      "mounts": [],
+      "workDir": "/workspace/.iipark/employee-workspaces/task-interrupted-1",
+      "title": "Phase 1 发布说明草稿",
+      "goal": "整理 Phase 1 IIPark与接见台功能发布说明。",
+      "summary": "上次执行中断，继续后我会先核对已有成果。",
+      "state": "interrupted",
+      "updatedAt": "2026-12-23T17:56:20.000Z",
+      "interrupted": {
+        "reason": "执行环境已退出，继续后我会先核对已有成果，不会重复写入。",
+        "canResume": true
+      },
+      "evidence": {
+        "checks": [
+          {
+            "text": "汇总 Phase 1 核心功能清单 [1]",
+            "met": true
+          },
+          {
+            "text": "完成中英文发布说明终稿",
+            "met": false
+          }
+        ],
+        "evidence": [
+          "[1] 已在独立工作区生成大纲文件 draft-outline.md"
+        ],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    },
+    "mergedApproval": {
+      "seq": 12,
+      "taskId": "task-approval-merged-1",
+      "botId": "bot-lizi",
+      "kind": "approval",
+      "tone": "red",
+      "sessionId": "sess-lizi-m1",
+      "mounts": [
+        {
+          "projectId": "proj-api",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "安装测试依赖（第 1 / 2 项）",
+      "goal": "运行接口契约回归验证。",
+      "summary": "同类审批合并展示，需逐页单独确认，不提供批量放行。",
+      "state": "approval",
+      "updatedAt": "2026-12-23T17:58:10.000Z",
+      "merged": [
+        "task-approval-merged-1",
+        "task-approval-merged-2"
+      ],
+      "approval": {
+        "sessionId": "sess-lizi-m1",
+        "promptId": "appr-merged-001",
+        "type": "approval",
+        "title": "运行测试依赖检查",
+        "detail": "请求执行本地离线依赖校验命令（第 1 项，另有 1 项需切换下一页单独处理）。",
+        "command": "npm test -- --grep contract",
+        "recommendedOptionId": "allow_once",
+        "prompt": {
+          "type": "approval",
+          "id": "blk-appr-merged-001",
+          "approvalId": "appr-merged-001",
+          "title": "运行测试依赖检查",
+          "summary": "请求执行本地离线依赖校验命令（第 1 项，另有 1 项需切换下一页单独处理）。",
+          "command": "npm test -- --grep contract",
+          "options": [
+            {
+              "optionId": "allow_once",
+              "label": "仅本次允许",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "reject_once",
+              "label": "拒绝本次操作",
+              "kind": "reject_once"
+            }
+          ],
+          "status": "pending"
+        }
+      },
+      "evidence": {
+        "checks": [],
+        "evidence": [],
+        "moves": []
+      },
+      "workers": [
+        {
+          "id": "w-m1",
+          "title": "运行契约测试",
+          "state": "approval",
+          "agentType": "codex",
+          "readOnly": false,
+          "sessionId": "sess-lizi-m1"
+        }
+      ],
+      "messages": [],
+      "responding": false
+    },
+    "expiredPrompt": {
+      "seq": 12,
+      "taskId": "task-approval-expired",
+      "botId": "bot-ache",
+      "kind": "approval",
+      "tone": "red",
+      "sessionId": "sess-ache-exp",
+      "mounts": [
+        {
+          "projectId": "proj-app",
+          "access": "write",
+          "mountedBy": "boss"
+        }
+      ],
+      "title": "已过期审批回归用例",
+      "goal": "提交旧 promptId 时后端应返回明确失效错误并保留草稿。",
+      "summary": "此审批在底层会话中已被替换或取消，点击后前端应刷新最新状态。",
+      "state": "approval",
+      "updatedAt": "2026-12-23T17:40:00.000Z",
+      "approval": {
+        "sessionId": "sess-ache-exp",
+        "promptId": "appr-stale-999",
+        "type": "approval",
+        "title": "过期权限请求",
+        "detail": "用于测试提交过期 promptId 时前端的错误提示与刷新机制。",
+        "command": "npm run lint",
+        "prompt": {
+          "type": "approval",
+          "id": "blk-appr-stale-999",
+          "approvalId": "appr-stale-999",
+          "title": "过期权限请求",
+          "summary": "用于测试提交过期 promptId 时前端的错误提示与刷新机制。",
+          "command": "npm run lint",
+          "options": [
+            {
+              "optionId": "allow_once",
+              "label": "仅本次允许",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "reject_once",
+              "label": "拒绝本次操作",
+              "kind": "reject_once"
+            }
+          ],
+          "status": "pending"
+        }
+      },
+      "evidence": {
+        "checks": [],
+        "evidence": [],
+        "moves": []
+      },
+      "workers": [],
+      "messages": [],
+      "responding": false
+    }
+  }
+}

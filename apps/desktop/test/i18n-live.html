@@ -1,0 +1,169 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Live language bindings</title>
+<div id="root"></div>
+<output style="position:fixed;inset:0 0 auto;z-index:99999;background:#132;color:white"></output>
+<script>
+window.addEventListener('error', event => {
+  document.querySelector('output').textContent = document.title = 'FAIL · ' + event.message
+})
+</script>
+<script type="module">
+// Serve this fixture at /test/i18n-live.html with either desktop Vite root.
+// Never re-render the parent during a language switch. The mounted UI must subscribe itself.
+import '/src/renderer/styles/iipark.css'
+import '/src/renderer/styles/chat.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkProvider, IIParkStore } from '/src/renderer/state/store.js'
+import { getLanguage, languageClient } from '/src/renderer/state/i18n.js'
+import { DEFAULT_SECRETARY_AVATAR, DEFAULT_EMPLOYEE_AVATAR } from '/src/shared/company.js'
+import { hireExample, hireHelp, secretaryStyleHint, interviewHint } from '/src/renderer/components/editionForms.js'
+import { profileAction } from '/src/renderer/components/editionPeople.js'
+import { editionGuideSteps } from '/src/renderer/editionCampus.js'
+import { proposalInfo, confirmation } from '/src/renderer/components/editionProposal.js'
+import { HireModal } from '/src/renderer/components/HireModal.js'
+import { SecretaryPicker } from '/src/renderer/components/SecretaryPicker.js'
+import { StudioDrawer } from '/src/renderer/components/StudioDrawer.js'
+import { SecretaryModal } from '/src/renderer/components/SecretaryModal.js'
+import { CampusGuide } from '/src/renderer/components/CampusGuide.js'
+import { CampusCanvas } from '/src/renderer/campus/CampusCanvas.js'
+import { CampusEnvironmentProvider } from '/src/renderer/campus/environment.js'
+import { SoulToast, SecretaryReminders } from '/src/renderer/components/SoulToast.js'
+
+const noop = () => {}
+const original = 'مكتب {{name}} — 草稿'
+const store = new IIParkStore('mock')
+window.fetch = async () => { throw Error('offline') }
+window.iipark = { company: {}, app: { locate: async () => 'denied' },
+  sessions: { list: async () => [], onEvent: () => noop }, providers: { capabilities: async () => ({}) } }
+store.connect = () => noop
+const secretary = { id: 'secretary', name: 'Demo', avatar: DEFAULT_SECRETARY_AVATAR, presetId: 'linxi' }
+const member = { botId: 'demo', name: original, title: 'Demo', avatar: DEFAULT_EMPLOYEE_AVATAR, stats: {} }
+const action = { kind: 'meeting_proposal', venueId: 'demo', topic: original, reason: original,
+  agenda: original, participantIds: [], projectIds: [] }
+const thread = { id: 'example', title: original, messages: [], linkedTaskIds: [],
+  cards: [{ id: 'proposal', status: 'pending', action }] }
+store.command = async cmd => {
+  if (cmd.action === 'secretary_confirm') return { ok: true, card: { ...thread.cards[0], status: 'confirmed' } }
+  if (cmd.action !== 'secretary_thread') throw Error(cmd.action)
+  return { ok: true, threadId: thread.id, thread }
+}
+store.providers = [{ id: 'codex', name: 'Codex', installed: true, enabled: true, authStatus: 'authenticated' }]
+store.accounts = { providers: { codex: { supported: true, activeAccountId: 'demo', accounts: [{ id: 'demo' }] } } }
+store.settings = { defaultAgentType: 'codex', defaultEffortByAgent: { codex: 'high' } }
+store.hud = { secretary, config: { ui: { soundEnabled: false } }, threads: [thread], layout: { rooms: [] },
+  roster: [], tasks: [], projects: [], meetings: [], queue: [], recentCompleted: [] }
+store.snapshot = { ...store.hud, actors: [], robots: [] }
+let revision = 0
+languageClient.connect({ onChange: () => noop, set: async locale => ({ locale, preference: locale, revision: ++revision }) },
+  document.documentElement)
+const root = createRoot(document.getElementById('root'))
+const find = selector => document.querySelector(selector)
+const frame = () => new Promise(done => requestAnimationFrame(done))
+const wait = async () => { await frame(); await frame() }
+const full = editionGuideSteps.length > 0
+function check(value, label) { if (!value) throw Error(getLanguage().locale + ' ' + label) }
+function draft(field) {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, original)
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+}
+async function mount(node, selector) {
+  await languageClient.setLanguage('en')
+  root.render(h(IIParkProvider, { store }, node))
+  for (let i = 0; i < 20 && !find(selector); i++) await wait()
+  check(find(selector), selector)
+  return find(selector)
+}
+async function switchOpen(selector, verify, afterFirstFrame) {
+  const element = find(selector)
+  const previous = verify(element, getLanguage().t)
+  await languageClient.setLanguage('ar')
+  await frame()
+  afterFirstFrame?.()
+  await frame()
+  check(find(selector) === element && document.documentElement.dir === 'rtl', selector + ' remounted')
+  const current = verify(element, getLanguage().t)
+  if (current !== undefined) check(previous !== current, selector + ' stale value')
+}
+async function test() {
+  const custom = await mount(h(HireModal, { initialMode: 'menu' }), '.hire-option:not(.primary)')
+  custom.click()
+  await wait()
+  draft(find('#hire-request'))
+  await switchOpen('#hire-request', input => {
+    check(input.value === original && input.placeholder.includes(hireExample), 'hiring draft or example')
+    check(find('.hire-submit small').textContent.includes(hireHelp), 'hiring help')
+    return input.placeholder
+  })
+  const name = await mount(h(SecretaryPicker), '.secretary-name input')
+  draft(name)
+  await switchOpen('.secretary-submit small', hint => {
+    check(find('.secretary-name input') === name && name.value === original, 'name draft')
+    check(hint.textContent.includes(secretaryStyleHint), 'style hint')
+    return hint.textContent
+  })
+  await mount(h(StudioDrawer, { member, chatOpen: true }), '.studio-head-actions button')
+  await switchOpen('.studio-head-actions button', button => {
+    check(button.ariaLabel === profileAction.title && button.textContent === profileAction.employee, 'profile getter')
+    return button.title
+  })
+  await mount(h(CampusGuide, { active: true }), '.campus-guide')
+  await switchOpen('.campus-guide', (dialog, t) => {
+    check(dialog.open && dialog.ariaLabel === t('campus.guide'), 'guide dialog')
+    return dialog.ariaLabel
+  })
+  for (const step of editionGuideSteps) {
+    await languageClient.setLanguage('en')
+    await wait()
+    for (let i = 0; i < 10 && !find('.guide-target').ariaLabel.includes(step.label); i++) {
+      find('.guide-actions .primary').click()
+      await wait()
+    }
+    await switchOpen('.campus-guide', dialog => {
+      check(dialog.open && find('.guide-target').ariaLabel.includes(step.label), 'guide step')
+      return find('#guide-words').textContent
+    })
+  }
+  let notice
+  await mount(h(SecretaryModal, { onNavigateVenue: noop, onNotify: value => { notice = value } }), '.meeting-proposal')
+  const composer = find('#secretary .prompt-wrap textarea')
+  draft(composer)
+  await switchOpen('.meeting-proposal', (card, t) => {
+    const proposal = proposalInfo(action, undefined, store.hud, { onNavigateVenue: noop }, false)
+    if (full) check(card.textContent.includes(proposal.confirm) && card.textContent.includes(proposal.agenda), 'proposal')
+    check(find('#secretary .prompt-wrap textarea') === composer && composer.value === original, 'secretary draft')
+    check(find('.thread-model small[title]').title.includes(t('providers.high')), 'memoized effort')
+    return full ? card.textContent : find('.thread-model small[title]').title
+  })
+  find('.meeting-proposal .primary').click()
+  await wait()
+  check(notice?.text, 'confirmation notification')
+  await mount(h('div', null, h(SoulToast, { notice }),
+    h(SecretaryReminders, { pending: [], reply: { kind: 'reply', text: original, threadId: 'demo' } })), '#notice')
+  await switchOpen('#notice', element => {
+    if (full) check(notice.text === confirmation(action), 'confirmation binding')
+    check(element.textContent.includes(notice.text) && find('.reply-subject').textContent === original, 'notification')
+    // The community edition does not supply venue-specific confirmations.
+    return full ? element.textContent : undefined
+  })
+  const canvas = await mount(h(CampusEnvironmentProvider, null, h(CampusCanvas, {
+    arrivals: { current: null }, quotas: [], bossSessions: [], watchingInterview: true,
+    renovation: { open: false }, interview: { id: 'interview', recruitment: { stage: 'interviewing' } }
+  })), '#world')
+  await wait()
+  const ctx = canvas.getContext('2d')
+  const clearRect = ctx.clearRect
+  let draws = 0
+  ctx.clearRect = (...args) => { draws++; clearRect.apply(ctx, args) }
+  await switchOpen('.campus-interview small', (element, t) => {
+    check(canvas === find('#world') && canvas.ariaLabel.includes(t('campus.pan')), 'canvas label')
+    check(element.textContent === interviewHint, 'interview hint')
+    return element.textContent
+  }, () => check(draws > 0, 'canvas missed the first frame'))
+  ctx.clearRect = clearRect
+  root.unmount()
+}
+function report(value) { document.querySelector('output').textContent = document.title = value }
+test().then(() => report('PASS · ' + (full ? 'full' : 'community') + ' · live language bindings'), error => report('FAIL · ' + error))
+</script>

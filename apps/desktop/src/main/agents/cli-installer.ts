@@ -1,0 +1,319 @@
+import { uiText, uiError, manualReason } from '../ui-error.js'
+import type { MainNotice } from '../../shared/messages/main.js'
+import type { BuiltinAgentKind } from '@iipark/protocol'
+import childProcess from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { AGENT_BINARIES } from '../../shared/agents.js'
+import type { AgentKind } from '../../shared/types.js'
+
+type Recipe = { npm: string } | { script: string } | { uv: string }
+
+// Never interpret renderer settings, ACP commands or the UI's manual shell snippets.
+const recipes: Record<BuiltinAgentKind, Recipe> = {
+  codex: { npm: '@openai/codex' },
+  claude: { npm: '@agentclientprotocol/claude-agent-acp' },
+  workbuddy: { npm: '@tencent-ai/codebuddy-code' },
+  qoder: { npm: '@qoder-ai/qodercli' },
+  opencode: { npm: '@opencode/cli' },
+  copilot: { npm: '@github/copilot' },
+  // Avoid the interactive bootstrapper's system dependencies and shell setup.
+  hermes: { uv: 'git+https://github.com/NousResearch/hermes-agent.git' },
+  antigravity: { script: 'https://antigravity.google/cli/install.sh' },
+  cursor: { script: 'https://cursor.com/install' },
+  kimi: { script: 'https://code.kimi.com/kimi-code/install.sh' },
+  kiro: { script: 'https://cli.kiro.dev/install' }
+}
+
+function builtin(kind: AgentKind): kind is BuiltinAgentKind {
+  return Object.hasOwn(recipes, kind)
+}
+
+type Plan = { source: string; target: string; manualReason?: string; mainNotice?: string }
+
+export function getCliInstallPlan(kind: AgentKind, dataDir: string): Plan {
+  if (!builtin(kind)) return { source: 'ACP', target: '', ...manualReason('manualAcp') }
+  const recipe = recipes[kind]
+  const source = 'npm' in recipe ? 'npm ' + recipe.npm : 'uv' in recipe ? 'uv ' + recipe.uv : recipe.script
+  const target = path.resolve(dataDir, 'managed-tools', kind)
+  if (process.platform !== 'darwin' && process.platform !== 'linux') {
+    return { source, target, ...manualReason(process.platform === 'win32' ? 'manualWindows' : 'manualPlatform', AGENT_BINARIES[kind]) }
+  }
+  try { fs.accessSync(sandboxTool, fs.constants.X_OK) } catch {
+    return { source, target, ...manualReason('manualSandbox', sandboxTool) }
+  }
+  return { source, target }
+}
+
+class InstallError extends Error {}
+
+function installError(key: MainNotice, detail?: string) {
+  return uiError(key, new InstallError(uiText(key, detail)), detail)
+}
+const unsafe = () => installError('cliPath')
+
+// Resolve the trusted application data parent (e.g. /var on macOS), never
+// follow links at the data root itself or in the installer-owned hierarchy.
+function directory(kind: BuiltinAgentKind, dataDir: string, create: boolean): string {
+  if (!path.isAbsolute(dataDir) || !fs.lstatSync(path.resolve(dataDir)).isDirectory()) throw unsafe()
+  let root = fs.realpathSync(dataDir)
+  if (root === path.parse(root).root || root === os.homedir()) throw unsafe()
+  for (const segment of ['managed-tools', kind]) {
+    root = path.join(root, segment)
+    if (create && !fs.existsSync(root)) fs.mkdirSync(root, { mode: 0o700 })
+    const stat = fs.lstatSync(root)
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw unsafe()
+  }
+  return root
+}
+
+function artifact(kind: BuiltinAgentKind, root: string): string | null {
+  const stage = fs.lstatSync(root)
+  if (!stage.isDirectory() || stage.uid !== process.getuid?.() || (stage.mode & 0o022) || fs.realpathSync(root) !== root) throw unsafe()
+  const names = [AGENT_BINARIES[kind]]
+  if (kind === 'qoder') names.push('qodercli')
+  if (kind === 'cursor') names.push('agent')
+  const bins = 'npm' in recipes[kind] ? ['prefix/bin'] : ['home/.local/bin', 'home/bin']
+  if (kind === 'antigravity') bins.push('home/.antigravity/bin', 'home/.agy/bin')
+  if (kind === 'kimi') bins.push('home/.kimi-code/bin', 'home/.kimi/bin')
+  if (kind === 'kiro') bins.push('home/.kiro/bin')
+  for (const bin of bins) {
+    for (const name of names) {
+      const file = path.join(root, bin, name)
+      if (!fs.existsSync(file)) continue
+      // npm and official installers use symlinks; the resolved entry must
+      // belong to this exact install, never another account or system CLI.
+      const resolved = fs.realpathSync(file)
+      if (!resolved.startsWith(root + path.sep)) throw unsafe()
+      const stat = fs.lstatSync(resolved)
+      if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw unsafe()
+      fs.accessSync(resolved, fs.constants.X_OK)
+      return file
+    }
+  }
+  return null
+}
+
+export function resolveManagedCli(kind: AgentKind, dataDir: string): string | null {
+  if (!builtin(kind)) return null
+  try {
+    const base = directory(kind, dataDir, false)
+    const marker = path.join(base, 'current')
+    const stat = fs.lstatSync(marker)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) return null
+    const id = fs.readFileSync(marker, 'utf8')
+    if (!/^install-[a-zA-Z0-9]{6}$/.test(id)) return null
+    const root = path.join(base, id)
+    return artifact(kind, root)
+  } catch {
+    return null
+  }
+}
+
+const toolPath = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+
+function preflight(recipe: Recipe) {
+  const required = 'npm' in recipe ? ['node', 'npm'] : 'uv' in recipe ? ['uv', 'git'] : ['/usr/bin/curl', '/bin/bash']
+  const missing = required.filter(name => {
+    const paths = path.isAbsolute(name) ? [name] : toolPath.split(':').map(dir => path.join(dir, name))
+    return !paths.some(file => {
+      try {
+        fs.accessSync(file, fs.constants.X_OK)
+        return true
+      } catch { return false }
+    })
+  })
+  if (missing.length) throw installError('cliDeps', missing.join(', '))
+}
+
+function environment(root: string, installing = true): Record<string, string> {
+  const home = path.join(root, 'home')
+  const tmp = path.join(root, 'tmp')
+  const cache = path.join(root, 'cache')
+  for (const dir of [home, tmp, cache, path.join(root, 'work')]) fs.mkdirSync(dir, { mode: 0o700 })
+  const base = {
+    HOME: home, USERPROFILE: home, TMPDIR: tmp, TMP: tmp, TEMP: tmp,
+    PATH: toolPath,
+    XDG_CONFIG_HOME: path.join(home, '.config'), XDG_CACHE_HOME: cache,
+    XDG_DATA_HOME: path.join(home, '.local/share'), XDG_STATE_HOME: path.join(home, '.local/state'),
+    NODE_V8_COVERAGE: '', SHELL: '/bin/bash', CI: '1', NO_COLOR: '1', LANG: 'en_US.UTF-8'
+  }
+  if (!installing) return base
+  return {
+    ...base,
+    npm_config_cache: path.join(cache, 'npm'), npm_config_userconfig: path.join(home, '.npmrc'),
+    npm_config_globalconfig: path.join(home, 'global.npmrc'), npm_config_prefix: path.join(root, 'prefix'),
+    UV_CACHE_DIR: path.join(cache, 'uv'), UV_TOOL_BIN_DIR: path.join(home, '.local/bin'),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0'
+  }
+}
+
+const sandboxTool = process.platform === 'darwin' ? '/usr/bin/sandbox-exec' : '/usr/bin/bwrap'
+
+// Only the private stage is writable. During verification even the installed
+// files are read-only, and the temporary profile cannot reach the network.
+function isolated(root: string, writable: string, cwd: string, command: string[]) {
+  const installing = root === writable
+  if (process.platform === 'darwin') {
+    const policy = `(version 1)
+(deny default)
+(allow signal (target self))
+(allow process-exec process-fork sysctl-read file-read-metadata)
+${installing ? '(allow network-outbound (remote tcp) (remote udp))' : ''}
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.trustd.agent") (global-name "com.apple.trustd")
+  (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.bsd.dirhelper"))
+(allow file-read* (literal "/") (subpath "/usr") (subpath "/bin") (subpath "/sbin")
+  (subpath "/System") (subpath "/Library") (subpath "/opt/homebrew")
+  (subpath "/private/etc") (subpath "/private/var/db/timezone") (subpath "/dev")
+  (subpath (param "STAGE")))
+(allow file-write* (literal "/dev/null") (subpath (param "WRITE")))`
+    return ['-D', 'STAGE=' + root, '-D', 'WRITE=' + writable, '-p', policy, ...command]
+  }
+  const system = ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/ssl', '/etc/pki', '/etc/resolv.conf',
+    '/etc/hosts', '/etc/nsswitch.conf', '/etc/passwd', '/etc/group', '/etc/ld.so.cache']
+  return ['--die-with-parent', '--unshare-all', ...(installing ? ['--share-net'] : []), '--new-session',
+    ...system.flatMap(dir => ['--ro-bind-try', dir, dir]), '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+    ...(installing ? [] : ['--ro-bind', root, root]), '--bind', writable, writable, '--chdir', cwd, '--', ...command]
+}
+
+function run(root: string, env: Record<string, string>, label: string, command: string[], timeout = 300_000) {
+  const writable = path.dirname(env.HOME)
+  const cwd = path.join(writable, 'work')
+  const args = isolated(root, writable, cwd, command)
+  return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    const child = childProcess.spawn(sandboxTool, args, {
+      env, cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe']
+    })
+    let stdout = ''
+    let diagnostic = ''
+    let overflow = false
+    child.stdout?.on('data', chunk => {
+      if (writable === root) return
+      stdout += String(chunk)
+      if (stdout.length > 65536) { overflow = true; stdout = '' }
+    })
+    child.stderr?.on('data', chunk => {
+      diagnostic += String(chunk)
+      if (diagnostic.length > 65536) { overflow = true; diagnostic = diagnostic.slice(-8192) }
+    })
+    const stopGroup = () => {
+      if (child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL') } catch { /* group already gone */ }
+      }
+    }
+    // Drain buffered output before accepting success. If a detached descendant
+    // retains a pipe, fail closed instead of validating partial output.
+    let exited = false
+    let expired = false
+    const expire = () => {
+      expired = true
+      if (!exited) {
+        stopGroup()
+        child.kill('SIGKILL')
+      }
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      reject(installError('installTimeout', label))
+    }
+    let timer = setTimeout(expire, timeout)
+    child.once('exit', () => {
+      exited = true
+      if (expired) return
+      stopGroup()
+      clearTimeout(timer)
+      timer = setTimeout(expire, 1000)
+    })
+    child.once('error', () => {
+      clearTimeout(timer)
+      stopGroup()
+      reject(installError('isolateFailed', sandboxTool))
+    })
+    child.once('close', code => {
+      clearTimeout(timer)
+      if (expired) return reject(installError('networkTimeout', label))
+      if (code === 0 && overflow && writable !== root) return reject(installError('cliOverflow', label))
+      if (code === 0) return resolve({ stdout, stderr: diagnostic })
+      // Only return fixed categories. Even stderr from a version check may contain secrets.
+      const reason = /E404|404 Not Found|returned error: 404/i.test(diagnostic) ? 'packageMissing' :
+        /EBADENGINE|unsupported engine/i.test(diagnostic) ? 'nodeVersion' :
+        code === 127 || /not found|ENOENT|No such file/i.test(diagnostic) ? 'depsMissing' :
+        /EACCES|EPERM|permission denied|operation not permitted/i.test(diagnostic) ? 'cliPermission' :
+        /ENOSPC/i.test(diagnostic) ? 'disk' :
+        /ENOTFOUND|ECONN|ETIMEDOUT|certificate|curl:/i.test(diagnostic) ? 'cert' :
+        'compatibility'
+      reject(installError(reason, (code ?? '—') + ' · ' + label))
+    })
+  })
+}
+
+async function install(kind: BuiltinAgentKind, dataDir: string) {
+  const recipe = recipes[kind]
+  preflight(recipe)
+  const base = directory(kind, dataDir, true)
+  // Keep stable absolute paths for venv shebangs and installer-created links.
+  // Only the atomic current marker publishes a completed attempt.
+  const root = fs.mkdtempSync(path.join(base, 'install-'))
+  try {
+    const env = environment(root)
+    if ('npm' in recipe) {
+      await run(root, env, 'npm · ' + recipe.npm, ['npm', 'install', '--global', '--prefix', env.npm_config_prefix,
+        '--registry=https://registry.npmjs.org/', '--no-audit', '--no-fund', recipe.npm])
+    } else if ('uv' in recipe) {
+      await run(root, env, 'uv · Hermes (uv + git)', ['uv', 'tool', 'install', '--python', '3.11', recipe.uv])
+    } else {
+      const script = path.join(root, 'installer.sh')
+      await run(root, env, 'curl', ['/usr/bin/curl', '-q', '--fail', '--silent', '--show-error',
+        '--location', '--proto', '=https', '--proto-redir', '=https', '--output', script, recipe.script], 90_000)
+      await run(root, env, 'bash', ['/bin/bash', '--noprofile', '--norc', script])
+    }
+    const file = artifact(kind, root)
+    if (!file) throw installError('installMissing', AGENT_BINARIES[kind])
+    // A launcher relying on the installer's HOME or npm/uv variables will
+    // fail after switching accounts. Never use a real account for this check.
+    const probe = fs.mkdtempSync(path.join(root, 'probe-'))
+    const probeEnv = environment(probe, false)
+    const hermes = kind === 'hermes'
+    const { stdout, stderr } = await run(root, probeEnv, hermes ? 'Hermes --help' : 'CLI --version',
+      [file, hermes ? '--help' : '--version'], 30_000)
+    if (hermes) {
+      const output = `${stdout}\n${stderr}`
+      if (!/\bhermes\b/i.test(output) || !/\b(?:usage|options|commands)\b/i.test(output) ||
+          /^\s*(?:error|fatal|traceback)\b/im.test(output)) throw installError('invalidHelp')
+    } else {
+      const { parseVersionString } = await import('./providers.js')
+      if (!parseVersionString(stdout.trim() || stderr)) throw installError('invalidVersion')
+    }
+    await fs.promises.rm(probe, { recursive: true, force: true })
+    if (directory(kind, dataDir, false) !== base || artifact(kind, root) !== file) throw unsafe()
+    const marker = path.join(root, '.ready')
+    fs.writeFileSync(marker, path.basename(root), { flag: 'wx', mode: 0o600 })
+    const current = path.join(base, 'current')
+    const existing = fs.lstatSync(current, { throwIfNoEntry: false })
+    if (existing && (!existing.isFile() || existing.nlink !== 1 || existing.uid !== process.getuid?.() ||
+      existing.size !== 14 || (existing.mode & 0o022) || !/^install-[a-zA-Z0-9]{6}$/.test(fs.readFileSync(current, 'utf8')))) throw unsafe()
+    fs.renameSync(marker, current)
+  } catch (error) {
+    if (fs.realpathSync(base) === base) await fs.promises.rm(root, { recursive: true, force: true })
+    throw error
+  }
+}
+
+const pending = new Map<string, Promise<void>>()
+
+export async function installManagedCli(kind: AgentKind, dataDir: string, options?: { retryInvalid?: boolean }): Promise<void> {
+  const plan = getCliInstallPlan(kind, dataDir)
+  if (!builtin(kind) || plan.manualReason) throw new InstallError(plan.manualReason)
+  const current = pending.get(plan.target)
+  if (current) return current
+  // Only the main process can signal a failed formal probe. Stage a fresh
+  // copy without touching the previous release or any external executable.
+  if (options?.retryInvalid !== true && resolveManagedCli(kind, dataDir)) return
+  const task = install(kind, dataDir).catch(error => {
+    if (error instanceof InstallError) throw error
+    throw installError('cliAccess')
+  }).finally(() => pending.delete(plan.target))
+  pending.set(plan.target, task)
+  return task
+}

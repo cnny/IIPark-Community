@@ -1,0 +1,158 @@
+<!doctype html>
+<meta charset="UTF-8">
+<title>Workspace translation checks</title>
+<div id="root"></div>
+<output style="position:fixed;inset:0 0 auto;z-index:99999;background:#132;color:white"></output>
+<script type="module">
+// Serve with local Vite in a browser. No Electron, real files, Git commands or web navigation.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/language.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkStore, IIParkProvider } from '../src/renderer/state/store.js'
+import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+import { ProjectLibraryDrawer } from '../src/renderer/components/ProjectLibraryDrawer.js'
+import { TaskBrowser, TaskBrowserButton, BossBrowser } from '../src/renderer/components/TaskBrowser.js'
+import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+import { IIPARK_IPC } from '../src/shared/iipark-api.js'
+
+const opaque = '本地 {{value}} العربية'
+const file = opaque + '.md'
+const notice = mainErrorName('listRead', 'en') + ': ' + mainNoticeText('en', 'listRead', opaque)
+const fail = channel => { throw Error("Error invoking remote method '" + channel + "': " + notice) }
+const mockRoot = { scope: { projectId: 'demo' }, id: 'demo', name: 'Files', nameKey: 'main.chatFiles', path: '/mock', related: [file], git: true }
+const entry = { area: 'staged', kind: 'modified', path: file, indexEntry: 'mock' }
+const historyDate = '2026-04-17T12:30:00Z'
+const page = { taskId: 'demo', id: 'demo', spaceKey: 'mock', partition: 'mock', title: opaque,
+  url: 'about:blank', error: opaque, owner: true }
+let previewCount = 0
+let attempts = 0
+window.fetch = async () => { throw Error('offline') }
+window.iipark = {
+  company: {},
+  browser: {
+    pages: async () => [page],
+    onChange: () => () => {},
+    action: async () => fail(IIPARK_IPC.BROWSER_ACTION)
+  },
+  panel: {
+    roots: async () => [mockRoot],
+    list: async () => [],
+    search: async () => [],
+    preview: async () => {
+      previewCount++
+      return { ok: false, mainNotice: notice, error: 'legacy' }
+    },
+    changes: async () => ({ isGitRepo: true, branch: 'demo', changes: [entry],
+      repository: { bases: [], head: '123456789', upstream: 'origin/demo', ahead: 12, pushTarget: 'mock/repo' } }),
+    diff: async () => fail(IIPARK_IPC.WORKSPACE_PANEL),
+    commit: async () => ++attempts === 1 ? { ok: false, mainNotice: notice, error: 'legacy' } : { ok: false, error: opaque },
+    history: async () => ({ branches: [], commits: [{ hash: '123456789', author: opaque, title: file, date: historyDate }] })
+  }
+}
+const store = new IIParkStore('mock')
+store.connect = () => () => {}
+store.projects = [{ id: 'demo', name: opaque, folderPath: '/mock' }]
+let revision = 0
+languageClient.connect({
+  onChange: () => () => {},
+  set: async locale => ({ preference: locale, locale, revision: ++revision })
+}, document.documentElement)
+const root = createRoot(document.getElementById('root'))
+const render = child => root.render(h(IIParkProvider, { store }, child))
+const find = selector => document.querySelector(selector)
+const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+const check = (ok, name) => { if (!ok) throw Error(getLanguage().locale + ' ' + name) }
+async function click(selector) {
+  check(find(selector), selector)
+  find(selector).click()
+  await wait()
+}
+function type(selector, value = opaque) {
+  const node = find(selector)
+  check(node, selector)
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value)
+  node.dispatchEvent(new Event('input', { bubbles: true }))
+  return node
+}
+async function cycle(run, codes = getLanguage().languages.map(row => row.code)) {
+  for (const code of codes) {
+    await languageClient.setLanguage(code)
+    await wait()
+    const lang = getLanguage()
+    check(lang.dir === document.documentElement.dir, 'direction')
+    run(lang, mainNoticeText(code, 'listRead', opaque))
+  }
+}
+const sample = ['en', 'ar', 'zh-TW']
+async function test() {
+  render(h(ProjectLibraryDrawer, { onClose() {}, onDispatch() {}, onHighlightProject() {}, onNotify() {} }))
+  await wait()
+  await click('.project-library .iipark-dialog-head .primary')
+  const name = type('.project-library input[required]')
+  const description = type('.project-library textarea')
+  await click('.ws-project-actions .ws-launch')
+  await click('.ws-entry button')
+  const search = type('.ws-search input')
+  await cycle(({ t }, error) => {
+    check(name.isConnected && name.value === opaque && name.ariaLabel === t('projects.name'), 'project name')
+    check(description.value === opaque && description.placeholder === t('projects.sample'), 'project draft')
+    check(search.isConnected && search.value === opaque && search.placeholder === t('workspace.search'), 'search draft')
+    check(find('.ws-project strong').textContent === t('main.chatFiles'), 'synthetic root')
+    check(find('.ws-preview [role=alert]').textContent === error && previewCount === 1, 'cached preview failure')
+  })
+  await click('.ws-tabs button:nth-child(2)')
+  await click('.gr-file input')
+  const commit = type('.gr-bottom textarea')
+  await click('.gr-file button')
+  await click('.gr-bottom .primary')
+  await click('.gr-controls button.small')
+  const checkbox = find('.gr-file input')
+  await cycle(({ t }, error) => {
+    check(checkbox.isConnected && checkbox.checked, 'staged selection')
+    check(commit.isConnected && commit.value === opaque && commit.ariaLabel === t('git.message'), 'commit draft')
+    check(find('.gr-group [role=alert]').textContent === error, 'cached Git diff error')
+    check(find('.git-review > [role=alert]').textContent === error, 'marked commit failure')
+    check(find('.gr-apply').textContent.includes(t('git.pushHint', { value: '\u206612345678\u2069' })), 'push scope')
+    check(find('.gr-name').textContent.includes(file), 'opaque file name')
+  })
+  await click('.gr-bottom .primary')
+  await cycle(() => {
+    check(find('.git-review > [role=alert]').textContent === opaque && commit.value === opaque && attempts === 2, 'external Git error')
+  }, sample)
+  await click('.ws-tabs button:nth-child(3)')
+  await cycle(({ intlLocale }) => {
+    const stamp = new Intl.DateTimeFormat(intlLocale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    check(find('.gr-commit').textContent.includes(stamp.format(new Date(historyDate))), 'commit date')
+    check(find('.gr-commit').textContent.includes(file), 'commit title')
+  }, sample)
+
+  const browser = expanded => h(TaskBrowser, null,
+    h(BossBrowser, { taskId: 'demo', expanded, onClose() {} }), h(TaskBrowserButton, { taskId: 'demo' }))
+  render(browser(true))
+  await wait()
+  await wait()
+  const guest = find('webview')
+  const url = type('.boss-web-navigation input', 'about:blank#draft')
+  check(find('.boss-browser [role=alert]').textContent === opaque, 'web error')
+  await click('.boss-web-navigation button:nth-child(3)')
+  await cycle(({ t }, error) => {
+    check(guest.isConnected && guest === find('webview'), 'retained guest node')
+    check(url.isConnected && url.value === 'about:blank#draft' && url.dir === 'ltr', 'address draft')
+    check(url.ariaLabel === t('browser.address'), 'address label')
+    check(find('.boss-browser [role=alert]').textContent === error, 'cached browser error')
+    check(find('.boss-web-tab bdi').textContent === opaque, 'tab title')
+  })
+  render(browser(false))
+  await wait()
+  await click('.task-browser-open')
+  await cycle(({ t }) => {
+    check(find('.task-browser-panel').ariaLabel === t('browser.pages'), 'browser modal')
+    check(find('.task-browser-error').textContent === opaque, 'external page error')
+    check(find('.task-browser-close').ariaLabel === t('browser.close'), 'close tab')
+  }, sample)
+}
+function report(value) { find('output').textContent = document.title = value }
+test().then(() => report('PASS · 26 languages, projects, files, Git, browser, live errors and drafts'), err => report('FAIL · ' + err.stack))
+</script>

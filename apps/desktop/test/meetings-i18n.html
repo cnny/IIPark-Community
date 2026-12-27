@@ -1,0 +1,259 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Meeting language test</title>
+<div id="root"></div>
+<output style="position:fixed;top:0;left:0;z-index:99999;background:#142;color:white"></output>
+<script type="module">
+// Offline fixture using the edition's actual renderer and language client.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/edition.css'
+import '../src/renderer/styles/language.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import { IIParkProvider, IIParkStore } from '../src/renderer/state/store.js'
+import { getLanguage, languageClient } from '../src/renderer/state/i18n.js'
+import { CampusEnvironmentProvider } from '../src/renderer/campus/environment.js'
+import { isObserver } from '../src/renderer/campus/edition-activity.js'
+import { MeetingDrawer } from '../src/renderer/components/MeetingDrawer.js'
+import { NewMeetingModal } from '../src/renderer/components/NewMeetingModal.js'
+import { DEFAULT_EMPLOYEE_AVATAR, DEFAULT_SECRETARY_AVATAR } from '../src/shared/company.js'
+import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+import { IIPARK_IPC } from '../src/shared/iipark-api.js'
+
+window.fetch = async () => { throw Error('offline') }
+window.iipark = { company: {}, providers: {} }
+let revision = 0
+languageClient.connect({
+  set: async locale => ({ preference: locale, locale, revision: ++revision }),
+  onChange: () => () => {}
+}, document.documentElement)
+const original = '議題 {{name}} أحمد'
+const at = '2025-01-01T12:05:00Z'
+const invited = 'Invited ' + original
+const concluded = '已生成会议结论（2 项待派发行动项）。'
+const summaryBody = [original, invited, concluded].join('\n')
+const previous = 'Previous meeting summary\n' + summaryBody
+const unknown = concluded + ' ' + original
+const system = (id, text, extra) => ({ id, senderRole: 'system', senderId: 'system', text, at, mentions: [], ...extra })
+const notice = mainErrorName('participant', 'pt-BR') + ': ' + mainNoticeText('pt-BR', 'participant', original)
+const store = new IIParkStore('fixture')
+store.connect = () => () => {}
+const roster = Array.from({ length: 7 }, (_, i) => ({
+  botId: 'p' + i, name: i ? 'Ada ' + i : original, title: 'Editor', avatar: DEFAULT_EMPLOYEE_AVATAR
+}))
+const meeting = {
+  id: 'test', topic: original, agenda: original, status: 'active', hopCount: 2, maxAutoHops: 14,
+  hostId: 'p0', participantIds: ['p0', 'p1'], projectIds: ['demo'], linkedTaskIds: [],
+  activeSpeakerIds: [], queuedSpeakerIds: ['p1'], scene: { whiteboard: original, projection: original, observerIds: ['p1'],
+    people: { p0: { pose: 'point', lookAt: 'p1' }, p1: { pose: 'wave' } } },
+  messages: [
+    system('previous', previous, { previousConclusion: true }),
+    { id: 'a', senderRole: 'boss', senderId: 'boss', text: invited, at, mentions: [] },
+    { id: 'b', senderRole: 'employee', senderId: 'p0', senderName: original, replyToId: 'a',
+      text: invited, at, mentions: [] },
+    system('pause', 'Auto-paused after 19 rounds. Click Resume or post a message to continue.'),
+    system('concluded', concluded),
+    system('removed', original + ' 已退出会议'),
+    system('unknown-sender', invited, { senderId: 'unknown' }),
+    system('unrecognized', unknown),
+    system('unmarked', previous),
+    system('c', invited)
+  ]
+}
+const rawMessages = JSON.stringify(meeting.messages)
+store.hud = { config: {}, roster, layout: { rooms: [] }, tasks: [], meetings: [meeting],
+  projects: [{ id: 'demo', name: original }],
+  secretary: { id: 'secretary', name: 'B', title: 'Staff', avatar: DEFAULT_SECRETARY_AVATAR } }
+let attempts = 0, reads = 0
+const sent = [], assignments = []
+let notification
+store.meetingGet = async () => { reads++; return meeting }
+store.meetingSend = async (id, text, recipients) => {
+  sent.push({ id, text, recipients })
+  throw new Error("Error invoking remote method '" + IIPARK_IPC.COMPANY_COMMAND + "': " + notice)
+}
+store.meetingDispatch = async (id, ids, edits) => {
+  assignments.push({ id, ids, edits })
+  return meeting
+}
+store.meetingCreate = async () => {
+  attempts++
+  throw new Error("Error invoking remote method '" + IIPARK_IPC.COMPANY_COMMAND + "': " + notice)
+}
+const root = createRoot(document.getElementById('root'))
+const find = selector => document.querySelector(selector)
+const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+const render = async child => {
+  root.render(h(IIParkProvider, { store }, h(CampusEnvironmentProvider, null, child)))
+  await wait()
+  await wait()
+}
+function check(ok, why) { if (!ok) throw Error(getLanguage().locale + ' ' + why) }
+function checkRecord(code) {
+  const speech = [...document.querySelectorAll('.meeting-feed .meeting-message-body')]
+  check(speech.length === 2 && speech.every(el => el.textContent === invited), 'user and model speech')
+  check(document.querySelectorAll('.meeting-feed .meeting-byline b')[1].textContent === original, 'speaker name')
+  const expected = [
+    mainNoticeText(code, 'previousMeeting') + '\n' + summaryBody,
+    mainNoticeText(code, 'meetingPaused', '19') + '\n' + mainNoticeText(code, 'resumePost'),
+    mainNoticeText(code, 'meetingConclusion', '2'),
+    mainNoticeText(code, 'meetingRemoved', original),
+    invited, unknown, previous,
+    mainNoticeText(code, 'meetingInvited', original)
+  ]
+  const notices = document.querySelectorAll('.meeting-feed .meeting-notice')
+  check(notices.length === expected.length, 'notice count')
+  expected.forEach((text, i) => check(notices[i].textContent === text, 'notice ' + i))
+  check(JSON.stringify(meeting.messages) === rawMessages, 'unchanged source messages')
+}
+function type(element, value) {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value)
+  element.dispatchEvent(new Event('input', { bubbles: true }))
+}
+async function switchAll(step, verify) {
+  for (const { code, dir, htmlLang } of getLanguage().languages) {
+    await languageClient.setLanguage(code)
+    flushSync(() => {})
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const { t } = getLanguage()
+    check(document.documentElement.lang === htmlLang, step + ' language')
+    check(document.documentElement.dir === dir && getComputedStyle(find('[role=dialog]')).direction === dir, step + ' direction')
+    verify(t, code)
+  }
+}
+async function test() {
+  await render(h(NewMeetingModal))
+  const topic = find('.meeting-brief input')
+  type(topic, original)
+  type(find('.meeting-brief textarea'), original)
+  find('.meeting-guests .section-head button').click()
+  await wait()
+  find('.meeting-create').requestSubmit()
+  await wait()
+  type(find('.meeting-search input'), 'ZZZZ')
+  await switchAll('create', (t, code) => {
+    check(find('.meeting-create').ariaLabel === t('meetings.new'), 'create')
+    check(topic.value === original && find('.meeting-brief textarea').value === original, 'draft')
+    check(find('.meeting-people small')?.textContent === t('meetings.noMatch'), 'search')
+    check(find('.meeting-create [role=alert]')?.textContent === mainNoticeText(code, 'participant', original), 'error')
+    const form = find('.meeting-create')
+    check(form.scrollWidth <= form.clientWidth + 1, 'create overflow')
+  })
+  check(attempts === 1, 'retried')
+  const drawer = key => h(MeetingDrawer, { key, meetingId: meeting.id, onNotify: value => { notification = value } })
+  const getMeeting = store.meetingGet
+  const failures = [notice, 'IIPark_future_enError: ' + original, 'Error: ' + original]
+  let failuresRead = 0
+  store.meetingGet = async () => {
+    const failure = failures[failuresRead++]
+    throw Error("Error invoking remote method '" + IIPARK_IPC.COMPANY_COMMAND + "': " + failure)
+  }
+  await render(drawer('live'))
+  for (let i = 0; i < failures.length; i++) {
+    await switchAll('read', (t, code) => {
+      const expected = i === 0 ? mainNoticeText(code, 'participant', original) : original
+      check(find('.inline-error').textContent === expected + t('common.retry'), 'read error ' + i)
+      check(failuresRead === i + 1, 'language switch retried a read')
+    })
+    if (i === failures.length - 1) store.meetingGet = getMeeting
+    find('.inline-error button').click()
+    await wait()
+  }
+  check(!find('.inline-error'), 'read error cleared')
+  const draft = '@Ada 1 ' + original + '\n' + invited + '\n' + notice
+  const input = find('.meeting-controls textarea')
+  type(input, draft)
+  await wait()
+  find('.meeting-controls .chat-tools button.primary').click()
+  await wait()
+  check(sent.length === 1 && sent[0].id === meeting.id && sent[0].text === draft &&
+    sent[0].recipients.join() === 'p1', 'original text and mentions')
+  find('.round-board').click()
+  await wait()
+  await switchAll('stage', (t, code) => {
+    check(find('.meeting-stage').ariaLabel === t('meetings.live'), 'stage')
+    check(input === find('.meeting-controls textarea') && input.value === draft, 'failed message draft')
+    check(input.ariaLabel === t('meetings.message') && input.placeholder === t('meetings.join'), 'composer')
+    check(find('.meeting-controls [role=alert]')?.textContent === mainNoticeText(code, 'participant', original), 'send error')
+    check(find('.round-content b').textContent === t('meetings.projected'), 'board title')
+    check(find('.round-board span').textContent === original, 'board value')
+    check(find('.turn-controls button:last-child').ariaLabel === t('meetings.replay'), 'replay')
+    check(find('.round-person').ariaLabel.includes(t('chat.pendingUsage')), 'usage tooltip')
+    check(find('.meeting-controls .chat-attach span').textContent === t('chat.attachment'), 'attachment')
+    check(find('.meeting-controls .chat-tools button.primary').textContent === t('chat.sendNow'), 'send')
+    check(find('.meeting-controls .chat-tools').textContent.includes(t('settings.newline')), 'shortcut')
+    check([...document.querySelectorAll('.round-person')].some(el => el.ariaLabel?.includes(t('meetings.wave'))), 'movement')
+    check([...document.querySelectorAll('.round-person')].some(el => el.ariaLabel?.includes('Ada 1')), 'point target')
+    check(find('.round-name small')?.textContent === (isObserver(meeting.scene, 'p1') ? t('meetings.observer') : undefined), 'observer')
+    check(find('.stage-notice').textContent === mainNoticeText(code, 'meetingInvited', original), 'system')
+    check(find('.round-caption .meeting-message-body').textContent === invited, 'model speech')
+    const bar = find('.meeting-tabs')
+    check(bar.scrollWidth <= bar.clientWidth + 1, 'toolbar overflow')
+  })
+  find('.round-content .close').click()
+  find('.turn-controls button:first-child').click()
+  await wait()
+  check(find('.turn-controls button:first-child')?.textContent === getLanguage().t('meetings.latest'), 'previous turn')
+  await languageClient.setLanguage('ar')
+  await wait()
+  check(find('.turn-controls button:first-child')?.textContent === getLanguage().t('meetings.latest'), 'pinned turn')
+  check(!find('.stage-notice') && find('.round-caption [data-boss=true] .meeting-message-body').textContent === invited, 'user replay')
+  find('.turn-controls button:first-child').click()
+  await wait()
+  find('.turn-controls button:last-child').click()
+  await languageClient.setLanguage('ur')
+  await wait()
+  check(find('.turn-controls button:last-child').ariaLabel === getLanguage().t('meetings.stopReplay'), 'playing')
+  find('.turn-controls button:last-child').click()
+  await wait()
+  check(find('.turn-controls button:last-child').ariaLabel === getLanguage().t('meetings.replay'), 'paused')
+  find('.meeting-actions button:first-child').click()
+  await wait()
+  check(find('.meeting-controls textarea').value === draft && sent.length === 1, 'draft after playback')
+  find('.meeting-seats > button').click()
+  await wait()
+  await languageClient.setLanguage('he')
+  await wait()
+  check(find('.meeting-invite').ariaLabel === getLanguage().t('meetings.invitePeople'), 'invite')
+  find('.meeting-invite .close').click()
+  await wait()
+  meeting.status = 'concluded'
+  meeting.conclusion = { summary: invited, decisions: [concluded], generatedAt: at, actionItems: [
+    { id: 'i', botId: 'p0', goal: 'edit', reason: original, mounts: [{ projectId: 'demo', access: 'read' }],
+      dispatchError: 'fallback', dispatchErrorNotice: notice },
+    { id: 'j', botId: 'p1', goal: original, reason: original, mounts: [], dispatchError: original }
+  ] }
+  await render(drawer('done'))
+  const goal = find('.meeting-action textarea')
+  type(goal, original)
+  find('.meeting-action input[type=checkbox]').click()
+  await wait()
+  find('.meeting-conclusion > button.primary').click()
+  await wait()
+  check(assignments.length === 1 && assignments[0].ids.join() === 'j' && assignments[0].edits[0].goal === original, 'dispatch selection')
+  find('.meeting-actions button:last-child').click()
+  await wait()
+  await switchAll('record', (t, code) => {
+    check(find('.meeting-archive').ariaLabel === t('meetings.archive'), 'archive')
+    check(find('.meeting-archive p').textContent.includes(original), 'archive topic')
+    checkRecord(code)
+    check(find('.meeting-conclusion').textContent.includes(invited), 'summary content')
+    check(find('.meeting-decisions li').textContent === concluded, 'decision content')
+    check(find('.meeting-conclusion h3').textContent.includes(t('meetings.summary')), 'summary')
+    check(notification?.text === t('meetings.dispatchFailed'), 'dispatch notification')
+    check(!find('.meeting-action input[type=checkbox]').checked, 'dispatch selection preserved')
+    check(goal === find('.meeting-action textarea') && goal.value === original && goal.ariaLabel === t('meetings.goal'), 'edit')
+    check(find('.meeting-action [role=alert]').textContent === mainNoticeText(code, 'participant', original), 'dispatch')
+    check(document.querySelectorAll('.meeting-action [role=alert]')[1].textContent === original, 'external error')
+    const feed = find('.meeting-feed')
+    check(feed.scrollWidth <= feed.clientWidth + 1, 'record overflow')
+  })
+  check(reads === 2 && sent.length === 1 && assignments.length === 1, 'unexpected repeat request')
+  find('.meeting-archive .close').click()
+  await languageClient.setLanguage('ar')
+}
+function result(text) { document.title = find('output').textContent = text }
+test().then(() => result('PASS · meetings · 26'), error => result('FAIL · ' + error))
+</script>

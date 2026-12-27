@@ -1,0 +1,55 @@
+.person-signal {
+  --signal-bg: #d7f7f3;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  min-width: 34px;
+  padding-inline: 7px;
+  border-radius: 10px;
+  color: #16364b;
+  background: var(--signal-bg);
+  filter: drop-shadow(0 2px 3px #0309167a);
+  flex: none;
+  vertical-align: middle;
+}
+.person-signal::after {
+  content: '';
+  position: absolute;
+  bottom: -3px;
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: var(--signal-bg);
+}
+.person-signal i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: person-thinks 1.15s ease-in-out infinite;
+}
+.person-signal[data-activity=speaking] i {
+  height: 11px;
+  width: 3px;
+  border-radius: 2px;
+  animation: person-voice .7s ease-in-out infinite;
+}
+.person-signal i:nth-child(2) { animation-delay: -.85s; }
+.person-signal i:nth-child(3) { animation-delay: -.63s; }
+.person-signal:is([data-activity=request],[data-activity=waiting]) { --signal-bg: #ffdc92; color: #5c351c; }
+.person-signal[data-activity=whisper] { --signal-bg: #dbcafa; color: #483265; }
+.person-signal[data-activity=submitted] { --signal-bg: #95ebcc; color: #114337; }
+.person-signal[data-activity=submitted] svg { animation: person-check .26s ease-out; }
+@keyframes person-thinks {
+  0%, 60%, 100% { transform: translateY(1px); opacity: .55; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+@keyframes person-voice { 0%,100% { transform: scaleY(.4); } 45% { transform: scaleY(1); } }
+@keyframes person-check { from { transform: scale(.4); } 70% { transform: scale(1.15); } }
+@media (prefers-reduced-motion: reduce) {
+  .person-signal i, .person-signal[data-activity=submitted] svg { animation: none; }
+}
