@@ -7,14 +7,21 @@
 
 <p align="center" dir="rtl">
   أدِر فريقًا من وكلاء الذكاء الاصطناعي في مكتب مرسوم بالبكسل على سطح مكتبك.<br>
-  <a href="https://iipark.work">الموقع</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">تنزيل التطبيق</a> · <a href="https://iipark.work/#work">شاهد مهمة من البداية حتى التسليم</a>
+  <a href="https://iipark.work">الموقع</a> · <a href="https://iipark.work/#work">شاهد مهمة من البداية حتى التسليم</a>
+</p>
+
+<p align="center">
+  <strong>تنزيل IIPark v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, غير موقّع)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="جولة في المقرات 1"> <img width="32%" src="../images/park-2.webp" alt="جولة في المقرات 2"> <img width="32%" src="../images/park-3.webp" alt="جولة في المقرات 3"></a>
 </p>
 
-<p align="center"><a href="#team">الفريق</a> · <a href="#campus">المجمّع</a> · <a href="#source">المصدر</a> · <a href="#architecture">البنية</a></p>
+<p align="center"><a href="#team">الفريق</a> · <a href="#campus">المجمّع</a> · <a href="#architecture">البنية</a></p>
 
 تسلّم مينا مشروعًا وتحدّد لها كيف ستحكم على النتيجة. تقسّم مينا العمل وتكلّف مساعدين من الذكاء الاصطناعي بتنفيذه، ثم تراجع ما أنجزوه وتزور مكتبك حين تحتاج إلى قرار منك. يمكنك دخول الاستوديو الخاص بها في أي وقت لترى الأوامر التي نفّذها المساعدون وتفتح الملفات وتراجع التغييرات سطرًا بسطر.
 
@@ -105,26 +112,6 @@
 
 فعّل الأداة، وأكمل تسجيل الدخول، ثم اختر نموذجًا متاحًا. تختلف النماذج والأدوات وحصص الاستخدام باختلاف المزوّد والحساب. قد ترسل المهمة الفعلية سياق المشروع إلى المزوّد وتستهلك من حصتك وتنفذ أوامر وتعدّل ملفات محلية. راجع المجلد وصلاحيات الوصول قبل الإسناد.
 
-<a id="source"></a>
-
-## التشغيل من الشفرة المصدرية
-
-تستخدم الأوامر التالية صدفة أوامر macOS. ثبّت Git و**Node.js 22.12 أو أحدث** وnpm وأدوات سطر الأوامر لـ Xcode. يحتاج مكوّن تحديد الموقع الأصلي إلى ملفات ترويسات Node في المسار `../include/node` نسبةً إلى المجلد الذي يحتوي على الملف التنفيذي لـ Node.
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-لاستكشاف فريق جاهز، أغلق التطبيق ثم شغّل الأمر التالي من جذر المستودع. تعرض واجهة الشركة بيانات تجريبية ويحتفظ مجلد مؤقت بهذه الجلسة بعيدًا عن مساحة عملك اليومية.
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## بنية التطبيق
@@ -207,8 +194,6 @@ company/
 | --- | --- |
 | `npm run typecheck` | فحص الأنواع في مساحات العمل بما فيها العملية الرئيسية والتحميل المسبق وواجهة العرض. |
 | `npm test` | تشغيل اختبارات سطح المكتب باستخدام مشغّل اختبارات Node و`tsx`. |
-| `npm run dev:renderer` | تشغيل Vite على المنفذ 5175. بعد البناء الأول شغّل `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start` في نافذة طرفية ثانية. |
-| `npm run package:macos` | إنشاء حزمة معاينة محلية بتوقيع مؤقت في `build/local-preview/`. |
 
 **أين تبدأ بالتعديل؟** لإضافة عملية للشركة، ابدأ من [`CompanyCommand`][types] واتبع مسارها عبر [الخدمة][service] إلى [مخزن حالة الواجهة][store]. لربط وكيل جديد راجع [تعريفات المزوّدين][providers] و[إعدادات ACP][acp]. لإضافة لغة، ابدأ من [`SUPPORTED_LOCALES`][locales] و[ملفات النصوص][messages].
 

@@ -7,14 +7,21 @@
 
 <p align="center">
   在桌面上的像素風辦公室，帶領自己的 AI 團隊。<br>
-  <a href="https://iipark.work">官方網站</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">下載</a> · <a href="https://iipark.work/#work">觀看任務執行過程</a>
+  <a href="https://iipark.work">官方網站</a> · <a href="https://iipark.work/#work">觀看任務執行過程</a>
+</p>
+
+<p align="center">
+  <strong>下載 IIPark v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple 晶片 (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE，未簽署)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="園區導覽 1"> <img width="32%" src="../images/park-2.webp" alt="園區導覽 2"> <img width="32%" src="../images/park-3.webp" alt="園區導覽 3"></a>
 </p>
 
-<p align="center"><a href="#team">團隊協作</a> · <a href="#campus">園區玩法</a> · <a href="#source">原始碼</a> · <a href="#architecture">技術架構</a></p>
+<p align="center"><a href="#team">團隊協作</a> · <a href="#campus">園區玩法</a> · <a href="#architecture">技術架構</a></p>
 
 你把專案交給 Mina，告訴她做到什麼程度才算完成。她會拆解任務、調度 AI 助理執行，再親自檢查成果。遇到需要你決定的事，Mina 會來辦公室找你。點進她的工作室，隨時都能查看指令的執行過程、開啟檔案或檢查程式碼變更。
 
@@ -105,26 +112,6 @@
 
 啟用想使用的工具，依照指示登入，再選擇可用的模型。模型、工具與配額取決於服務供應商和帳號。執行實際任務時，代理可能會將專案相關內容傳送給供應商、消耗帳號配額、執行指令及修改本機檔案。請仔細選擇專案與存取權限。
 
-<a id="source"></a>
-
-## 從原始碼執行
-
-以下指令適用於 macOS 的命令列環境。請先安裝 Git、**Node.js 22.12 以上版本**、npm 和 Xcode Command Line Tools。原生定位模組需要 Node 標頭檔，位置是相對於 Node 執行檔所在目錄的 `../include/node`。
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-想先體驗操作，可以結束應用程式，再從儲存庫根目錄執行以下指令。公司畫面會載入範例資料，並透過暫存設定檔目錄，將這次體驗與日常工作區分開。
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## 運作原理
@@ -207,8 +194,6 @@ company/
 | --- | --- |
 | `npm run typecheck` | 檢查各工作區的型別，涵蓋主程序、預載指令碼與渲染程序。 |
 | `npm test` | 使用 Node 測試執行器與 `tsx` 執行桌面端測試。 |
-| `npm run dev:renderer` | 在連接埠 5175 啟動 Vite。完成首次建置後，另開一個終端機執行 `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start`。 |
-| `npm run package:macos` | 在 `build/local-preview/` 產生以臨時簽章（ad hoc）簽署的本機預覽程式。 |
 
 **從哪裡開始修改。** 要新增公司操作，先查看 [`CompanyCommand`][types]，追蹤到[服務層][service]，再連接[渲染程序的狀態管理模組][store]。若要整合新的 AI 代理，請參考[供應商定義][providers]與 [ACP 設定][acp]。若要調整語言支援，請從 [`SUPPORTED_LOCALES`][locales] 和[語系訊息目錄][messages]開始。
 

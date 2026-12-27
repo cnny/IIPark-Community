@@ -7,14 +7,21 @@
 
 <p align="center">
   Управляйте командой ИИ-сотрудников в пиксельном офисе на рабочем столе.<br>
-  <a href="https://iipark.work">Сайт</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">Скачать</a> · <a href="https://iipark.work/#work">Посмотреть, как выполняется задача</a>
+  <a href="https://iipark.work">Сайт</a> · <a href="https://iipark.work/#work">Посмотреть, как выполняется задача</a>
+</p>
+
+<p align="center">
+  <strong>Скачать IIPark v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, без подписи)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="Кампусы 1"> <img width="32%" src="../images/park-2.webp" alt="Кампусы 2"> <img width="32%" src="../images/park-3.webp" alt="Кампусы 3"></a>
 </p>
 
-<p align="center"><a href="#team">Команда</a> · <a href="#campus">Кампус</a> · <a href="#source">Исходный код</a> · <a href="#architecture">Архитектура</a></p>
+<p align="center"><a href="#team">Команда</a> · <a href="#campus">Кампус</a> · <a href="#architecture">Архитектура</a></p>
 
 Вы поручаете Мине проект и объясняете, каким должен быть результат. Она разбивает работу на части, распределяет их между ИИ-помощниками и проверяет, что у них получилось. Если понадобится ваше решение, Мина зайдёт к вам в кабинет. Откройте её студию, чтобы проследить за выполнением команды, открыть файл или самостоятельно проверить изменения.
 
@@ -105,26 +112,6 @@
 
 Включите нужный инструмент, пройдите авторизацию по его инструкции и выберите доступную модель. Набор моделей, инструментов и лимиты зависят от провайдера и учётной записи. При выполнении реального задания агент может передавать провайдеру контекст проекта, расходовать вашу квоту, выполнять команды и изменять локальные файлы. Внимательно выбирайте проект и уровень доступа.
 
-<a id="source"></a>
-
-## Запуск из исходного кода
-
-Команды ниже рассчитаны на оболочку macOS. Установите Git, **Node.js 22.12+**, npm и Xcode Command Line Tools. Для нативного модуля геолокации нужны заголовочные файлы Node по пути `../include/node` относительно каталога, в котором находится исполняемый файл Node.
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-Чтобы познакомиться с интерфейсом, закройте приложение и выполните следующую команду в корне репозитория. В окне компании загрузятся демонстрационные данные. Временный профиль позволит провести этот сеанс отдельно от вашего повседневного рабочего пространства.
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## Как всё устроено
@@ -207,8 +194,6 @@ company/
 | --- | --- |
 | `npm run typecheck` | Проверить типы во всех рабочих областях, включая главный процесс, preload и процесс рендеринга. |
 | `npm test` | Запустить тесты настольного приложения средствами Node и `tsx`. |
-| `npm run dev:renderer` | Запустить Vite на порту 5175. После первой сборки выполните во втором терминале `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start`. |
-| `npm run package:macos` | Собрать локальный пакет с подписью ad hoc в `build/local-preview/`. |
 
 **С чего начать изменения.** Чтобы добавить действие компании, начните с [`CompanyCommand`][types], проследите за его обработкой в [сервисе][service] и подключите к [хранилищу состояния интерфейса][store]. Для интеграции агента изучите [описания провайдеров][providers] и [конфигурацию ACP][acp]. Для работы с языками начните с [`SUPPORTED_LOCALES`][locales] и [каталогов сообщений][messages].
 

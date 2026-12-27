@@ -7,14 +7,21 @@
 
 <p align="center">
   デスクトップに広がるドット絵のオフィスで、自分の AI チームを率いよう。<br>
-  <a href="https://iipark.work">公式サイト</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">ダウンロード</a> · <a href="https://iipark.work/#work">仕事の流れを動画で見る</a>
+  <a href="https://iipark.work">公式サイト</a> · <a href="https://iipark.work/#work">仕事の流れを動画で見る</a>
+</p>
+
+<p align="center">
+  <strong>IIPark をダウンロード v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple シリコン (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE，署名なし)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="キャンパス 1"> <img width="32%" src="../images/park-2.webp" alt="キャンパス 2"> <img width="32%" src="../images/park-3.webp" alt="キャンパス 3"></a>
 </p>
 
-<p align="center"><a href="#team">チーム</a> · <a href="#campus">キャンパス</a> · <a href="#source">ソース</a> · <a href="#architecture">設計</a></p>
+<p align="center"><a href="#team">チーム</a> · <a href="#campus">キャンパス</a> · <a href="#architecture">設計</a></p>
 
 Mina にプロジェクトを任せ、何ができたら完了なのかを伝えます。Mina は作業を切り分けて AI アシスタントに依頼し、成果をチェックします。あなたの判断が必要になると、社長室まで相談に来ます。Mina のスタジオを開けば、実行中のコマンドを追ったり、ファイルを開いたり、変更内容を自分の目で確かめたりできます。
 
@@ -105,26 +112,6 @@ Mina にプロジェクトを任せ、何ができたら完了なのかを伝え
 
 使いたいツールを有効にし、案内に従ってサインインしてからモデルを選びます。利用できるモデル、ツール、利用枠はプロバイダーとアカウントによって異なります。実際の作業では、プロジェクトの情報がプロバイダーに送られたり、利用枠が消費されたり、コマンドの実行やローカルファイルの変更が行われたりすることがあります。対象のプロジェクトとアクセス権をよく確認してください。
 
-<a id="source"></a>
-
-## ソースから起動する
-
-以下は macOS のシェルで実行するコマンドです。Git、**Node.js 22.12 以降**、npm、Xcode Command Line Tools を用意してください。位置情報用のネイティブモジュールをビルドするには、Node の実行ファイルがあるディレクトリから見て `../include/node` に Node のヘッダーファイルが必要です。
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-操作を試すには、いったんアプリを終了し、リポジトリのルートから次のコマンドを実行します。会社の画面にサンプルデータが読み込まれます。一時プロファイルを使うため、普段のワークスペースと分けて試せます。
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## 仕組み
@@ -207,8 +194,6 @@ company/
 | --- | --- |
 | `npm run typecheck` | メインプロセス、プリロード、レンダラーを含む各ワークスペースの型をチェックします。 |
 | `npm test` | Node のテストランナーと `tsx` でデスクトップアプリのテストを実行します。 |
-| `npm run dev:renderer` | ポート 5175 で Vite を起動します。初回ビルドを済ませてから、別のターミナルで `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start` を実行します。 |
-| `npm run package:macos` | アドホック署名付きのローカルプレビューを `build/local-preview/` に生成します。 |
 
 **変更箇所の探し方。** 会社の操作を追加する場合は、[`CompanyCommand`][types] から[サービス層][service]の処理を追い、[レンダラーのストア][store]に接続します。エージェントを追加する場合は[プロバイダーの定義][providers]と [ACP 設定][acp]を確認します。言語対応を変更する場合は [`SUPPORTED_LOCALES`][locales] と[メッセージカタログ][messages]が出発点です。
 

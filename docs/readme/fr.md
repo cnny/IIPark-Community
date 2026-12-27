@@ -7,14 +7,21 @@
 
 <p align="center">
   Dirigez une équipe d’IA dans des bureaux en pixel art sur votre ordinateur.<br>
-  <a href="https://iipark.work">Site web</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">Télécharger</a> · <a href="https://iipark.work/#work">Suivre une mission de bout en bout</a>
+  <a href="https://iipark.work">Site web</a> · <a href="https://iipark.work/#work">Suivre une mission de bout en bout</a>
+</p>
+
+<p align="center">
+  <strong>Télécharger IIPark v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · puce Apple (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, non signé)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="Campus 1"> <img width="32%" src="../images/park-2.webp" alt="Campus 2"> <img width="32%" src="../images/park-3.webp" alt="Campus 3"></a>
 </p>
 
-<p align="center"><a href="#team">Équipe</a> · <a href="#campus">Campus</a> · <a href="#source">Code source</a> · <a href="#architecture">Architecture</a></p>
+<p align="center"><a href="#team">Équipe</a> · <a href="#campus">Campus</a> · <a href="#architecture">Architecture</a></p>
 
 Vous confiez un projet à Mina et précisez ce que vous attendez du résultat. Elle décompose la mission, répartit le travail entre des assistants IA, vérifie leurs réalisations et passe dans votre bureau quand elle a besoin de votre avis. Entrez dans son studio pour suivre l’exécution d’une commande, ouvrir un fichier ou examiner les modifications vous-même.
 
@@ -105,26 +112,6 @@ Si le système de paiement peut accueillir **200 personnes par minute**, traduis
 
 Activez l’outil de votre choix, suivez les étapes de connexion et sélectionnez un modèle disponible. Les modèles, les outils et les quotas dépendent du fournisseur et du compte. Une tâche réelle peut transmettre au fournisseur des éléments du projet, consommer votre quota, exécuter des commandes et modifier des fichiers locaux. Choisissez avec soin le projet et le niveau d’accès.
 
-<a id="source"></a>
-
-## Exécuter l’application à partir des sources
-
-Les commandes ci-dessous s’exécutent dans un terminal macOS. Installez Git, **Node.js 22.12+**, npm et Xcode Command Line Tools. Le module natif de géolocalisation a besoin des fichiers d’en-tête de Node dans `../include/node`, chemin relatif au dossier qui contient l’exécutable de Node.
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-Pour découvrir l’interface avec des données d’exemple, quittez l’application et lancez la commande suivante à la racine du dépôt. La vue de l’entreprise charge les données de démonstration dans un profil temporaire, distinct de votre espace de travail habituel.
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## Fonctionnement
@@ -207,8 +194,6 @@ Le [carnet][notes] conserve les consignes de travail dans `soul.md` et les notes
 | --- | --- |
 | `npm run typecheck` | Vérifie les types dans les espaces de travail, y compris le processus principal, le préchargement et le rendu. |
 | `npm test` | Lance les tests de l’application de bureau avec le moteur de test de Node et `tsx`. |
-| `npm run dev:renderer` | Démarre Vite sur le port 5175. Après la première compilation, lancez `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start` dans un second terminal. |
-| `npm run package:macos` | Génère une application de prévisualisation locale avec une signature ad hoc dans `build/local-preview/`. |
 
 **Où intervenir dans le code.** Pour ajouter une action d’entreprise, partez de [`CompanyCommand`][types], suivez son traitement dans le [service][service] et reliez-la au [gestionnaire d’état du processus de rendu][store]. Pour intégrer un agent, consultez les [définitions des fournisseurs][providers] et la [configuration ACP][acp]. Pour les traductions, commencez par [`SUPPORTED_LOCALES`][locales] et les [catalogues de messages][messages].
 

@@ -7,14 +7,21 @@
 
 <p align="center">
   Guida un team di agenti IA in un ufficio in pixel art sul tuo desktop.<br>
-  <a href="https://iipark.work">Sito web</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">Scarica</a> · <a href="https://iipark.work/#work">Segui un incarico dall’inizio alla fine</a>
+  <a href="https://iipark.work">Sito web</a> · <a href="https://iipark.work/#work">Segui un incarico dall’inizio alla fine</a>
+</p>
+
+<p align="center">
+  <strong>Scarica IIPark v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · chip Apple (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, senza firma)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="Campus 1"> <img width="32%" src="../images/park-2.webp" alt="Campus 2"> <img width="32%" src="../images/park-3.webp" alt="Campus 3"></a>
 </p>
 
-<p align="center"><a href="#team">Team</a> · <a href="#campus">Campus</a> · <a href="#source">Codice</a> · <a href="#architecture">Architettura</a></p>
+<p align="center"><a href="#team">Team</a> · <a href="#campus">Campus</a> · <a href="#architecture">Architettura</a></p>
 
 Affidi un progetto a Mina e le spieghi come valuterai il risultato. Lei suddivide il lavoro, assegna le attività agli assistenti IA e verifica ciò che hanno prodotto. Quando serve una tua decisione, viene nel tuo ufficio. Entra nel suo studio con un clic per seguire l’esecuzione di un comando, aprire un file o esaminare le modifiche di persona.
 
@@ -105,26 +112,6 @@ Se il sistema di pagamento riesce a gestire **200 persone al minuto**, trasforma
 
 Abilita lo strumento che ti interessa, segui la procedura di accesso e scegli un modello disponibile. I modelli, gli strumenti e le quote d’uso dipendono dal fornitore e dall’account. Durante un incarico reale, l’agente può inviare al fornitore informazioni sul progetto, consumare la tua quota, eseguire comandi e modificare file locali. Scegli con cura il progetto e il livello di accesso.
 
-<a id="source"></a>
-
-## Avvio dal codice sorgente
-
-I comandi seguenti usano una shell di macOS. Installa Git, **Node.js 22.12+**, npm e gli strumenti da riga di comando di Xcode. Il modulo nativo di geolocalizzazione richiede i file di intestazione di Node in `../include/node` rispetto alla directory che contiene l’eseguibile di Node.
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-Per una prima prova, chiudi l’app ed esegui il comando seguente dalla radice del repository. La vista dell’azienda caricherà dati di esempio. Un profilo temporaneo terrà la sessione separata dal tuo ambiente di lavoro abituale.
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## Come funziona
@@ -207,8 +194,6 @@ Il [taccuino][notes] conserva le istruzioni di lavoro in `soul.md` e le note di 
 | --- | --- |
 | `npm run typecheck` | Controllare i tipi nei workspace, compresi il processo principale, lo script di preload e il processo di rendering. |
 | `npm test` | Eseguire i test desktop con il test runner di Node e `tsx`. |
-| `npm run dev:renderer` | Avviare Vite sulla porta 5175. Dopo la prima build, esegui `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start` in un secondo terminale. |
-| `npm run package:macos` | Creare un’anteprima locale con firma ad hoc in `build/local-preview/`. |
 
 **Dove intervenire nel codice.** Per aggiungere un’azione dell’azienda, parti da [`CompanyCommand`][types], segui l’implementazione nel [servizio][service] e collega l’azione allo [store del processo di rendering][store]. Per integrare un agente, consulta le [definizioni dei fornitori][providers] e la [configurazione ACP][acp]. Per lavorare sulle lingue, parti da [`SUPPORTED_LOCALES`][locales] e dai [cataloghi dei messaggi][messages].
 

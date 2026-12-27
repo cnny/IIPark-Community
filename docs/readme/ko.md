@@ -7,14 +7,21 @@
 
 <p align="center">
   내 컴퓨터 속 픽셀 아트 사무실에서 AI 팀을 이끌어 보세요.<br>
-  <a href="https://iipark.work">공식 웹사이트</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">다운로드</a> · <a href="https://iipark.work/#work">업무 진행 과정 보기</a>
+  <a href="https://iipark.work">공식 웹사이트</a> · <a href="https://iipark.work/#work">업무 진행 과정 보기</a>
+</p>
+
+<p align="center">
+  <strong>IIPark 다운로드 v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, 서명되지 않음)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="캠퍼스 투어 1"> <img width="32%" src="../images/park-2.webp" alt="캠퍼스 투어 2"> <img width="32%" src="../images/park-3.webp" alt="캠퍼스 투어 3"></a>
 </p>
 
-<p align="center"><a href="#team">팀</a> · <a href="#campus">캠퍼스</a> · <a href="#source">소스</a> · <a href="#architecture">구조</a></p>
+<p align="center"><a href="#team">팀</a> · <a href="#campus">캠퍼스</a> · <a href="#architecture">구조</a></p>
 
 Mina에게 프로젝트를 맡기고 어떤 결과를 원하는지 알려 주세요. Mina는 일을 나누고 AI 어시스턴트에게 실행을 맡긴 뒤 결과물을 직접 검토합니다. 결정이 필요한 일이 생기면 대표실로 찾아옵니다. Mina의 작업실에 들어가면 어떤 명령을 실행하는지 살펴보고, 파일을 열어 보거나 코드 변경 사항을 직접 확인할 수 있습니다.
 
@@ -105,26 +112,6 @@ Mina에게 프로젝트를 맡기고 어떤 결과를 원하는지 알려 주세
 
 원하는 도구를 활성화하고 안내에 따라 로그인한 다음 사용할 모델을 선택하세요. 이용 가능한 모델과 도구, 사용 한도는 서비스 제공업체와 계정에 따라 다릅니다. 실제 업무를 수행하면 프로젝트 관련 정보가 제공업체에 전송되고 계정의 사용 한도가 차감될 수 있습니다. 에이전트가 명령을 실행하고 로컬 파일을 변경할 수도 있으므로 프로젝트와 접근 권한을 신중하게 선택하세요.
 
-<a id="source"></a>
-
-## 소스에서 실행하기
-
-다음 명령은 macOS 셸을 기준으로 합니다. Git, **Node.js 22.12 이상**, npm, Xcode Command Line Tools를 설치하세요. 네이티브 위치 정보 모듈을 빌드하려면 Node 실행 파일이 있는 디렉터리를 기준으로 `../include/node` 경로에 Node 헤더 파일이 있어야 합니다.
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-먼저 둘러보고 싶다면 앱을 종료한 뒤 저장소 루트 디렉터리에서 다음 명령을 실행하세요. 회사 화면에 예시 데이터가 표시됩니다. 임시 프로필을 사용하므로 평소 쓰던 작업 공간과 분리해서 체험할 수 있습니다.
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## 동작 원리
@@ -207,8 +194,6 @@ company/
 | --- | --- |
 | `npm run typecheck` | 메인 프로세스, 프리로드, 렌더러를 포함한 각 워크스페이스의 타입을 검사합니다. |
 | `npm test` | Node 테스트 러너와 `tsx`를 사용해 데스크톱 앱 테스트를 실행합니다. |
-| `npm run dev:renderer` | 5175 포트에서 Vite를 시작합니다. 최초 빌드를 마친 뒤 별도의 터미널에서 `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start`를 실행합니다. |
-| `npm run package:macos` | `build/local-preview/`에 임시 서명(ad hoc)을 적용한 로컬 미리 보기용 앱을 생성합니다. |
 
 **코드 수정은 어디서 시작할까요?** 회사에 새 동작을 추가하려면 [`CompanyCommand`][types]에서 시작해 [서비스 계층][service]의 처리를 따라간 다음 [렌더러 스토어][store]에 연결하세요. 에이전트를 연동할 때는 [제공업체 정의][providers]와 [ACP 설정][acp]을 확인하세요. 언어 지원을 수정할 때는 [`SUPPORTED_LOCALES`][locales]와 [메시지 카탈로그][messages]부터 살펴보세요.
 

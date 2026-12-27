@@ -7,14 +7,21 @@
 
 <p align="center">
   Leite ein KI-Team im Pixel-Art-Büro auf deinem Desktop.<br>
-  <a href="https://iipark.work">Website</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">Download</a> · <a href="https://iipark.work/#work">Einen Auftrag mitverfolgen</a>
+  <a href="https://iipark.work">Website</a> · <a href="https://iipark.work/#work">Einen Auftrag mitverfolgen</a>
+</p>
+
+<p align="center">
+  <strong>IIPark herunterladen v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, nicht signiert)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="Campus 1"> <img width="32%" src="../images/park-2.webp" alt="Campus 2"> <img width="32%" src="../images/park-3.webp" alt="Campus 3"></a>
 </p>
 
-<p align="center"><a href="#team">Team</a> · <a href="#campus">Campus</a> · <a href="#source">Quellcode</a> · <a href="#architecture">Architektur</a></p>
+<p align="center"><a href="#team">Team</a> · <a href="#campus">Campus</a> · <a href="#architecture">Architektur</a></p>
 
 Du vertraust Mina ein Projekt an und legst fest, woran du ein gutes Ergebnis erkennst. Sie teilt die Arbeit auf, beauftragt KI-Assistenten und prüft deren Ergebnisse. Braucht sie eine Entscheidung, kommt sie in dein Büro. Ein Klick auf ihr Studio genügt, um einen Befehl mitzuverfolgen, eine Datei zu öffnen oder die Änderungen selbst zu prüfen.
 
@@ -105,26 +112,6 @@ Wenn die Kasse **200 Personen pro Minute** bedienen kann, ergeben sich daraus zw
 
 Aktiviere das gewünschte Werkzeug, melde dich wie angegeben an und wähle ein verfügbares Modell. Welche Modelle, Werkzeuge und Nutzungskontingente dir zur Verfügung stehen, hängt vom Anbieter und deinem Konto ab. Bei einem echten Auftrag können Projektinformationen an den Anbieter gesendet, Kontingente verbraucht, Befehle ausgeführt und lokale Dateien geändert werden. Wähle Projekt und Zugriffsrechte entsprechend aus.
 
-<a id="source"></a>
-
-## Aus dem Quellcode starten
-
-Die folgenden Befehle sind für die macOS-Shell gedacht. Installiere Git, **Node.js 22.12+**, npm und die Xcode Command Line Tools. Das native Modul zur Standortbestimmung benötigt die Node-Header unter `../include/node`, ausgehend vom Verzeichnis der ausführbaren Node-Datei.
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-Zum Ausprobieren kannst du die App schließen und im Stammverzeichnis des Repositorys den folgenden Befehl ausführen. Die Unternehmensansicht lädt Beispieldaten. Ein temporäres Profil trennt diese Sitzung von deinem gewohnten Arbeitsbereich.
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## Technischer Aufbau
@@ -207,8 +194,6 @@ Das [Notizbuch][notes] speichert Arbeitsanweisungen in `soul.md` und Hintergrund
 | --- | --- |
 | `npm run typecheck` | Typen in den Workspaces prüfen, einschließlich Hauptprozess, Preload und Renderer. |
 | `npm test` | Desktop-Tests mit dem Test-Runner von Node und `tsx` ausführen. |
-| `npm run dev:renderer` | Vite auf Port 5175 starten. Führe nach dem ersten Build in einem zweiten Terminal `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start` aus. |
-| `npm run package:macos` | Eine lokale Vorschau mit Ad-hoc-Signatur in `build/local-preview/` erstellen. |
 
 **Einstiegspunkte für Änderungen.** Beginne für eine neue Unternehmensaktion bei [`CompanyCommand`][types], verfolge sie im [Dienst][service] und binde sie an den [Renderer-Store][store] an. Für eine Agentenanbindung sieh dir die [Anbieterdefinitionen][providers] und die [ACP-Konfiguration][acp] an. Für Sprachänderungen sind [`SUPPORTED_LOCALES`][locales] und die [Textkataloge][messages] die ersten Anlaufstellen.
 

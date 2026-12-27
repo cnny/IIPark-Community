@@ -7,14 +7,21 @@
 
 <p align="center">
   在电脑上开一家自己的像素 AI 公司。<br>
-  <a href="https://iipark.work">官网</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">下载安装包</a> · <a href="https://iipark.work/#work">看一次完整交付</a>
+  <a href="https://iipark.work">官网</a> · <a href="https://iipark.work/#work">看一次完整交付</a>
+</p>
+
+<p align="center">
+  <strong>下载 IIPark v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple 芯片 (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE，未签名)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="园区漫游 1"> <img width="32%" src="../images/park-2.webp" alt="园区漫游 2"> <img width="32%" src="../images/park-3.webp" alt="园区漫游 3"></a>
 </p>
 
-<p align="center"><a href="#team">团队协作</a> · <a href="#campus">园区玩法</a> · <a href="#source">源码运行</a> · <a href="#architecture">技术架构</a></p>
+<p align="center"><a href="#team">团队协作</a> · <a href="#campus">园区玩法</a> · <a href="#architecture">技术架构</a></p>
 
 你把项目交给工程师 Mina，和她说清楚做到什么程度算完成。Mina 负责拆任务、调度 AI 助手、检查成果。遇到需要你定夺的事，她会来办公室找你。想知道工作进展，随时可以走进工作室，看看助手跑了什么命令、动了哪些文件，点开改动逐行检查。
 
@@ -105,26 +112,6 @@
 
 在设置里启用代理，按提示完成登录，再选择账号可用的模型。可用工具、模型和额度取决于代理及账号。执行真实任务时，代理可能把项目上下文发送给服务商，消耗账号额度，并在本机运行命令、修改文件。交办前请核对项目目录和读写权限。
 
-<a id="source"></a>
-
-## 从源码运行
-
-下面以 macOS 为例。需要 Git、**Node.js 22.12 或更高版本**、npm 和 Xcode Command Line Tools。编译定位模块时，构建脚本会从 Node 可执行文件所在目录的 `../include/node` 查找头文件。
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-想先看看已有团队工作的样子，可以退出应用，在仓库根目录执行下面的命令。园区会加载演示数据，临时目录将这次体验和日常工作区分开。
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## 技术架构
@@ -207,8 +194,6 @@ company/
 | --- | --- |
 | `npm run typecheck` | 检查各工作区的类型，覆盖主进程、预加载脚本和渲染进程。 |
 | `npm test` | 使用 Node 测试运行器和 `tsx` 执行桌面端测试。 |
-| `npm run dev:renderer` | 在 5175 端口启动 Vite。完成首次构建后，在另一个终端运行 `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start` 即可连接。 |
-| `npm run package:macos` | 在 `build/local-preview/` 生成使用临时签名的本地预览包。 |
 
 **改功能时从哪里读起？** 新增公司操作，先看 [`CompanyCommand`][types]，顺着[公司服务][service]找到[界面状态管理][store]。接入新代理，从[代理定义][providers]和 [ACP 配置][acp] 开始。增加界面语言，先看 [`SUPPORTED_LOCALES`][locales] 和[文案词库][messages]。
 

@@ -7,14 +7,21 @@
 
 <p align="center">
   Run an AI team in a pixel-art office on your desktop.<br>
-  <a href="https://iipark.work">Website</a> · <a href="https://github.com/cnny/IIPark-Community/releases/latest">Download</a> · <a href="https://iipark.work/#work">Watch a task unfold</a>
+  <a href="https://iipark.work">Website</a> · <a href="https://iipark.work/#work">Watch a task unfold</a>
+</p>
+
+<p align="center">
+  <strong>Download IIPark v1.0.0</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple silicon (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, unsigned)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="docs/images/park-1.webp" alt="Campuses 1"> <img width="32%" src="docs/images/park-2.webp" alt="Campuses 2"> <img width="32%" src="docs/images/park-3.webp" alt="Campuses 3"></a>
 </p>
 
-<p align="center"><a href="#team">Team</a> · <a href="#campus">Campus</a> · <a href="#source">Source</a> · <a href="#architecture">Architecture</a></p>
+<p align="center"><a href="#team">Team</a> · <a href="#campus">Campus</a> · <a href="#architecture">Architecture</a></p>
 
 You give Mina a project and decide what a good result looks like. She breaks the job into pieces, brings in AI assistants to do the work, checks what they produced and comes to your office when she needs a decision. Click into her studio to follow a command, open a file or inspect the changes yourself.
 
@@ -105,26 +112,6 @@ If checkout can handle **200 people per minute**, turn that decision into two ta
 
 Enable the tool you want, follow its sign-in flow and select an available model. Available models, tools and quotas depend on the provider and account. A real task can send project context to that provider, use your quota, run commands and change local files. Choose the project and access level deliberately.
 
-<a id="source"></a>
-
-## Run from source
-
-The commands below use a macOS shell. Install Git, **Node.js 22.12+**, npm and Xcode Command Line Tools. The native location module needs Node headers in `../include/node` relative to the directory containing the Node executable.
-
-```sh
-git clone https://github.com/cnny/IIPark-Community.git
-cd IIPark-Community
-npm ci
-npm run build
-npm start
-```
-
-For a first look, quit the app and run the following from the repository root. The company view loads sample data. A temporary profile keeps this session separate from your everyday workspace.
-
-```sh
-IIPARK_COMMUNITY_DATA_DIR="$(mktemp -d)" IIPARK_MOCK=1 npm start
-```
-
 <a id="architecture"></a>
 
 ## How it works
@@ -207,8 +194,6 @@ company/
 | --- | --- |
 | `npm run typecheck` | Check the workspaces, including main, preload and renderer code. |
 | `npm test` | Run desktop tests with the Node test runner and `tsx`. |
-| `npm run dev:renderer` | Start Vite on port 5175. In a second terminal run `IIPARK_DEV_SERVER_URL=http://localhost:5175 npm start` after the first build. |
-| `npm run package:macos` | Build an ad hoc signed local preview in `build/local-preview/`. |
 
 **Where to make a change.** For a new company action, start with [`CompanyCommand`][types], follow it through the [service][service] and connect it to the [renderer store][store]. For an agent integration, inspect the [provider definitions][providers] and [ACP configuration][acp]. For a language change, start with [`SUPPORTED_LOCALES`][locales] and the [message catalogs][messages].
 
