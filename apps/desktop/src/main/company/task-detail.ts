@@ -1,4 +1,4 @@
-import { uiError } from '../ui-error.js'
+import { liveErrorNotice, uiError } from '../ui-error.js'
 import { redactSecretsInText } from '@iipark/protocol'
 import type { RobotTraceEntry, SecretaryThread, TaskDetail, TaskSummary } from '../../shared/company.js'
 import { activityForState } from '../../shared/company-logic.js'
@@ -192,10 +192,14 @@ export function buildTaskDetail(branch: LocalSession[], live: TaskDetail['live']
   const robots = collectChatRobots(branch)
   const summary = chatSummary(branch, robots)
   const goal = goalOf(chat)
+  // A note, title or progress update can equal the error by coincidence. Never undo redaction or truncation.
+  const statusNotice = summary.state === 'interrupted' && chat.lastError && summary.label === chat.lastError
+    ? liveErrorNotice(chat) : undefined
   return {
     summary, robots, live, workItems: chat.workItems,
     ...(chat.titleSource !== 'default' && { sessionTitle: chat.title }),
-    statusText: summary.label, goal: messageText(goal) || summary.title,
+    statusText: summary.label, ...(statusNotice && { statusNotice }),
+    goal: messageText(goal) || summary.title,
     attachments: goal?.attachments, workDir: chat.workspacePath ?? undefined,
     mounts: summary.mounts,
     timeline: chat.messages.filter(m => m.role !== 'system' && !m.automated)

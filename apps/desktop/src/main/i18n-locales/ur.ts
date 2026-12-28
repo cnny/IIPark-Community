@@ -134,7 +134,7 @@ export const ur: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "گفتگو جاری رکھنے کے لیے تاریخ کا خلاصہ بنا دیا گیا۔",
   "engine.emptyMessage": "پیغام خالی نہیں ہو سکتا",
   "engine.busySend": "گفتگو جاری ہے۔ قطار میں شامل کریں یا پہلے ”روکیں“ دبائیں",
-  "engine.providerDisabled": "AI فراہم کنندہ ”{{label}}“ غیر فعال ہے۔ ترجیحات ← AI فراہم کنندگان میں فعال کریں یا نیچے بائیں طرف فعال انجن چنیں۔",
+  "engine.providerDisabled": "”{{label}}“ غیر فعال ہے۔ ”ترتیبات“ کھولیں، ”دیگر انجن“ میں یہ انجن منتخب کریں اور ”فعال کریں“ پر کلک کریں۔",
   "engine.unsupportedAgent": "غیر معاون ایجنٹ کی قسم: {{agentType}}",
   "engine.globalInstructionsHeader": "[عمومی ذاتی ہدایات]",
   "engine.projectInstructionsHeader": "[منصوبے کی مخصوص ہدایات: {{name}}]",

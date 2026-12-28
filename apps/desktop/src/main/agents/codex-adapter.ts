@@ -1,5 +1,5 @@
-import { uiText, subagentLabel, uiFailure, uiException, turnFailure } from '../ui-error.js'
-import { browserActionLabel } from '../../shared/main-display.js'
+import { promptLabel, promptHeading, uiText, subagentTitleParts, toolHeading, type ToolHeading, uiFailure, uiException, turnFailure, withNativeErrorNotice } from '../ui-error.js'
+import { type ToolTitlePart, errorFromMainResult } from '../../shared/main-display.js'
 import { isolatedSession, threadContinuation } from './edition-session.js'
 import { callOfficeTool, type OfficeTurnTool } from './office-turn-tools.js'
 import { browserToolName } from '../browser/commands.js'
@@ -52,7 +52,6 @@ import type {
 import { defaultModelEffort, EFFORT_ORDER } from '../../shared/agents.js'
 import { isVisionImageAttachment } from '../../shared/attachments.js'
 import {
-  formatComputerToolTitle,
   isComputerServerName,
   parsePrefixedComputerMcpTool,
   resolveCanonicalComputerToolName
@@ -65,7 +64,7 @@ import {
   isSafeAutoApproveIIParkKnowledgeToolCall,
   isSafeNormalTurnCodexMcpToolCall
 } from '../../shared/knowledge-extraction.js'
-import { getMainLocale, promptText, tMain, type MainTranslationKey } from '../i18n.js'
+import { promptText, tMain } from '../i18n.js'
 import { codexFormContent, codexFormFields } from './codex-elicitation.js'
 import {
   codexAppHtml, codexFunctionResult, codexMcpResult, codexMemoryResources, codexSearchInput, codexSearchResult,
@@ -175,8 +174,9 @@ const CODEX_SUBAGENT_ACTIVITY_CATEGORY: Readonly<Record<string, string>> = {
   completed: 'completed',
   interrupted: 'interrupted'
 }
+type ToolTemplate = Extract<ToolTitlePart, { template: string }>['template']
 const CODEX_COLLAB_TITLE_KEYS: Readonly<
-  Record<string, { withDetail: MainTranslationKey; plain: MainTranslationKey }>
+  Record<string, { withDetail: ToolTemplate; plain: ToolTemplate }>
 > = {
   spawnAgent: {
     withDetail: 'adapter.tool.subagentCollab.spawn',
@@ -630,6 +630,10 @@ function formatShortSubagentId(id: string): string {
 }
 
 export function formatCodexCollabToolTitle(action?: string, targets?: readonly string[]): string {
+  return collabHeading(action, targets).title
+}
+
+function collabHeading(action?: string, targets?: readonly string[]): ToolHeading {
   const uniqueTargets: string[] = []
   const seen = new Set<string>()
   for (const raw of targets ?? []) {
@@ -638,23 +642,15 @@ export function formatCodexCollabToolTitle(action?: string, targets?: readonly s
     seen.add(label)
     uniqueTargets.push(label)
   }
-  let detail = ''
-  if (uniqueTargets.length > 0) {
-    if (uniqueTargets.length <= MAX_COLLAB_TITLE_TARGETS) {
-      detail = uniqueTargets.join(', ')
-    } else {
-      const shown = uniqueTargets.slice(0, MAX_COLLAB_TITLE_TARGETS).join(', ')
-      detail = tMain('adapter.tool.subagentCollab.moreTargets', {
-        targets: shown,
-        count: uniqueTargets.length - MAX_COLLAB_TITLE_TARGETS
-      })
-    }
-  }
+  const detail = uniqueTargets.slice(0, MAX_COLLAB_TITLE_TARGETS).join(', ')
+  const more = uniqueTargets.length - MAX_COLLAB_TITLE_TARGETS
   const keys = (action && Object.hasOwn(CODEX_COLLAB_TITLE_KEYS, action) && CODEX_COLLAB_TITLE_KEYS[action]) || {
-    withDetail: 'adapter.tool.subagentCollab.generic' as MainTranslationKey,
-    plain: 'adapter.tool.subagentCollab.genericPlain' as MainTranslationKey
+    withDetail: 'adapter.tool.subagentCollab.generic' as ToolTemplate,
+    plain: 'adapter.tool.subagentCollab.genericPlain' as ToolTemplate
   }
-  return detail ? tMain(keys.withDetail, { detail }) : tMain(keys.plain)
+  return detail
+    ? toolHeading({ template: keys.withDetail, detail, ...(more > 0 && { more }) })
+    : toolHeading({ template: keys.plain })
 }
 
 function truncateCollabText(text: string, maxChars: number): string {
@@ -681,7 +677,7 @@ function codexTool(item: Record<string, unknown>, id: string): CodexTool | null 
   let name = kind
   let detail: string | undefined
   let input: string | undefined
-  let title: string | undefined
+  let heading: ToolHeading | undefined
   switch (kind) {
     case 'commandExecution':
       input = detail = String(item.command ?? '')
@@ -698,16 +694,16 @@ function codexTool(item: Record<string, unknown>, id: string): CodexTool | null 
       break
     case 'dynamicToolCall':
     case 'functionCallOutput':
-      title = [item.namespace, item.tool ?? item.name].filter(Boolean).join('.')
+      heading = { title: [item.namespace, item.tool ?? item.name].filter(Boolean).join('.') }
       if (item.arguments !== undefined) input = JSON.stringify(item.arguments, null, 2)
       break
     case 'enteredReviewMode':
-      title = tMain('codex.cmd.review.desc')
+      heading = toolHeading({ template: 'codex.cmd.review.desc' })
       input = typeof item.review === 'string' ? item.review : undefined
       break
     case 'hookPrompt':
       // The hook's prompt is context for the model, not an answer to the user.
-      title = uiText('hook')
+      heading = toolHeading({ label: 'hook' })
       break
     default:
       return null
@@ -716,7 +712,7 @@ function codexTool(item: Record<string, unknown>, id: string): CodexTool | null 
   const running = state === 'inprogress' || state === 'running' || state === 'pending'
   const failed = state === 'failed' || state === 'declined' || state === 'error' || Boolean(item.error) || item.success === false
   return {
-    type: 'tool_call', id, name, title: title || formatToolTitle(kind, detail),
+    type: 'tool_call', id, name, ...(heading?.title ? heading : codexToolHeading(kind, detail)),
     kind: kind === 'mcpToolCall' && item.tool === 'generate_image' ? 'image_generation'
       : kind === 'enteredReviewMode' ? 'review' : kind,
     input, status: running ? 'running' : failed ? 'failed' : 'completed',
@@ -854,13 +850,14 @@ interface CodexImageItem {
 
 function generatedImageBlock(item: CodexImageItem, started: boolean): GeneratedImageBlock {
   const viewing = item.type === 'imageView'
+  const limit = item.failure?.type === 'usageLimitExceeded' ? uiFailure('imageLimit') : undefined
   const status = started ? 'running' : (viewing ? item.path : item.status === 'completed') ? 'completed' : 'failed'
   return {
     type: 'generated_image', id: item.id, status, purpose: viewing ? 'view' : 'generated',
     path: status === 'completed' ? (viewing ? item.path : item.savedPath) : undefined,
     description: typeof item.revisedPrompt === 'string' ? item.revisedPrompt : undefined,
-    error: item.failure?.type === 'usageLimitExceeded'
-      ? uiText('imageLimit') : undefined
+    error: limit?.error,
+    ...(limit && { errorNotice: limit.mainNotice })
   }
 }
 
@@ -955,7 +952,7 @@ function runtimeFingerprintOf(
   ])).digest('hex')
 }
 
-function formatBrowserMcpTitle(rawDetail?: string): string | null {
+function formatBrowserMcpTitle(rawDetail?: string): ToolHeading | null {
   if (!rawDetail) return null
   const trimmed = rawDetail.trim()
   if (!trimmed) return null
@@ -967,18 +964,13 @@ function formatBrowserMcpTitle(rawDetail?: string): string | null {
   const toolMatch = /(?:^|[:./\s]|__)browser_([a-z0-9_]+)/i.exec(trimmed)
   if (!isBrowserServer && !toolMatch) return null
 
-  const locale = getMainLocale()
-  const prefix = uiText('browser')
+  const prefix = { label: 'browser' } as const
   let actionKey = toolMatch?.[1]?.toLowerCase() ?? ''
   if (!actionKey) {
     const afterServer = trimmed.replace(/^.*iipark[-_]browser(?:__|[.:/\s-]+)?/i, '').trim()
     actionKey = afterServer.replace(/^browser_/i, '').toLowerCase()
   }
-  if (!actionKey) return prefix
-
-  const actionLabel = browserActionLabel(locale, actionKey)
-
-  return `${prefix} · ${actionLabel}`
+  return actionKey ? toolHeading(prefix, ' · ', { browser: actionKey }) : toolHeading(prefix)
 }
 
 function resolveCodexMcpBlockName(item: Record<string, unknown>): string {
@@ -994,25 +986,25 @@ function resolveCodexMcpBlockName(item: Record<string, unknown>): string {
   return 'mcpToolCall'
 }
 
-function formatComputerMcpTitle(rawDetail?: string): string | null {
+function formatComputerMcpTitle(rawDetail?: string): ToolHeading | null {
   if (!rawDetail) return null
   const trimmed = rawDetail.trim()
   if (!trimmed) return null
   if (isComputerServerName(trimmed)) {
-    return formatComputerToolTitle(null, undefined, uiText)
+    return toolHeading({ computer: null })
   }
   const canonical = resolveCanonicalComputerToolName(trimmed)
   if (canonical) {
-    return formatComputerToolTitle(canonical, undefined, uiText)
+    return toolHeading({ computer: canonical })
   }
   const prefixed = parsePrefixedComputerMcpTool(trimmed)
   if (prefixed) {
-    return formatComputerToolTitle(prefixed.canonicalName, undefined, uiText)
+    return toolHeading({ computer: prefixed.canonicalName })
   }
   return null
 }
 
-function formatSubagentMcpTitle(rawDetail?: string): string | null {
+function formatSubagentMcpTitle(rawDetail?: string): ToolHeading | null {
   if (!rawDetail) return null
   const trimmed = rawDetail.trim()
   if (!trimmed) return null
@@ -1024,7 +1016,7 @@ function formatSubagentMcpTitle(rawDetail?: string): string | null {
   const toolMatch = /(?:^|[:./\s]|__)(subagent_[a-z0-9_]+)/i.exec(trimmed)
   if (!isSubagentServer && !toolMatch) return null
 
-  const prefix = uiText('subagent')
+  const prefix = { label: 'subagent' } as const
   let toolKey = toolMatch?.[1]?.toLowerCase() ?? ''
   if (!toolKey) {
     const afterServer = trimmed.replace(/^.*iipark[-_]subagent(?:__|[.:/\s-]+)?/i, '').trim()
@@ -1034,9 +1026,9 @@ function formatSubagentMcpTitle(rawDetail?: string): string | null {
         : `subagent_${afterServer.toLowerCase()}`
     }
   }
-  if (!toolKey) return prefix
-
-  return subagentLabel(toolKey) ?? prefix + ' · ' + toolKey
+  if (!toolKey) return toolHeading(prefix)
+  const parts = subagentTitleParts(toolKey)
+  return parts ? toolHeading(...parts) : toolHeading(prefix, ' · ', toolKey)
 }
 
 function isPathWithinDir(targetPath: string | undefined, cwd: string): boolean {
@@ -1084,20 +1076,23 @@ function requestsWriteOrNetworkPermissions(rawPermissions: unknown): boolean {
   return false
 }
 
-function formatCodexPermissionsSummary(rawPermissions: unknown): string | undefined {
+function formatCodexPermissionsSummary(rawPermissions: unknown): ToolHeading | undefined {
   if (!rawPermissions || typeof rawPermissions !== 'object') return undefined
   const perms = rawPermissions as Record<string, unknown>
-  const parts: string[] = []
+  const parts: NonNullable<ToolHeading['titleNotice']>['parts'] = []
+  const add = (...entry: typeof parts) => {
+    if (parts.length) parts.push(' · ')
+    parts.push(...entry)
+  }
 
   const net = perms.network
   if (net === true || (net && typeof net === 'object' && (net as Record<string, unknown>).enabled !== false)) {
-    const label = uiText('network')
     const domains =
       net && typeof net === 'object' && Array.isArray((net as Record<string, unknown>).allowedDomains)
         ? ((net as Record<string, unknown>).allowedDomains as unknown[])
             .filter((d): d is string => typeof d === 'string' && Boolean(d.trim()))
         : []
-    parts.push(domains.length > 0 ? `${label}: ${domains.slice(0, 4).join(', ')}` : label)
+    add({ label: 'network' }, ...(domains.length ? [': ' + domains.slice(0, 4).join(', ')] : []))
   }
 
   const fsPerm = perms.fileSystem ?? perms.filesystem
@@ -1117,13 +1112,11 @@ function formatCodexPermissionsSummary(rawPermissions: unknown): string | undefi
     }
     const writePaths = fmtPaths(fsObj.write)
     if (writePaths) {
-      const label = uiText('write')
-      parts.push(`${label}: ${writePaths}`)
+      add({ label: 'write' }, ': ' + writePaths)
     }
     const readPaths = fmtPaths(fsObj.read)
     if (readPaths) {
-      const label = tMain('adapter.tool.readFilePlain')
-      parts.push(`${label}: ${readPaths}`)
+      add({ template: 'adapter.tool.readFilePlain' }, ': ' + readPaths)
     }
     if (Array.isArray(fsObj.entries) && fsObj.entries.length > 0) {
       const entryLabels = fsObj.entries.slice(0, 3)
@@ -1137,8 +1130,7 @@ function formatCodexPermissionsSummary(rawPermissions: unknown): string | undefi
         })
         .filter(Boolean)
       if (entryLabels.length > 0) {
-        const label = uiText('filePermissions')
-        parts.push(`${label}: ${entryLabels.join(', ')}`)
+        add({ label: 'filePermissions' }, ': ' + entryLabels.join(', '))
       }
     }
   }
@@ -1150,17 +1142,17 @@ function formatCodexPermissionsSummary(rawPermissions: unknown): string | undefi
       const serialized = typeof value === 'string' ? value : JSON.stringify(value)
       if (serialized && serialized !== '{}' && serialized !== 'false') {
         const snippet = serialized.length > 80 ? `${serialized.slice(0, 80)}…` : serialized
-        parts.push(`${key}: ${snippet}`)
+        add(`${key}: ${snippet}`)
       }
     } catch {
-      parts.push(key)
+      add(key)
     }
   }
 
-  if (parts.length > 0) return parts.join(' · ')
+  if (parts.length > 0) return toolHeading(...parts)
   try {
     const raw = JSON.stringify(perms)
-    if (raw && raw !== '{}') return raw.length > 180 ? `${raw.slice(0, 180)}…` : raw
+    if (raw && raw !== '{}') return toolHeading(raw.length > 180 ? `${raw.slice(0, 180)}…` : raw)
   } catch {
     // ignore
   }
@@ -1229,16 +1221,20 @@ export function formatMcpToolOutput(raw: unknown, isError: boolean): string | un
 }
 
 export function formatToolTitle(kind: string, detail?: string): string {
+  return codexToolHeading(kind, detail).title
+}
+
+function codexToolHeading(kind: string, detail?: string): ToolHeading {
   const short = detail ? (detail.length > 72 ? `${detail.slice(0, 72)}…` : detail) : ''
   switch (kind) {
     case 'commandExecution':
       return short
-        ? tMain('adapter.tool.runCommand', { detail: short })
-        : tMain('adapter.tool.runCommandPlain')
+        ? toolHeading({ template: 'adapter.tool.runCommand', detail: short })
+        : toolHeading({ template: 'adapter.tool.runCommandPlain' })
     case 'fileChange':
       return short
-        ? tMain('adapter.tool.editFile', { detail: short })
-        : tMain('adapter.tool.editFilePlain')
+        ? toolHeading({ template: 'adapter.tool.editFile', detail: short })
+        : toolHeading({ template: 'adapter.tool.editFilePlain' })
     case 'mcpToolCall': {
       const browserTitle = formatBrowserMcpTitle(detail)
       if (browserTitle) return browserTitle
@@ -1247,17 +1243,17 @@ export function formatToolTitle(kind: string, detail?: string): string {
       const subagentTitle = formatSubagentMcpTitle(detail)
       if (subagentTitle) return subagentTitle
       return short
-        ? tMain('adapter.tool.teamSkillMcp', { detail: short })
-        : tMain('adapter.tool.teamSkillMcpPlain')
+        ? toolHeading({ template: 'adapter.tool.teamSkillMcp', detail: short })
+        : toolHeading({ template: 'adapter.tool.teamSkillMcpPlain' })
     }
     case 'webSearch':
       return short
-        ? tMain('adapter.tool.webSearch', { detail: short })
-        : tMain('adapter.tool.webSearchPlain')
+        ? toolHeading({ template: 'adapter.tool.webSearch', detail: short })
+        : toolHeading({ template: 'adapter.tool.webSearchPlain' })
     default:
       return short
-        ? tMain('adapter.tool.generic', { detail: short })
-        : tMain('adapter.tool.genericPlain')
+        ? toolHeading({ template: 'adapter.tool.generic', detail: short })
+        : toolHeading({ template: 'adapter.tool.genericPlain' })
   }
 }
 
@@ -1551,6 +1547,13 @@ async function readCodexModelCatalog(client: OrcaCodexConnection): Promise<Agent
     defaultModelId,
     fetchedAt: new Date().toISOString()
   }
+}
+
+// A provider may send the same wording as our fallback. Only an absent diagnostic is ours.
+function codexTurnFailure(error: unknown): { error: string; mainNotice?: string } {
+  if (typeof error === 'string') return { error }
+  if (error && typeof error === 'object' && 'message' in error) return { error: String(error.message) }
+  return uiFailure('codexFailed')
 }
 
 export class CodexAppServerAdapter implements AgentAdapter {
@@ -2183,7 +2186,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const { thread } = await rt.client.request<{ thread: { id: string } }>('thread/fork', {
       threadId: rt.threadId, ...options, deferGoalContinuation: true, config: DISABLED_NATIVE_MEMORIES
     }, 15_000)
-    if (!thread?.id || thread.id === rt.threadId) throw new Error(tMain('adapter.error.codexNoThreadId'))
+    if (!thread?.id || thread.id === rt.threadId) throw uiException('codexNoThreadId')
     rt.deniedForkThreadIds?.add(thread.id)
     await rt.client.request('thread/goal/clear', { threadId: thread.id, origin: 'automatic' })
     return thread.id
@@ -2400,7 +2403,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     threadId: string,
     params: Pick<AgentSendTurnParams, 'messageId' | 'callbacks' | 'declineAllApprovals' | 'suppressCommentaryText'>
   ) {
-    if (rt.activeTurn) throw new Error(tMain('adapter.error.turnInProgress'))
+    if (rt.activeTurn) throw uiException('turnInProgress')
     let resolveTurn!: () => void
     let rejectTurn!: (err: Error) => void
     const turnDone = new Promise<void>((resolve, reject) => {
@@ -2435,7 +2438,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const rt = this.runtimes.get(sessionId)
     if (!rt || !rt.client.isAlive || !rt.threadId || !this.ownsRuntime(rt)) return false
     const threadId = rt.threadId
-    let failure: string | undefined
+    let failure: Error | undefined
     let stopped = false
     // The empty RPC response only acknowledges the request. Register before
     // sending it so even notifications preceding the response belong to this turn.
@@ -2444,7 +2447,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       callbacks: {
         onExternalThreadId: () => undefined,
         onEvent: event => {
-          if (event.type === 'turn_failed') failure = event.error
+          if (event.type === 'turn_failed') failure = event.error ? errorFromMainResult(event.error, event.mainNotice) : undefined
           if (event.type === 'turn_completed') stopped = Boolean(event.stopped)
         }
       }
@@ -2456,7 +2459,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       await turnDone
       if (stopped) return 'interrupted'
       if (failure || !activeTurn.compaction.completed) {
-        throw new Error(failure || tMain('adapter.error.codexFailed'))
+        throw failure ?? uiException('codexFailed')
       }
       return true
     } finally {
@@ -2473,7 +2476,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       params.mcpEnv || params.knowledgeMcp || params.workbenchMcp || params.subagentMcp ||
       params.browserMcp || params.computerMcp || params.goalAction || params.goalObjective || params.nativeCommand
     )) {
-      throw new Error(tMain('engine.busySend'))
+      throw uiException('busySend')
     }
     // Wait before resolving and fingerprinting the executable, so the new
     // installation is also used when deciding whether to reuse a warm process.
@@ -2492,7 +2495,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const rt = await this.ensureRuntime(params)
 
     if (rt.activeTurn) {
-      throw new Error(tMain('adapter.error.turnInProgress'))
+      throw uiException('turnInProgress')
     }
 
     rt.lastUsedAt = Date.now()
@@ -2777,7 +2780,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const rt = this.runtimes.get(sessionId)
     const turn = rt?.activeTurn
     if (!rt || !turn?.turnId || !turn.threadId || turn.waitingForGoalTurn || turn.compaction) {
-      throw new Error(tMain('adapter.error.processNotRunning'))
+      throw uiException('processNotRunning')
     }
     const parts = buildCodexInput(rt.cwd, input.text, input.attachments, input.skills, input.mentions)
     const selected = selectedSkillGuide(input)
@@ -3413,7 +3416,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
 
     if (existing) {
-      if (!this.isRuntimeIdle(existing)) throw new Error(tMain('adapter.error.turnInProgress'))
+      if (!this.isRuntimeIdle(existing)) throw uiException('turnInProgress')
       await this.closeSession(params.sessionId)
     }
 
@@ -3655,13 +3658,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
           }
           rtRef.activeTurn = null
           const detail = stderr.trim().slice(-300)
-          turn.rejectTurn(
-            new Error(
-              detail
-                ? tMain('adapter.error.codexExitedWithDetail', { code: code ?? 'null', detail })
-                : tMain('adapter.error.codexExited', { code: code ?? 'null' })
-            )
-          )
+          // Keep provider stderr out of application notices.
+          turn.rejectTurn(detail
+            ? new Error(tMain('adapter.error.codexExitedWithDetail', { code: code ?? 'null', detail }))
+            : uiException('codexExited', code ?? 'null'))
         }
       }
     })
@@ -3872,7 +3872,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     )) as { thread?: { id?: string; ephemeral?: boolean }; isolatedDynamicTools?: boolean; model?: string } | null
 
     const id = started?.thread?.id
-    if (!id) throw new Error(tMain('adapter.error.codexNoThreadId'))
+    if (!id) throw uiException('codexNoThreadId')
     if (isolatedSession(params) && (!started.thread?.ephemeral || (!params.meetingImages && !started.isolatedDynamicTools))) {
       throw uiException('codexIsolation')
     }
@@ -4225,14 +4225,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     params: {
       blockId: string
       phase: 'started' | 'completed'
-      title: string
+      heading: ToolHeading
       input?: string
       output?: string
       failed?: boolean
       durationMs?: number | null
     }
   ): void {
-    const { blockId, phase, title, input, output, failed, durationMs } = params
+    const { blockId, phase, heading, input, output, failed, durationMs } = params
     if (phase === 'started') {
       if (turn.startedToolItems.has(blockId)) return
       this.closeActiveThinking(rt)
@@ -4243,7 +4243,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         messageId: turn.messageId,
         blockId,
         name: CODEX_COLLAB_TOOL_NAME,
-        title,
+        ...heading,
         kind: CODEX_SUBAGENT_COLLAB_BLOCK_KIND,
         ...(input ? { input } : {})
       })
@@ -4262,7 +4262,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         messageId: turn.messageId,
         blockId,
         name: CODEX_COLLAB_TOOL_NAME,
-        title,
+        ...heading,
         kind: CODEX_SUBAGENT_COLLAB_BLOCK_KIND,
         ...(input ? { input } : {})
       })
@@ -4444,7 +4444,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         this.emitParentCollabTimelineBlock(rt, turn, {
           blockId,
           phase,
-          title: formatCodexCollabToolTitle(tool, targetLabels),
+          heading: collabHeading(tool, targetLabels),
           input: this.buildCollabToolInput(item),
           output:
             phase === 'completed'
@@ -4553,7 +4553,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           this.emitParentCollabTimelineBlock(rt, turn, {
             blockId,
             phase,
-            title: formatCodexCollabToolTitle(kind, [targetLabel]),
+            heading: collabHeading(kind, [targetLabel]),
             input: cleanMessage ? truncateCollabText(cleanMessage, MAX_COLLAB_INPUT_CHARS) : undefined,
             output:
               phase === 'completed' && cleanMessage
@@ -4624,7 +4624,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       target.startedToolItems.add(blockId)
       this.emitEvent(rt, {
         type: 'tool_call_started', ...owner, blockId,
-        name: tool.name, title: tool.title, kind: tool.kind, input: tool.input
+        name: tool.name, title: tool.title, kind: tool.kind, input: tool.input,
+        ...(tool.titleNotice && { titleNotice: tool.titleNotice })
       })
     }
     if (!completed) return
@@ -4846,13 +4847,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ? 'cancelled'
             : 'interrupted'
           : 'completed'
-      const errMsg = failed
-        ? typeof turnObj.error === 'string'
-          ? turnObj.error
-          : turnObj.error && typeof turnObj.error === 'object' && 'message' in turnObj.error
-            ? String((turnObj.error as { message: unknown }).message)
-            : tMain('adapter.error.codexFailed')
-        : null
+      const failure = failed ? codexTurnFailure(turnObj.error) : undefined
       child.stopOnStart = false
       child.status = status
       this.cancelPendingPrompts(rt, id => id === child.id)
@@ -4861,15 +4856,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
         type: 'subagent_updated',
         sessionId: rt.sessionId,
         messageId: child.messageId,
-        agent: {
+        agent: withNativeErrorNotice({
           id: child.id,
           source: 'native',
           agentType: 'codex',
           ...(child.parentSubagentId ? { parentSubagentId: child.parentSubagentId } : {}),
           status,
-          ...(failed ? { error: errMsg } : {}),
+          ...(failure && { error: failure.error }),
           updatedAt: nowIso
-        }
+        }, failure?.mainNotice)
       })
       return
     }
@@ -5480,6 +5475,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
                 question: {
                   type: 'ask_question', id: index === 0 ? itemId : `${itemId}-${index}`,
                   asyncItemId: itemId, questionId, title: tMain('adapter.codex.confirmTitle'),
+                  titleNotice: uiFailure('codexConfirm').mainNotice,
                   question: q.title,
                   options: (q.options ?? []).map((label, i) => ({ optionId: `opt-${i + 1}`, label })),
                   allowFreeText: true, status: 'pending'
@@ -5531,12 +5527,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           return
         }
         if (status === 'failed') {
-          const errMsg =
-            typeof turnObj.error === 'string'
-              ? turnObj.error
-              : turnObj.error && typeof turnObj.error === 'object' && 'message' in turnObj.error
-                ? String((turnObj.error as { message: unknown }).message)
-                : tMain('adapter.error.codexFailed')
+          const failure = codexTurnFailure(turnObj.error)
           this.cancelPendingPrompts(rt, id => !id)
           rt.activeTurn = null
           finished.callbacks.onEvent({
@@ -5544,7 +5535,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             sessionId: rt.sessionId,
             turnId: turnObj.id ?? finished.turnId ?? undefined,
             messageId: finished.messageId,
-            error: errMsg
+            ...failure
           })
           void this.reconcileSubagentsAfterParentTurn(rt).catch(() => undefined)
         } else {
@@ -5693,7 +5684,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         const rawQuestionId = q.id || `q${index + 1}`
         const questionId = randomUUID()
         const options: AskQuestionOption[] = (q.options ?? []).map((o, idx) => ({
-          optionId: `opt-${idx + 1}`, label: o.label || tMain('adapter.optionLabel', { index: idx + 1 }),
+          optionId: `opt-${idx + 1}`, ...(o.label ? { label: o.label } : promptLabel('numberedOption', idx + 1)),
           description: o.description
         }))
         return new Promise<unknown>((resolve) => {
@@ -5718,7 +5709,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
               questionId,
               ...(subagentId ? { subagentId, subagentTitle } : {}),
               title: q.header || tMain('adapter.codex.confirmTitle'),
+              ...(!q.header && { titleNotice: uiFailure('codexConfirm').mainNotice }),
               question: q.question || tMain('adapter.codex.confirmPrompt'),
+              ...(!q.question && { summaryNotice: uiFailure('codexPreference').mainNotice }),
               options,
               allowFreeText: true,
               status: 'pending'
@@ -5742,10 +5735,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
             : typeof p.server === 'string'
               ? p.server
               : ''
-      const message =
-        typeof p.message === 'string' && p.message.trim()
-          ? p.message.trim()
-          : tMain('adapter.approval.defaultSummary')
+      const supplied = typeof p.message === 'string' ? p.message.trim() : ''
+      const message = supplied || tMain('adapter.approval.defaultSummary')
       if (mode !== 'form' && mode !== 'url') return { action: 'decline' }
       const fields = mode === 'form' && p.requestedSchema != null ? codexFormFields(p.requestedSchema) : []
       if (!fields) return { action: 'decline' }
@@ -5782,17 +5773,17 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const options: ApprovalOption[] =
         mode === 'url' || fields.length > 0
           ? [
-              { optionId: 'allow_once', label: tMain('adapter.approval.allowOnce'), kind: 'allow_once' },
-              { optionId: 'deny', label: tMain('adapter.approval.deny'), kind: 'reject_once' }
+              { optionId: 'allow_once', ...promptLabel('allowOnce'), kind: 'allow_once' },
+              { optionId: 'deny', ...promptLabel('deny'), kind: 'reject_once' }
             ]
           : [
-              { optionId: 'allow_once', label: tMain('adapter.approval.allowOnce'), kind: 'allow_once' },
+              { optionId: 'allow_once', ...promptLabel('allowOnce'), kind: 'allow_once' },
               {
                 optionId: 'allow_always',
-                label: tMain('adapter.approval.allowAlways'),
+                ...promptLabel('allowSession'),
                 kind: 'allow_always'
               },
-              { optionId: 'deny', label: tMain('adapter.approval.deny'), kind: 'reject_once' }
+              { optionId: 'deny', ...promptLabel('deny'), kind: 'reject_once' }
             ]
 
       let submitted: ApprovalFormValues | undefined
@@ -5813,6 +5804,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
         })
       })
 
+      const heading = formatBrowserMcpTitle(serverName) ||
+        formatComputerMcpTitle(typeof p.toolName === 'string' ? `${serverName}.${p.toolName}` :
+          typeof p.tool === 'string' ? `${serverName}.${p.tool}` : serverName) ||
+        formatSubagentMcpTitle(serverName)
+      const appendUrl = mode === 'url' && elicitationUrl && !message.includes(elicitationUrl)
+      const summaryNotice = supplied ? undefined : appendUrl
+        ? promptHeading(toolHeading({ label: 'approveSummary' }, '\n' + elicitationUrl)).titleNotice
+        : uiFailure('approveSummary').mainNotice
       closeTargetThinking()
       this.emitEvent(rt, {
         type: 'approval_requested',
@@ -5824,22 +5823,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
           id: `approval-${approvalId}`,
           approvalId,
           ...(subagentId ? { subagentId, subagentTitle } : {}),
-          title:
-            formatBrowserMcpTitle(serverName) ||
-            formatComputerMcpTitle(
-              typeof p.toolName === 'string'
-                ? `${serverName}.${p.toolName}`
-                : typeof p.tool === 'string'
-                  ? `${serverName}.${p.tool}`
-                  : serverName
-            ) ||
-            formatSubagentMcpTitle(serverName) ||
-            serverName ||
-            tMain('adapter.codex.approvePermission'),
-          summary:
-            mode === 'url' && elicitationUrl && !message.includes(elicitationUrl)
-              ? `${message}\n${elicitationUrl}`
-              : message,
+          ...(heading ? promptHeading(heading) : serverName ? { title: serverName } : {
+            title: tMain('adapter.codex.approvePermission'), titleNotice: uiFailure('approvePermission').mainNotice
+          }),
+          summary: appendUrl ? `${message}\n${elicitationUrl}` : message,
+          ...(summaryNotice && { summaryNotice }),
           ...(fields.length ? { form: { fields } } : {}),
           options,
           status: 'pending'
@@ -5964,17 +5952,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
                     ? p.name
                     : ''
             if (!srv && !tool) return undefined
-            return formatToolTitle('mcpToolCall', `${srv ? `${srv}.` : ''}${tool}`)
+            return codexToolHeading('mcpToolCall', `${srv ? `${srv}.` : ''}${tool}`)
           })()
         : undefined
-    const title =
-      req.method === 'item/commandExecution/requestApproval'
-        ? tMain('adapter.codex.approveCommand')
-        : req.method === 'item/fileChange/requestApproval'
-          ? tMain('adapter.codex.approveFileChange')
-          : isComputerMcpApproval && mcpToolDetail
-            ? mcpToolDetail
-            : tMain('adapter.codex.approvePermission')
+    const titleKey = req.method === 'item/commandExecution/requestApproval' ? 'approveCommand'
+      : req.method === 'item/fileChange/requestApproval' ? 'approveFileChange' : 'approvePermission'
+    const heading = isComputerMcpApproval && mcpToolDetail ? promptHeading(mcpToolDetail)
+      : { title: tMain(`adapter.codex.${titleKey}`), titleNotice: uiFailure(titleKey).mainNotice }
     const permissionsSummary = isPermissionsReq
       ? formatCodexPermissionsSummary(p.permissions)
       : undefined
@@ -5997,19 +5981,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
           return parts.length > 0 ? parts.join(' · ') : undefined
         })()
       : undefined
-    const summary =
-      (typeof p.reason === 'string' && p.reason.trim()) ||
-      permissionsSummary ||
-      command ||
-      filePath ||
-      computerTargetSummary ||
-      mcpToolDetail ||
+    const reason = typeof p.reason === 'string' && p.reason.trim()
+    const target = command || filePath || computerTargetSummary
+    const generated = reason ? undefined : permissionsSummary || (!target && mcpToolDetail)
+    const summary = reason || permissionsSummary?.title || target || mcpToolDetail?.title ||
       tMain('adapter.approval.defaultSummary')
+    const summaryNotice = generated ? promptHeading(generated).titleNotice :
+      !reason && !target ? uiFailure('approveSummary').mainNotice : undefined
 
     const options: ApprovalOption[] = [
-      { optionId: 'allow_once', label: tMain('adapter.approval.allowOnce'), kind: 'allow_once' },
-      { optionId: 'allow_always', label: tMain('adapter.approval.allowAlways'), kind: 'allow_always' },
-      { optionId: 'deny', label: tMain('adapter.approval.deny'), kind: 'reject_once' }
+      { optionId: 'allow_once', ...promptLabel('allowOnce'), kind: 'allow_once' },
+      { optionId: 'allow_always', ...promptLabel('allowSession'), kind: 'allow_always' },
+      { optionId: 'deny', ...promptLabel('deny'), kind: 'reject_once' }
     ]
 
     const decisionPromise = new Promise<
@@ -6036,8 +6019,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
         id: `approval-${approvalId}`,
         approvalId,
         ...(subagentId ? { subagentId, subagentTitle } : {}),
-        title,
+        ...heading,
         summary,
+        ...(summaryNotice && { summaryNotice }),
         command,
         filePath,
         options,

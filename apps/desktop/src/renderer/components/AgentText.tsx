@@ -1,4 +1,6 @@
-import { Children, memo, useEffect, useState, type ReactNode } from 'react'
+import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { t, useLanguage } from '../state/i18n.js'
+import { Children, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Element, ElementContent, Root } from 'hast'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -14,21 +16,23 @@ import { HtmlFrame, MediaPreview, mediaMime, MermaidDiagram, Visualization } fro
 import { useWorkspacePanel } from './workspaceContext.js'
 import '../styles/agent-text.css'
 
-function CopyText({ text, title = '复制', iconOnly }: { text: string; title?: string; iconOnly?: boolean }) {
-  const [result, setResult] = useState('')
+function CopyText({ text, title, iconOnly }: { text: string; title?: string; iconOnly?: boolean }) {
+  const { t } = useLanguage()
+  const [result, setResult] = useState<'copied' | 'failed' | ''>('')
+  const label = result === 'copied' ? t('chat.copied') : result ? t('chat.copyFailed') : title || t('people.copy')
   useEffect(() => {
     if (!result) return
     const timer = setTimeout(() => setResult(''), 1600)
     return () => clearTimeout(timer)
   }, [result])
-  return <button type="button" className="agent-copy" aria-label={result || title} title={result || title}
+  return <button type="button" className="agent-copy" aria-label={label} title={label}
     onClick={async () => {
       try {
         await navigator.clipboard.writeText(text)
-        setResult('已复制')
-      } catch { setResult('复制失败') }
+        setResult('copied')
+      } catch { setResult('failed') }
     }}>
-    {result === '已复制' ? <Check size={13} /> : <Clipboard size={13} />}{result || (!iconOnly && title)}
+    {result === 'copied' ? <Check size={13} /> : <Clipboard size={13} />}{(result || !iconOnly) && label}
   </button>
 }
 
@@ -39,26 +43,33 @@ export function jsonData(text: string): object | null {
 }
 
 function DataFields({ data }: { data: object }) {
+  const { t, intlLocale } = useLanguage()
   const entries = Object.entries(data)
-  if (!entries.length) return <small>{Array.isArray(data) ? '空列表' : '空对象'}</small>
+  if (!entries.length) return <small>{Array.isArray(data) ? t('chat.emptyList') : t('chat.emptyObject')}</small>
   return <dl className="agent-data">
     {entries.map(([key, value]) => <div key={key}>
-      <dt>{Array.isArray(data) ? Number(key) + 1 : key}</dt>
+      <dt>{Array.isArray(data) ? (Number(key) + 1).toLocaleString(intlLocale) : <bdi>{key}</bdi>}</dt>
       <dd>{value !== null && typeof value === 'object' ? <DataBranch data={value} /> :
-        <span className={typeof value === 'string' ? '' : 'agent-literal'}>{value === '' ? '""' : String(value)}</span>}</dd>
+        <span dir="auto" className={typeof value === 'string' ? '' : 'agent-literal'}>{value === '' ? '""' : String(value)}</span>}</dd>
     </div>)}
   </dl>
+}
+
+function DataCount({ data }: { data: object }) {
+  const { t, intlLocale } = useLanguage()
+  return <>{Array.isArray(data) ? t('chat.items') : t('chat.fields')} · {Object.keys(data).length.toLocaleString(intlLocale)}</>
 }
 
 function DataBranch({ data }: { data: object }) {
   const [open, setOpen] = useState(false)
   return <details onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary><ChevronRight size={13} />{Object.keys(data).length} {Array.isArray(data) ? '项' : '个字段'}</summary>
+    <summary><ChevronRight size={13} /><DataCount data={data} /></summary>
     {open && <DataFields data={data} />}
   </details>
 }
 
 export function CodePanel({ code, language = '', label }: { code: string; language?: string; label?: string }) {
+  const { t, intlLocale } = useLanguage()
   const html = language === 'html'
   const diagram = language === 'mermaid'
   const [showSource, setShowSource] = useState(html)
@@ -68,25 +79,25 @@ export function CodePanel({ code, language = '', label }: { code: string; langua
   const structured = !!data || diff || html || diagram
   const lines = code.split('\n')
   const long = lines.length > 14 || code.length > 1500
-  const title = label || (diff ? '代码变更' : data ? '结构化数据' : diagram ? 'Mermaid 图表' : language || '代码')
+  const title = label || (diff ? t('chat.changes') : data ? t('chat.structured') : diagram ? t('chat.diagram') : language || t('chat.code'))
   return <div className="agent-code">
     <div className="agent-code-bar">
       <span>{title}</span>
       {structured && <button type="button" onClick={() => setShowSource(v => !v)}>
-        {showSource ? diff ? '对比' : data ? '字段' : '预览' : '原文'}
+        {showSource ? diff ? t('git.compare') : data ? t('chat.fields') : t('workspace.preview') : t('chat.original')}
       </button>}
       <CopyText text={code} />
     </div>
-    {!showSource && html ? <HtmlFrame html={code} title="HTML 预览" /> :
+    {!showSource && html ? <HtmlFrame html={code} title={'HTML · ' + t('workspace.preview')} /> :
       !showSource && diagram ? <MermaidDiagram code={code} /> :
       !showSource && data ? <DataFields data={data} /> :
-      !showSource && diff ? <div className="agent-diff">
+      !showSource && diff ? <div className="agent-diff" dir="ltr">
         {parseUnifiedDiff(code).map((line, i) => <div key={i} data-line={line.type}>
-          <span>{line.oldLine}</span><span>{line.newLine}</span><code>{line.raw}</code>
+          <span>{line.oldLine?.toLocaleString(intlLocale)}</span><span>{line.newLine?.toLocaleString(intlLocale)}</span><code>{line.raw}</code>
         </div>)}
-      </div> : <pre><code>{long && !expanded ? lines.slice(0, 12).join('\n').slice(0, 1400) : code}</code></pre>}
+      </div> : <pre dir="ltr"><code>{long && !expanded ? lines.slice(0, 12).join('\n').slice(0, 1400) : code}</code></pre>}
     {long && (!structured || showSource) && <button type="button" className="agent-expand"
-      onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : `展开完整内容 · ${lines.length} 行`}</button>}
+      onClick={() => setExpanded(v => !v)}>{expanded ? t('work.collapse') : t('chat.showAll') + ' · ' + t('chat.lines') + ' · ' + lines.length.toLocaleString(intlLocale)}</button>}
   </div>
 }
 
@@ -96,9 +107,10 @@ function localFile(raw?: string) {
 }
 
 export function FileLink({ path, line, children, sessionId }: FileLinkTarget & { children: ReactNode; sessionId?: string }) {
+  const { t, intlLocale } = useLanguage()
   const panel = useWorkspacePanel()
   if (!panel) return <>{children}</>
-  return <button type="button" className="agent-open-file" title={'在右侧打开 ' + path + (line ? ':' + line : '')}
+  return <button type="button" className="agent-open-file" title={t('chat.openPanel') + ' · \u2066' + path + (line ? ':' + line.toLocaleString(intlLocale) : '') + '\u2069'}
     onClick={event => {
       event.preventDefault()
       event.stopPropagation()
@@ -107,17 +119,22 @@ export function FileLink({ path, line, children, sessionId }: FileLinkTarget & {
 }
 
 export function Reference({ href, children, sessionId }: { href?: string; children?: ReactNode; sessionId?: string }) {
+  const { t } = useLanguage()
+  const [error, setError] = useLocalizedError()
   if (href && /^https?:\/\//i.test(href)) {
-    return <a href={href} title={href} onClick={e => {
+    return <><a href={href} title={href} onClick={e => {
       e.preventDefault()
-      void window.iipark.workspace.openExternal(href)
-    }}>{children}<ArrowUpRight size={12} /></a>
+      setError(null)
+      void window.iipark.workspace.openExternal(href).then(result => {
+        if (!result.ok) setError(tr => tr('main.open') + ' · ' + tr('common.failed'))
+      }).catch(err => setError(ipcError(err)))
+    }}>{children}<ArrowUpRight size={12} /></a>{error && <span className="danger" role="alert" dir="auto">{error}</span>}</>
   }
   const file = localFile(href)
   if (file) {
     return <span className="agent-file" title={file.path}>
       <FileLink {...file} sessionId={sessionId}><FileText size={13} />{children || file.path}</FileLink>
-      <CopyText text={file.path} title="复制路径" iconOnly />
+      <CopyText text={file.path} title={t('chat.copyPath')} iconOnly />
     </span>
   }
   return <span>{children}</span>
@@ -180,14 +197,14 @@ const blocks: Components = {
   },
   table: ({ children }) => <div className="agent-table"><table>{children}</table></div>,
   a: Reference,
-  img: ({ src, alt }) => <Reference href={src}><ImageIcon size={14} /> {alt || '图片'}</Reference>
+  img: ({ src, alt }) => <Reference href={src}><ImageIcon size={14} /> {alt || t('chat.image')}</Reference>
 }
 
 // Compact previews live inside buttons, so they must never create other interactive controls.
 const inlineTags = ['strong', 'em', 'code', 'del', 'br', 'img', 'pre']
 const previews: Components = {
-  img: ({ alt }) => <span>{alt || '图片'}</span>,
-  pre: () => <code>代码块</code>
+  img: ({ alt }) => <span>{alt || t('chat.image')}</span>,
+  pre: () => <code>{t('chat.codeBlock')}</code>
 }
 
 export function MarkdownMode({ editing, onChange, disabled }: {
@@ -195,35 +212,18 @@ export function MarkdownMode({ editing, onChange, disabled }: {
   onChange: (editing: boolean) => void
   disabled?: boolean
 }) {
-  return <div className="markdown-mode" role="group" aria-label="Markdown 显示模式">
+  const { t } = useLanguage()
+  return <div className="markdown-mode" role="group" aria-label={t('chat.markdown')}>
     <button type="button" aria-pressed={!editing} disabled={disabled} onClick={() => onChange(false)}>
-      <BookOpen size={14} />预览
+      <BookOpen size={14} />{t('workspace.preview')}
     </button>
     <button type="button" aria-pressed={editing} disabled={disabled} onClick={() => onChange(true)}>
-      <Pencil size={13} />编辑
+      <Pencil size={13} />{t('people.edit')}
     </button>
   </div>
 }
 
-export const AgentText = memo(function AgentText({ text, inline, renderText, markdown, skipHtml = markdown, sessionId, imagePaths }: {
-  text: string
-  sessionId?: string
-  imagePaths?: string[]
-  inline?: boolean
-  markdown?: boolean
-  skipHtml?: boolean
-  renderText?: (text: string) => ReactNode
-}) {
-  const panel = useWorkspacePanel()
-  if (!text) return null
-  const data = markdown ? null : jsonData(text)
-  if (data) return inline
-    ? <span className="agent-inline">{Object.keys(data).length} {Array.isArray(data) ? '项数据' : '个字段'}</span>
-    : <CodePanel code={text} language="json" label="结构化数据" />
-  if (inline) return <span className="agent-inline">
-    <ReactMarkdown remarkPlugins={[remarkGfm]} allowedElements={inlineTags} unwrapDisallowed components={previews}>{text}</ReactMarkdown>
-  </span>
-  if (!skipHtml && /^\s*(?:<!doctype html\b|<html\b)/i.test(text)) return <CodePanel language="html" code={text} />
+function markdownComponents(panel: boolean, sessionId?: string, imagePaths?: string[], renderText?: (text: string) => ReactNode) {
   const components = { ...blocks }
   if (sessionId) {
     components.p = ({ children, node }) => {
@@ -269,7 +269,7 @@ export const AgentText = memo(function AgentText({ text, inline, renderText, mar
         <MediaPreview key={path} sessionId={sessionId} path={path} label={alt} />
       </>
       if (sessionId && src && /^https:\/\//i.test(src)) return <MediaPreview key={src} remote path={src} label={alt} mimeType="image/*" />
-      return <Reference href={src} sessionId={sessionId}><ImageIcon size={14} /> {alt || '图片'}</Reference>
+      return <Reference href={src} sessionId={sessionId}><ImageIcon size={14} /> {alt || t('chat.image')}</Reference>
     }
   }
   if (renderText) {
@@ -278,6 +278,32 @@ export const AgentText = memo(function AgentText({ text, inline, renderText, mar
       Object.assign(components, { [Tag]: ({ children }: { children?: ReactNode }) => <Tag>{decorate(children)}</Tag> })
     }
   }
+  return components
+}
+
+export const AgentText = memo(function AgentText({ text, inline, renderText, markdown, skipHtml = markdown, sessionId, imagePaths }: {
+  text: string
+  sessionId?: string
+  imagePaths?: string[]
+  inline?: boolean
+  markdown?: boolean
+  skipHtml?: boolean
+  renderText?: (text: string) => ReactNode
+}) {
+  useLanguage()
+  const panel = !!useWorkspacePanel()
+  // A fresh component type would reset open previews and selection on a locale change.
+  const components = useMemo(() => markdownComponents(panel, sessionId, imagePaths, renderText),
+    [panel, sessionId, imagePaths, renderText])
+  if (!text) return null
+  const data = markdown ? null : jsonData(text)
+  if (data) return inline
+    ? <span className="agent-inline"><DataCount data={data} /></span>
+    : <CodePanel code={text} language="json" />
+  if (inline) return <span className="agent-inline">
+    <ReactMarkdown remarkPlugins={[remarkGfm]} allowedElements={inlineTags} unwrapDisallowed components={previews}>{text}</ReactMarkdown>
+  </span>
+  if (!skipHtml && /^\s*(?:<!doctype html\b|<html\b)/i.test(text)) return <CodePanel language="html" code={text} />
   return <div className="agent-text">
     <ReactMarkdown skipHtml={skipHtml} remarkPlugins={[remarkGfm, remarkMath]} components={components}
       urlTransform={url => defaultUrlTransform(url) || (localFile(url) ? url : '')}

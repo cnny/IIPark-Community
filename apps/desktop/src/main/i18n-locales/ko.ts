@@ -118,7 +118,7 @@ export const ko: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "매끄럽게 이어갈 수 있도록 대화 기록을 간결한 요약으로 압축했습니다.",
   "engine.emptyMessage": "메시지는 비워 둘 수 없습니다",
   "engine.busySend": "현재 채팅이 실행 중입니다. 대기열에 추가하거나 먼저 중지를 클릭하세요",
-  "engine.providerDisabled": "환경설정에서 AI 공급자 \"{{label}}\"이(가) 비활성화되어 있습니다. 환경설정 → AI 공급자에서 활성화하거나 왼쪽 아래 선택기에서 다른 활성화된 엔진으로 전환하세요.",
+  "engine.providerDisabled": "‘{{label}}’ 엔진이 비활성화되어 있습니다. ‘설정’을 열고 ‘다른 엔진’에서 해당 엔진을 선택한 다음 ‘활성화’를 클릭하세요.",
   "engine.unsupportedAgent": "지원되지 않는 에이전트 유형입니다: {{agentType}}",
   "engine.globalInstructionsHeader": "[전역 개인 지침]",
   "engine.projectInstructionsHeader": "[프로젝트별 지침: {{name}}]",

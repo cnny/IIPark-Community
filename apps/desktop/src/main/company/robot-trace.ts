@@ -1,4 +1,4 @@
-import { uiError } from '../ui-error.js'
+import { liveErrorNotice, nativeErrorNotice, uiError } from '../ui-error.js'
 import type {
   RobotState,
   RobotTraceEntry,
@@ -141,6 +141,7 @@ export async function readRobotTrace(
   const turns = child?.messages.filter(m => m.role === 'assistant') ?? []
   const blocks = child ? turns.flatMap(turn => turn.blocks) : await readSubagentTrace?.(parent.id, agent.id)
   const trace = blocks?.length ? blocks : agent.blocks ?? []
+  const errorNotice = child ? liveErrorNotice(child) : nativeErrorNotice(agent)
   return {
     robotId: `s:${agent.id}`, source: child ? 'subagent' : 'native',
     parentSessionId: parent.id, parentMessageId: match.messageId,
@@ -151,6 +152,7 @@ export async function readRobotTrace(
     instruction: child?.messages.find(m => m.role === 'user')?.text ?? agent.description ?? undefined,
     report: child?.subagentReportDone?.summary ?? agent.message ?? undefined,
     error: child?.lastError ?? agent.error ?? undefined,
+    ...(errorNotice && { errorNotice }),
     blocks: structuredClone(trace)
   }
 }

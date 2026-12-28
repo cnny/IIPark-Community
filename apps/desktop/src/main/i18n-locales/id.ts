@@ -134,7 +134,7 @@ export const id: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Riwayat percakapan diringkas agar dapat dilanjutkan.",
   "engine.emptyMessage": "Pesan tidak boleh kosong",
   "engine.busySend": "Obrolan berjalan. Masukkan ke antrean atau klik Berhenti dahulu",
-  "engine.providerDisabled": "Penyedia AI “{{label}}” dinonaktifkan. Aktifkan di Preferensi → Penyedia AI atau pilih mesin aktif di kiri bawah.",
+  "engine.providerDisabled": "“{{label}}” tidak aktif. Buka “Pengaturan”, pilih mesin tersebut di bagian “Mesin lain”, lalu klik “Aktifkan”.",
   "engine.unsupportedAgent": "Jenis agen tidak didukung: {{agentType}}",
   "engine.globalInstructionsHeader": "[Instruksi pribadi global]",
   "engine.projectInstructionsHeader": "[Instruksi khusus proyek: {{name}}]",

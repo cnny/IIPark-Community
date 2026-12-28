@@ -47,19 +47,23 @@ const invitation: {
   expression: 'smile'; approach: boolean; greeting?: Greeting
 } | undefined = undefined
 
-// The community edition uses only local public greetings.
-const strollDirector: StrollDirector = {
+const strollGreetings = [
+  ['campus.strollAir', 'campus.strollLap', 'campus.strollBye'],
+  ['campus.strollCount', 'campus.strollJustOut', 'campus.strollChance'],
+  ['campus.strollQuiet', 'campus.strollLeisure'],
+  ['campus.strollCoffee', 'campus.strollLater']
+]
+
+// Only these local bubbles have translation keys. IdleStrolls keeps the same
+// turns during an encounter, so resolve the line when the canvas reads it.
+export const strollDirector: StrollDirector = {
   begin(pair, place) {
-    const lines = [
-      ['嗨，出来透透气？', '嗯，走一圈再回去。', '好，回头见！'],
-      ['今天走了几圈啦？', '刚出门就碰上你了！', '哈哈，真巧。'],
-      ['嗨！这条路好安静。', '是啊，慢慢走挺舒服。'],
-      ['要去喝杯咖啡吗？', '我先散散步，等会儿见！']
-    ]
-    const text = place ? ['嗨！你也来散步？', `嗯，想去看看${place}。`, '那边风景真好！']
-      : lines[Math.floor(Math.random() * lines.length)]
-    return { turns: text.map((line, index) => ({
-      speaker: pair[index % 2], line, pose: 'wave', expression: 'smile', seconds: 2.1
+    const keys = place ? ['campus.strollToo', 'campus.strollPlace', 'campus.strollView']
+      : strollGreetings[Math.floor(Math.random() * strollGreetings.length)]
+    const params = place ? { name: '\u2068' + place + '\u2069' } : undefined
+    return { turns: keys.map((key, index) => ({
+      speaker: pair[index % 2], get line() { return t(key, params) },
+      pose: 'wave', expression: 'smile', seconds: 2.1
     })) }
   }
 }

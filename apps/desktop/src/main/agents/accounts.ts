@@ -1,18 +1,20 @@
 // Private host profiles adapted from Orca 1.4.321's account registration,
-// reauthentication staging and selection. This application never owns a
-// System default lane, shared history mirror or imported login.
-import { randomUUID } from 'node:crypto'
+// reauthentication staging and selection. System accounts are selected separately
+// from the profiles that IIPark can rename, reauthorize and delete.
+import { createHash, randomUUID } from 'node:crypto'
 import { access, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { constants, lstatSync, readdirSync, readlinkSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { AGENT_KINDS, agentName, isCustomAgentKind } from '@iipark/protocol'
 import { z } from 'zod'
-import { AGENT_BINARIES, hasManagedAccounts, KEY_PROVIDERS, usesProviderKey } from '../../shared/agents.js'
-import { agentExecutable, cliAccountEnv, CURSOR_AUTH_FILE } from './agent-environment.js'
+import { AGENT_BINARIES, hasManagedAccounts, KEY_PROVIDERS, usesProviderKey, type LocalStatusProvider } from '../../shared/agents.js'
+import { accountWorkingHome, agentExecutable, bindLocalAccount, cliAccountEnv, CURSOR_AUTH_FILE } from './agent-environment.js'
 import { assertProfile, checkDatabase, checkStagingTree, directoryExists, privateFile, readPrivate, unsafeAccount } from './orca-accounts/private-path.js'
+import { readLocalAgy } from './orca-accounts/local-agy.js'
+import { readLocalExternal, type LocalLogin } from './orca-accounts/local-login.js'
 import { probeCliAccount } from './cli-accounts.js'
-import { AccountLogin, AGY_APP_DIR, checkIsolation, type LoginOptions } from './orca-accounts/login.js'
+import { accountFailure, accountIssue, AccountLogin, AGY_APP_DIR, checkIsolation, type LoginOptions } from './orca-accounts/login.js'
 import { readScopedLogin, removeClaudeProfileLogin, reauthorizeClaude } from './orca-accounts/claude-profile.js'
 import { verifyOpenCodeLogin, editOpenCodeLogin } from './orca-accounts/opencode.js'
 import type {
@@ -35,9 +37,9 @@ import type {
   SelectAgentAccountInput,
 } from '../../shared/types.js'
 import { tMain } from '../i18n.js'
-import { getNotice, uiFailure } from '../ui-error.js'
+import { getNotice, uiError, uiFailure } from '../ui-error.js'
 import { fetchGoogleUserInfo, parseAgyCredential } from './agy-credentials.js'
-import { decodeJwtPayload } from './quota.js'
+import { decodeJwtPayload, isJwtExpired, parseCodexAuthJson } from './quota.js'
 
 const MAX_DISPLAY_NAME_LENGTH = 120
 
@@ -59,7 +61,7 @@ export interface AgentAccountManagerOptions {
   refreshForLogin?: (kind: AgentProvider) => Promise<void>
   fetchImpl?: typeof fetch
   now?: () => number
-  onAccountSwitched?: (provider: AgentProvider) => void | Promise<void>
+  onAccountSwitched?: (provider: AgentProvider, probingLocal?: boolean) => void | Promise<void>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -77,7 +79,7 @@ export function normalizeDisplayName(raw: string | null | undefined): string | n
   const trimmed = raw.trim()
   if (!trimmed) return null
   if (trimmed.length > MAX_DISPLAY_NAME_LENGTH) {
-    throw new Error(`Account name can be at most ${MAX_DISPLAY_NAME_LENGTH} characters.`)
+    throw uiError('accountNameLimit', new Error(`Account name can be at most ${MAX_DISPLAY_NAME_LENGTH} characters.`), MAX_DISPLAY_NAME_LENGTH)
   }
   return trimmed
 }
@@ -295,7 +297,9 @@ const accountSchema = z.object({
   loginProvider: z.string().optional(),
   loginMethod: z.string().optional()
 })
-const storeSchema = z.object({ activeAccountId: z.string().uuid().nullable(), accounts: z.array(accountSchema) }).refine(store =>
+const storeSchema = z.object({
+  activeAccountId: z.string().uuid().nullable(), accounts: z.array(accountSchema), useLocal: z.boolean().optional(), useLocalCodex: z.boolean().optional()
+}).refine(store =>
   new Set(store.accounts.map(a => a.id.toLowerCase())).size === store.accounts.length &&
   new Set(store.accounts.map(a => a.profileId.toLowerCase())).size === store.accounts.length &&
   (store.activeAccountId === null || store.accounts.some(a => a.id === store.activeAccountId)))
@@ -307,7 +311,7 @@ async function keyStorage() {
   const { safeStorage } = await import('electron')
   if (!await safeStorage?.isAsyncEncryptionAvailable() ||
       (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
-    throw new Error('系统安全存储不可用，无法保存园区密钥。')
+    throw uiError('keyStore', new Error('系统安全存储不可用，无法保存园区密钥。'))
   }
   return safeStorage
 }
@@ -329,6 +333,42 @@ function sameIdentity(left: Identity, right: Identity) {
   return false
 }
 
+function localProfileId(...identity: string[]) {
+  const hash = createHash('sha256').update(JSON.stringify(identity)).digest('hex')
+  return [hash.slice(0, 8), hash.slice(8, 12), '8' + hash.slice(13, 16), 'a' + hash.slice(17, 20), hash.slice(20, 32)].join('-')
+}
+
+function localCodexAuthPath() {
+  return path.join(process.env.CODEX_HOME?.trim() || path.join(homedir(), '.codex'), 'auth.json')
+}
+
+function readLocalCodex(now: number) {
+  try {
+    const file = localCodexAuthPath()
+    const text = readPrivate(file)
+    if (!text) return
+    const raw: unknown = JSON.parse(text)
+    const identity = parseCodexAuthIdentityFromJson(raw)
+    const credentials = parseCodexAuthJson(raw)
+    const { accessToken } = credentials
+    const { email, providerUserId, providerAccountId, planType, workspaceLabel, authKind } = identity
+    if (!identity.hasAuth || authKind !== 'oauth' || !providerAccountId || !(providerUserId || email) ||
+        !accessToken || isJwtExpired(accessToken, now)) return
+
+    // Keep the same profile across restarts and token rotations, but never reuse
+    // a thread for another user or workspace on this computer.
+    const id = localProfileId('local-codex', providerAccountId, providerUserId || email!.toLowerCase())
+    const account: Account = {
+      id, profileId: id, displayName: null, email, providerUserId: providerUserId ?? null,
+      providerAccountId, planType, workspaceLabel, authKind, createdAt: now, updatedAt: now, lastAuthenticatedAt: now
+    }
+    return { account, credentials: { ...credentials, accessToken, accountId: providerAccountId, authFilePath: file, missing: false } }
+  } catch {
+    // A missing or invalid native login must not block adding a separate account.
+    return
+  }
+}
+
 function privateDirectory(dir: string) {
   directoryExists(dir, true)
 }
@@ -339,7 +379,7 @@ async function writePrivateFile(file: string, data: string) {
   await writeFile(tmp, data, { flag: 'wx', mode: 0o600 })
   try {
     privateFile(file)
-    if (!privateFile(tmp)) throw new Error(unsafeAccount)
+    if (!privateFile(tmp)) throw uiError('accountOwnership', new Error(unsafeAccount))
     await rename(tmp, file)
   } finally {
     if (privateFile(tmp)) await rm(tmp)
@@ -388,14 +428,15 @@ function removeQoderLogLink(home: string) {
   if (local) unlinkSync(latest)
 }
 
-function message(error: unknown) {
-  return error instanceof Error ? error.message : '账号操作失败。'
-}
-
 // Keep diagnostics and their optional display identity together. Refresh or
 // replacement must never leave a previous notice attached to a new failure.
 type AccountIssue = { message: string; notice?: ReturnType<typeof getNotice> }
 const unsafeProfile: AccountIssue = { message: unsafeAccount, notice: { key: 'accountOwnership' } }
+
+function issueError({ message, notice }: AccountIssue) {
+  const error = new Error(message)
+  return notice ? uiError(notice.key, error, notice.value) : error
+}
 
 export class AgentAccountManager {
   private readonly root: string
@@ -409,11 +450,12 @@ export class AgentAccountManager {
   private readonly isolationErrors = new Map<AgentProvider, AccountIssue>()
   private readonly activeKeys = new Map<AgentProvider, string>()
   private readonly staging = new Map<string, { dev: number; ino: number }>()
+  private readonly localAccounts = new Map<AgentProvider, { account: Account; login?: LocalLogin }>()
   private loading?: Promise<void>
   private disposed = false
 
   constructor(private readonly options: AgentAccountManagerOptions) {
-    if (!path.isAbsolute(options.userDataPath) || options.userDataPath.split(path.sep).includes('..')) throw new Error(unsafeAccount)
+    if (!path.isAbsolute(options.userDataPath) || options.userDataPath.split(path.sep).includes('..')) throw uiError('accountOwnership', new Error(unsafeAccount))
     this.root = path.resolve(options.userDataPath, 'managed-accounts')
     this.now = options.now ?? Date.now
   }
@@ -433,6 +475,11 @@ export class AgentAccountManager {
         if (!hasManagedAccounts(provider)) return
         const text = await this.accountSource(provider)
         if (text !== null) store = storeSchema.parse(JSON.parse(text))
+        else store.useLocal = true
+        if (provider === 'codex' && store.useLocalCodex !== undefined) {
+          store.useLocal = store.useLocalCodex
+          delete store.useLocalCodex
+        }
         this.accountSources.set(provider, text)
       } catch {
         if (!hasManagedAccounts(provider)) {
@@ -463,11 +510,98 @@ export class AgentAccountManager {
         }
       }
       this.stores.set(provider, store)
+      if (!this.loadErrors.has(provider)) await this.refreshLocal(provider)
     }))
   }
 
+  private async refreshLocal(provider: AgentProvider, binaryPath?: string) {
+    const now = this.now()
+    const previous = this.localAccounts.get(provider)
+    let account: Account | undefined
+    let login: LocalLogin | undefined
+    let status: 'authenticated' | 'unauthenticated' | 'unknown' | undefined
+    try {
+      if (provider === 'codex') {
+        account = readLocalCodex(now)?.account
+      } else {
+        login = provider === 'antigravity' ? await readLocalAgy(now) : readLocalExternal(provider)
+        let identity: string | undefined
+        if (login?.requiresProbe && provider !== 'antigravity') {
+          // A native config directory can outlive a sign-out. Only the CLI
+          // can confirm a login stored outside that directory.
+          if (!binaryPath) {
+            if (previous?.login?.identity === login.identity) return
+            login = undefined
+          } else {
+            const env = bindLocalAccount(this.getVersionProbeEnv(provider), login.env!)
+            const user = await probeCliAccount(provider, binaryPath, env)
+            if (!user || readLocalExternal(provider)?.identity !== login.identity) {
+              status = user === null ? 'unauthenticated' : 'unknown'
+              login = undefined
+            } else {
+              identity = JSON.stringify([user.organizationId, user.id || user.email?.toLowerCase() || user.name])
+              login.email = user.email ?? login.email
+              status = 'authenticated'
+            }
+          }
+        }
+        if (login) {
+          const id = localProfileId('local-' + provider, login.identity, ...(identity ? [identity] : []))
+          account = {
+            id, profileId: id, displayName: null, email: login.email ?? null, providerUserId: null,
+            providerAccountId: null, planType: login.planType ?? null, workspaceLabel: login.workspaceLabel ?? null,
+            authKind: login.authKind ?? 'unknown', createdAt: now, updatedAt: now, lastAuthenticatedAt: now
+          }
+        }
+      }
+    } catch {
+      // Unreadable native settings do not block independent sign-in.
+    }
+    if (!account) {
+      this.localAccounts.delete(provider)
+      return status
+    }
+    if (previous?.account.id === account.id) {
+      account.createdAt = previous.account.createdAt
+      account.lastAuthenticatedAt = previous.account.lastAuthenticatedAt
+    }
+    try {
+      const env = await this.prepareHome(provider, account.profileId)
+      if (provider === 'codex' && privateFile(loginFile(provider, env)!)) throw new Error(unsafeAccount)
+      if (this.store(provider).useLocal) login?.prepare?.(env)
+      this.localAccounts.set(provider, { account, login })
+      return status
+    } catch {
+      this.localAccounts.delete(provider)
+      this.isolationErrors.set(provider, unsafeProfile)
+    }
+  }
+
+  private async updateLocal(provider: AgentProvider, binaryPath?: string) {
+    const active = this.getActiveAccountIdSync(provider)
+    const previous = this.localAccounts.get(provider)?.account
+    const status = await this.refreshLocal(provider, binaryPath)
+    const current = this.localAccounts.get(provider)?.account
+    if (previous?.id !== current?.id || previous?.email !== current?.email ||
+        previous?.planType !== current?.planType || previous?.workspaceLabel !== current?.workspaceLabel) this.emit()
+    if (active !== this.getActiveAccountIdSync(provider)) await this.options.onAccountSwitched?.(provider, !!binaryPath)
+    return this.store(provider).useLocal ? status : undefined
+  }
+
+  async probeLocalStatus(provider: LocalStatusProvider, binaryPath: string) {
+    return this.serialize(provider, () => this.updateLocal(provider, binaryPath))
+  }
+
+  getLocalCodexCredentials() {
+    const account = this.active('codex')
+    if (!account || account !== this.localAccounts.get('codex')?.account) return
+    const local = readLocalCodex(this.now())
+    if (local?.account.id !== account.id) throw uiError('loginAgain', new Error('请重新登录本机 Codex 账号。'))
+    return local.credentials
+  }
+
   private directory(provider: AgentKind, profileId?: string) {
-    if (!hasManagedAccounts(provider) && !isCustomAgentKind(provider)) throw new Error('未知代理。')
+    if (!hasManagedAccounts(provider) && !isCustomAgentKind(provider)) throw uiError('engineUnknown', new Error('未知代理。'))
     if (profileId !== undefined && profileId !== 'signed-out') assertProfile(profileId)
     return path.join(this.root, provider, profileId ?? '')
   }
@@ -488,7 +622,13 @@ export class AgentAccountManager {
 
   private profileEnv(provider: AgentKind, profileId: string) {
     const home = this.directory(provider, profileId)
-    const env = cliAccountEnv(provider, home, this.options.getSettings().agentExtraEnv)
+    const local = provider === 'codex' && this.localAccounts.get('codex')?.account.profileId === profileId
+    const env = cliAccountEnv(provider, home, this.options.getSettings().agentExtraEnv, local ? () => {
+      if (this.disposed || this.localAccounts.get('codex')?.account.profileId !== profileId) throw uiError('accountChanged', new Error('账号已切换。'))
+      const credentials = this.getLocalCodexCredentials()
+      if (!credentials) throw uiError('accountChanged', new Error('账号已切换。'))
+      return { accessToken: credentials.accessToken, chatgptAccountId: credentials.accountId, chatgptPlanType: null }
+    } : undefined)
     if (!directoryExists(home)) return env
     for (const [key, dir] of Object.entries(env)) {
       if (/(_HOME|_DIR|^APPDATA|^LOCALAPPDATA|^TMPDIR)$/.test(key) && dir.startsWith(home + path.sep)) directoryExists(dir)
@@ -496,11 +636,13 @@ export class AgentAccountManager {
     if (hasManagedAccounts(provider)) {
       const file = loginFile(provider, env)
       if (file && provider === 'opencode') checkDatabase(file)
-      else if (file) privateFile(file)
+      else if (file && privateFile(file) && local) throw uiError('accountOwnership', new Error(unsafeAccount))
     }
     const files: Partial<Record<AgentKind, string[]>> = {
       claude: ['.claude/.credentials.json', '.claude/.claude.json', '.claude.json', '.claude/settings.json'],
-      antigravity: ['.gemini/antigravity-cli/settings.json', '.gemini/config/mcp_config.json'],
+      antigravity: ['.gemini/antigravity-cli/settings.json', '.gemini/config/mcp_config.json',
+        '.gemini/antigravity-cli/antigravity-oauth-token-unified', '.gemini/antigravity-cli/antigravity-oauth-token-unified-session',
+        '.gemini/antigravity-unified-session'],
       codex: ['.codex/history.jsonl', '.codex/session_index.jsonl'],
       opencode: ['.config/opencode/opencode.json', '.config/opencode/opencode.jsonc', '.local/share/opencode/auth.json'],
       hermes: ['.hermes/config.yaml'], cursor: ['.cursor/cli-config.json'], kimi: ['.kimi-code/config.toml']
@@ -511,7 +653,7 @@ export class AgentAccountManager {
       // CLI launches also pin file storage with -c. Never rewrite an existing config.
       if (config?.split(/\r?\n/).some(line => /^\s*["']?cli_auth_credentials_store["']?\s*=/.test(line) &&
           !/^\s*["']?cli_auth_credentials_store["']?\s*=\s*(?:"file"|'file')\s*(?:#.*)?$/.test(line))) {
-        throw new Error(unsafeAccount)
+        throw uiError('accountOwnership', new Error(unsafeAccount))
       }
     }
     return env
@@ -534,24 +676,25 @@ export class AgentAccountManager {
 
   private store(provider: AgentProvider): Store {
     const store = this.stores.get(provider)
-    if (!store) throw new Error('代理账号尚未就绪。')
+    if (!store) throw uiError('accountNotReady', new Error('代理账号尚未就绪。'))
     return store
   }
 
   private find(provider: AgentProvider, id: string) {
     const account = this.store(provider).accounts.find(a => a.id === id)
-    if (!account) throw new Error(tMain('accounts.error.notFound'))
+    if (!account) throw uiError('accountMissing', new Error(tMain('accounts.error.notFound')))
     return account
   }
 
   private active(provider: AgentKind) {
     if (!hasManagedAccounts(provider) || this.loadErrors.has(provider)) return
     const store = this.stores.get(provider)
+    if (store?.useLocal && !store.activeAccountId) return this.localAccounts.get(provider)?.account
     return store?.accounts.find(a => a.id === store.activeAccountId)
   }
 
   getAgentHomeDirSync(provider: AgentKind) {
-    return this.getAgentEnv(provider).HOME!
+    return accountWorkingHome(this.getAgentEnv(provider))!
   }
 
   getVersionProbeEnv(provider: AgentKind) {
@@ -562,12 +705,17 @@ export class AgentAccountManager {
     const account = this.active(provider)
     if (hasManagedAccounts(provider) && this.accountSources.has(provider) &&
         readPrivate(this.storePath(provider)) !== this.accountSources.get(provider)) {
-      throw new Error(this.recordFileError(provider))
+      throw uiError('accountRecords', new Error(this.recordFileError(provider)), agentName(provider))
     }
     const env = this.profileEnv(provider, account?.profileId ?? 'signed-out')
     if (account && hasManagedAccounts(provider)) {
       const file = loginFile(provider, env)
-      if (!directoryExists(env.HOME) || (file && !privateFile(file))) throw new Error(unsafeAccount)
+      const local = this.localAccounts.get(provider)
+      if (!directoryExists(env.HOME) || (file && account !== local?.account && !privateFile(file))) throw uiError('accountOwnership', new Error(unsafeAccount))
+      if (account === local?.account && local.login?.env) {
+        if (!this.available(provider, account)) return this.getVersionProbeEnv(provider)
+        return bindLocalAccount(env, local.login.env)
+      }
     }
     return env
   }
@@ -580,17 +728,26 @@ export class AgentAccountManager {
     if (this.disposed || this.loadErrors.has(provider)) return false
     if (!hasManagedAccounts(provider)) return isCustomAgentKind(provider) && !!this.options.getSettings().customAcpAgents?.[provider]
     const account = this.active(provider)
-    return !!account && this.available(provider, account) && (!usesProviderKey(provider) || this.activeKeys.has(provider))
+    return !!account && this.available(provider, account) && (!usesProviderKey(provider) || account === this.localAccounts.get(provider)?.account || this.activeKeys.has(provider))
   }
 
   getLaunchEnv(provider: AgentKind) {
     if (!this.canRun(provider)) {
-      if (hasManagedAccounts(provider) && (this.active(provider) || this.isolationErrors.get(provider)?.message === unsafeAccount)) {
-        throw new Error(unsafeAccount)
+      if (hasManagedAccounts(provider) && this.active(provider) && this.active(provider) === this.localAccounts.get(provider)?.account) {
+        throw uiError('loginAgain', new Error('本机账号已变更或登录已失效，请刷新账号。'))
       }
-      throw new Error(this.getLoadError(provider) ?? `请先在园区设置中登录 ${agentName(provider)} 账号。`)
+      if (hasManagedAccounts(provider) && (this.active(provider) || this.isolationErrors.get(provider)?.message === unsafeAccount)) {
+        throw uiError('accountOwnership', new Error(unsafeAccount))
+      }
+      const issue = this.loadErrors.get(provider)
+      if (issue) throw issueError(issue)
+      throw uiError('signIn', new Error(`请先在园区设置中登录 ${agentName(provider)} 账号。`), agentName(provider))
     }
     const env = this.getAgentEnv(provider)
+    if (hasManagedAccounts(provider) && this.store(provider).useLocal) {
+      this.localAccounts.get(provider)?.login?.prepare?.(env)
+      return env
+    }
     return usesProviderKey(provider)
       ? withProviderKey(provider, env, this.activeKeys.get(provider)!, this.active(provider)?.loginProvider)
       : env
@@ -606,11 +763,12 @@ export class AgentAccountManager {
     } catch {
       // Never include platform diagnostics or private material in IPC errors.
     }
-    throw new Error('无法解锁该账号的园区密钥，请检查系统安全存储或重新授权。')
+    throw uiError('keyUnlock', new Error('无法解锁该账号的园区密钥，请检查系统安全存储或重新授权。'))
   }
 
   getActiveCodexCliHomeDirSync() { return this.getAgentEnv('codex').CODEX_HOME! }
   getActiveCodexAuthSourcePathSync() {
+    if (this.active('codex') && this.active('codex') === this.localAccounts.get('codex')?.account) return localCodexAuthPath()
     return this.active('codex') ? path.join(this.getActiveCodexCliHomeDirSync(), 'auth.json') : null
   }
   getActiveAgyIsolationSync() {
@@ -621,6 +779,7 @@ export class AgentAccountManager {
   getActiveAgyAccountIdSync() { return this.getActiveAccountIdSync('antigravity') }
   accountKey(provider: AgentProvider) {
     const selected = this.active(provider)
+    if (selected && selected === this.localAccounts.get(provider)?.account) return `local:${selected.id}`
     return selected ? `managed:${selected.id}#${selected.lastAuthenticatedAt}` : 'signed-out'
   }
   getActiveCodexAccountKeySync() { return this.accountKey('codex') }
@@ -630,12 +789,19 @@ export class AgentAccountManager {
     return account ? this.item(provider, account).label : null
   }
   hasPendingLogin(provider: AgentProvider) { return this.pending.has(provider) }
-  useAgyFileStorage() { return true }
+  useAgyFileStorage() { return this.getAgentEnv('antigravity').AGY_CLI_FORCE_FILE_TOKEN_STORAGE === '1' }
 
   private available(provider: AgentProvider, account: Account) {
     try {
       const env = this.profileEnv(provider, account.profileId)
       if (account.lastAuthenticatedAt === null || !directoryExists(env.HOME)) return false
+      if (account === this.localAccounts.get(provider)?.account) {
+        if (provider === 'codex') return readLocalCodex(this.now())?.account.id === account.id
+        const saved = this.localAccounts.get(provider)?.login
+        if (provider === 'antigravity') return saved?.isCurrent?.() === true
+        const login = readLocalExternal(provider)
+        return !!login && login.identity === saved?.identity
+      }
       if (usesProviderKey(provider)) return !!account.sealedKey
       const file = loginFile(provider, env)
       return file ? !!privateFile(file) : directoryExists(env.CLAUDE_CONFIG_DIR!)
@@ -644,10 +810,16 @@ export class AgentAccountManager {
 
   private item(provider: AgentProvider, account: Account): AgentAccountItem {
     const { profileId, providerUserId, loginMethod, loginProvider, sealedKey, ...row } = account
-    const fallback = provider === 'workbuddy' ? `WorkBuddy · ${loginProvider === 'internal' ? '中国版' : '国际版'}` : loginProvider || agentName(provider)
+    const local = account === this.localAccounts.get(provider)?.account
+    const fallback = !local && provider === 'workbuddy' ? `WorkBuddy · ${loginProvider === 'internal' ? '中国版' : '国际版'}` : loginProvider || agentName(provider)
     const labels = buildAccountLabels({ ...row, fallback })
-    return { ...row, ...labels, provider, active: account.id === this.getActiveAccountIdSync(provider),
-      needsSignIn: !this.available(provider, account), canReauthenticate: !!(providerUserId || account.email) }
+    const region = !local && provider === 'workbuddy' && !row.displayName?.trim() && !row.email?.trim() &&
+      (loginProvider === 'internal' || loginProvider === 'international') ? loginProvider : undefined
+    return { ...row, ...labels, provider,
+      ...(region && { labelNotice: uiFailure(region === 'internal' ? 'buddyChina' : 'buddyInternational').mainNotice }),
+      active: account.id === this.getActiveAccountIdSync(provider),
+      ...(local && { local: true }),
+      needsSignIn: !this.available(provider, account), canReauthenticate: !local && !!(providerUserId || account.email) }
   }
 
   private snapshot(): AgentAccountsState {
@@ -661,11 +833,13 @@ export class AgentAccountManager {
       const unsupported = issue?.message ?? null
       const notice = issue?.notice && uiFailure(issue.notice.key, issue.notice.value).mainNotice
       const login = this.pending.get(provider)
+      const local = this.localAccounts.get(provider)?.account
+      const accounts = local ? [local, ...store.accounts] : store.accounts
       providers[provider] = {
-        provider, supported: !unsupported, unsupportedReason: unsupported, loadError, activeAccountId: loadError ? null : store.activeAccountId,
+        provider, supported: !unsupported, unsupportedReason: unsupported, loadError, activeAccountId: this.getActiveAccountIdSync(provider),
         ...(notice && { unsupportedReasonNotice: notice }),
         ...(load && notice && { loadErrorNotice: notice }),
-        accounts: store.accounts.map(a => this.item(provider, a)), unsavedNativeAccount: null,
+        accounts: accounts.map(a => this.item(provider, a)), unsavedNativeAccount: null,
         pendingLogin: login ? { ...login.status } : null, updatedAt
       }
     }
@@ -678,7 +852,10 @@ export class AgentAccountManager {
       const providers = options.provider ? [options.provider] : [...this.stores.keys()]
       await Promise.all(providers.map(async provider => {
         try {
-          await this.serialize(provider, async () => { this.isolationErrors.delete(provider) })
+          await this.serialize(provider, async () => {
+            this.isolationErrors.delete(provider)
+            await this.updateLocal(provider)
+          })
         } catch (error) {
           // Report file errors per provider so the other accounts remain usable.
           if (!this.getLoadError(provider)) throw error
@@ -705,15 +882,15 @@ export class AgentAccountManager {
     await this.init()
     const start = this.tails.get(provider) ?? Promise.resolve()
     const result = start.then(async () => {
-      if (this.disposed || !hasManagedAccounts(provider)) throw new Error('代理不可用。')
-      const error = this.getLoadError(provider)
-      if (error) throw new Error(error)
+      if (this.disposed || !hasManagedAccounts(provider)) throw uiError('accountUnavailable', new Error('代理不可用。'))
+      const issue = this.loadErrors.get(provider)
+      if (issue?.message) throw issueError(issue)
       // Check before touching a profile, including reauthorization and removal.
       const source = await this.accountSource(provider).catch(() => undefined)
       if (source !== this.accountSources.get(provider)) {
         const message = this.recordFileError(provider)
         this.emit()
-        throw new Error(message)
+        throw uiError('accountRecords', new Error(message), agentName(provider))
       }
       return work()
     })
@@ -723,11 +900,12 @@ export class AgentAccountManager {
 
   private async save(provider: AgentProvider, next: Store, reauthorizedId?: string) {
     const switched = this.store(provider).activeAccountId !== next.activeAccountId ||
+      !!this.store(provider).useLocal !== !!next.useLocal ||
       (reauthorizedId !== undefined && reauthorizedId === next.activeAccountId)
     const selected = switched && usesProviderKey(provider) && next.accounts.find(a => a.id === next.activeAccountId)
     const key = selected ? await this.openKey(provider, selected) : null
     const data = JSON.stringify(next, null, 2)
-    if (await this.accountSource(provider) !== this.accountSources.get(provider)) throw new Error(this.recordFileError(provider))
+    if (await this.accountSource(provider) !== this.accountSources.get(provider)) throw uiError('accountRecords', new Error(this.recordFileError(provider)), agentName(provider))
     await writePrivateFile(this.storePath(provider), data)
     this.accountSources.set(provider, data)
     this.stores.set(provider, next)
@@ -750,16 +928,23 @@ export class AgentAccountManager {
       })
     } catch (err) {
       onFailure?.(err)
-      return { ok: false, error: message(err), state: this.snapshot() }
+      return { ok: false, ...accountFailure(err), state: this.snapshot() }
     }
   }
 
   selectAccount({ provider, accountId }: SelectAgentAccountInput) {
     return this.mutate(provider, async () => {
-      const account = accountId === null ? null : this.find(provider, accountId)
-      if (account) this.profileEnv(provider, account.profileId)
-      if (account && !this.available(provider, account)) throw new Error('请先重新授权该账号。')
-      const switched = await this.save(provider, { ...this.store(provider), activeAccountId: accountId })
+      const system = this.localAccounts.get(provider)
+      const local = !!system && accountId === system.account.id
+      const account = accountId === null ? null : local ? system.account : this.find(provider, accountId)
+      if (account) {
+        const env = this.profileEnv(provider, account.profileId)
+        if (local) system.login?.prepare?.(env)
+      }
+      if (account && !this.available(provider, account)) throw uiError('loginAgain', new Error('请先重新授权该账号。'))
+      const switched = await this.save(provider, {
+        ...this.store(provider), activeAccountId: local ? null : accountId, useLocal: local
+      })
       return { accountId, switched, accountLabel: this.getActiveAccountLabelSync(provider) }
     })
   }
@@ -777,11 +962,12 @@ export class AgentAccountManager {
 
   logoutAccount({ provider, accountId }: LogoutAgentAccountInput) {
     return this.mutate(provider, async () => {
-      if (provider !== 'codex') throw new Error('该代理不支持单独退出。')
+      if (provider !== 'codex') throw uiError('accountNoLogout', new Error('该代理不支持单独退出。'))
       const target = this.find(provider, accountId)
       this.profileEnv(provider, target.profileId)
       const store = this.store(provider)
       const switched = await this.save(provider, {
+        ...store,
         activeAccountId: store.activeAccountId === accountId ? null : store.activeAccountId,
         accounts: store.accounts.map(a => a === target ? { ...a, lastAuthenticatedAt: null, updatedAt: this.now() } : a)
       })
@@ -794,7 +980,7 @@ export class AgentAccountManager {
     return this.mutate(provider, async () => {
       const target = this.find(provider, accountId)
       this.profileEnv(provider, target.profileId)
-      if (this.pending.get(provider)?.status.accountId === accountId) throw new Error('请先取消重新授权。')
+      if (this.pending.get(provider)?.status.accountId === accountId) throw uiError('cancelReauth', new Error('请先取消重新授权。'))
       const store = this.store(provider)
       // Detach the active runtime first. Keep the account reachable if the CLI
       // cannot clear its login (for instance, a locked OpenCode database).
@@ -811,11 +997,11 @@ export class AgentAccountManager {
     const configured = this.options.resolveDetectedBinary
       ? this.options.resolveDetectedBinary(provider)
       : override || AGENT_BINARIES[provider]
-    if (!configured) throw new Error('请先检测并启用该 CLI。')
+    if (!configured) throw uiError('loginEnable', new Error('请先检测并启用该 CLI。'))
     const command = configured.startsWith('~/') ? path.join(homedir(), configured.slice(2)) : configured
     const candidate = agentExecutable(command, env)
     await access(candidate, constants.X_OK)
-    if (!statSync(candidate).isFile()) throw new Error('代理可执行文件无效。')
+    if (!statSync(candidate).isFile()) throw uiError('loginExecutable', new Error('代理可执行文件无效。'))
     return provider === 'antigravity' ? realpath(candidate) : candidate
   }
 
@@ -833,16 +1019,16 @@ export class AgentAccountManager {
       else await removeClaudeProfileLogin(env)
       return
     }
-    if (!file) throw new Error('该代理不提供单独管理登录凭据的能力。')
+    if (!file) throw uiError('loginUnsupported', new Error('该代理不提供单独管理登录凭据的能力。'))
     const incoming = staged && loginFile(provider, staged.env)
     if (!privateFile(file) && !incoming) return
     if (incoming) privateDirectory(path.dirname(file))
     if (provider === 'opencode') {
-      if (!account.providerAccountId) throw new Error('未找到原 OpenCode 服务。')
+      if (!account.providerAccountId) throw uiError('loginService', new Error('未找到原 OpenCode 服务。'))
       await editOpenCodeLogin(file, account.providerAccountId, incoming ?? undefined)
     } else if (incoming) {
       const data = readPrivate(incoming)
-      if (!data) throw new Error(unsafeAccount)
+      if (!data) throw uiError('accountOwnership', new Error(unsafeAccount))
       await writePrivateFile(file, data)
     } else {
       await rm(file, { force: true })
@@ -851,9 +1037,9 @@ export class AgentAccountManager {
 
   private checkStaging(home: string, finishedProvider?: AgentProvider) {
     const original = this.staging.get(home)
-    if (!original || !directoryExists(home)) throw new Error(unsafeAccount)
+    if (!original || !directoryExists(home)) throw uiError('accountOwnership', new Error(unsafeAccount))
     const current = lstatSync(home)
-    if (current.dev !== original.dev || current.ino !== original.ino) throw new Error(unsafeAccount)
+    if (current.dev !== original.dev || current.ino !== original.ino) throw uiError('accountOwnership', new Error(unsafeAccount))
     if (finishedProvider === 'codex') removeCodexLoginAliases(home)
     if (finishedProvider === 'qoder') removeQoderLogLink(home)
     checkStagingTree(home)
@@ -866,7 +1052,7 @@ export class AgentAccountManager {
     if (path.dirname(home) !== this.directory(provider) ||
       readPrivate(this.storePath(provider)) !== this.accountSources.get(provider) ||
       this.store(provider).accounts.some(a => a.profileId === path.basename(home))) {
-      throw new Error(unsafeAccount)
+      throw uiError('accountOwnership', new Error(unsafeAccount))
     }
     this.checkStaging(home, provider)
     if (provider === 'claude' && process.platform === 'darwin') {
@@ -906,17 +1092,19 @@ export class AgentAccountManager {
   private async begin(input: AddAgentAccountInput, accountId?: string): Promise<AgentAccountLoginStartResult> {
     const { provider } = input
     try {
+      // A pending status check may itself be waiting on the account queue.
+      await this.options.refreshForLogin?.(provider)
       return await this.serialize(provider, async () => {
-        if (input.mode === 'save-current') throw new Error('请在园区独立授权，无法导入系统账号。')
+        if (input.mode === 'save-current') throw uiError('loginSeparate', new Error('请在园区独立授权，无法导入系统账号。'))
         const target = accountId ? this.find(provider, accountId) : null
         if (target) this.profileEnv(provider, target.profileId)
         if (target && !target.providerUserId && !target.email) {
-          throw new Error('该引擎没有提供可核对的用户身份。请用“添加账号”单独登录，原账号的会话会保留。')
+          throw uiError('loginIdentity', new Error('该引擎没有提供可核对的用户身份。请用“添加账号”单独登录，原账号的会话会保留。'))
         }
         const displayName = normalizeDisplayName(target?.displayName ?? input.displayName)
         const region = target?.loginProvider ?? input.loginProvider
         if (provider === 'workbuddy' && region !== 'internal' && region !== 'international') {
-          throw new Error('请先选择与密钥匹配的 CodeBuddy 服务区域。')
+          throw uiError('loginRegion', new Error('请先选择与密钥匹配的 CodeBuddy 服务区域。'))
         }
         const options: LoginOptions = provider === 'opencode' ? {
           loginProvider: target?.loginProvider ?? input.loginProvider?.trim(),
@@ -924,11 +1112,10 @@ export class AgentAccountManager {
         } : provider === 'workbuddy' ? {
           loginProvider: region
         } : {}
-        await this.options.refreshForLogin?.(provider)
         await this.cancelPending(provider)
         const loginSessionId = randomUUID()
         const home = this.directory(provider, loginSessionId)
-        if (!directoryExists(path.dirname(home))) throw new Error(unsafeAccount)
+        if (!directoryExists(path.dirname(home))) throw uiError('accountOwnership', new Error(unsafeAccount))
         await mkdir(home, { mode: 0o700 })
         this.staging.set(home, lstatSync(home))
         try {
@@ -938,10 +1125,10 @@ export class AgentAccountManager {
             await checkIsolation(provider, program, env)
             this.isolationErrors.delete(provider)
           } catch (error) {
-            this.isolationErrors.set(provider, { message: message(error), notice: getNotice(error) })
+            this.isolationErrors.set(provider, accountIssue(error))
             throw error
           }
-          if (this.disposed) throw new Error('登录已取消。')
+          if (this.disposed) throw uiError('loginCancelled', new Error('登录已取消。'))
           const login = new AccountLogin(provider, program, env, {
             loginSessionId, accountId: accountId ?? null, kind: target ? 'reauthenticate' : 'add', startedAt: this.now()
           }, options, displayName, autoFinish => {
@@ -961,14 +1148,14 @@ export class AgentAccountManager {
         }
       })
     } catch (error) {
-      return { ok: false, mode: 'login', state: this.snapshot(), error: message(error) }
+      return { ok: false, mode: 'login', state: this.snapshot(), ...accountFailure(error) }
     }
   }
 
   private async verify(login: AccountLogin, key?: string): Promise<Identity> {
     const { env, provider } = login
     const file = loginFile(provider, env)
-    const incomplete = new Error(tMain('accounts.error.incomplete', { name: agentName(provider) }))
+    const incomplete = uiError('loginIncomplete', new Error(tMain('accounts.error.incomplete', { name: agentName(provider) })), agentName(provider))
     this.checkStaging(env.HOME!, provider)
     this.profileEnv(provider, login.status.loginSessionId)
     if (file && !privateFile(file)) throw incomplete
@@ -1005,12 +1192,12 @@ export class AgentAccountManager {
       return { ...identity, authKind: 'unknown', providerAccountId: integration }
     }
     if (provider === 'claude' && !privateFile(path.join(env.CLAUDE_CONFIG_DIR!, '.credentials.json')) &&
-        !await readScopedLogin(env)) throw new Error(unsafeAccount)
+        !await readScopedLogin(env)) throw uiError('accountOwnership', new Error(unsafeAccount))
     const keyLogin = usesProviderKey(provider)
     if (keyLogin && !key) throw incomplete
     const account = await probeCliAccount(provider, login.program, keyLogin
       ? withProviderKey(provider, env, key!, login.options.loginProvider) : env)
-    if (!account) throw keyLogin ? new Error(`${agentName(provider)} 未确认授权，请检查密钥、服务区域和 CLI 版本。`) : incomplete
+    if (!account) throw keyLogin ? uiError('keyUnconfirmed', new Error(`${agentName(provider)} 未确认授权，请检查密钥、服务区域和 CLI 版本。`), agentName(provider)) : incomplete
     return {
       ...identity, authKind: keyLogin ? 'api-key' : 'oauth',
       email: account.email ?? null, providerAccountId: account.organizationId ?? null,
@@ -1021,24 +1208,25 @@ export class AgentAccountManager {
   finishLogin({ provider, loginSessionId, code }: FinishAgentAccountLoginInput) {
     return this.mutate(provider, async () => {
       const login = this.pending.get(provider)
-      if (!login || login.status.loginSessionId !== loginSessionId) throw new Error(tMain('accounts.error.noPendingLogin'))
+      if (!login || login.status.loginSessionId !== loginSessionId) throw uiError('loginMissing', new Error(tMain('accounts.error.noPendingLogin')))
       if (this.options.resolveDetectedBinary && await this.resolveProgram(provider, login.env) !== login.program) {
-        throw new Error('CLI 路径已变化，请重新登录。')
+        throw uiError('loginChanged', new Error('CLI 路径已变化，请重新登录。'))
       }
-      if (usesProviderKey(provider) && !code?.trim()) throw new Error('请输入密钥或令牌。')
+      if (usesProviderKey(provider) && !code?.trim()) throw uiError('loginKey', new Error('请输入密钥或令牌。'))
       if (code) {
         this.checkStaging(login.env.HOME!)
         await login.answer(code)
       }
-      if (login.status.error) throw new Error(login.status.error)
-      if (!login.status.ready) throw new Error('请先完成浏览器授权。')
+      const pendingError = login.pendingError
+      if (pendingError) throw pendingError
+      if (!login.status.ready) throw uiError('loginBrowser', new Error('请先完成浏览器授权。'))
       const store = this.store(provider)
       const { accountId } = login.status
       const target = accountId ? this.find(provider, accountId) : undefined
       const identity = await this.verify(login, code?.trim())
-      if (target && !sameIdentity(target, identity)) throw new Error(tMain('accounts.error.different'))
+      if (target && !sameIdentity(target, identity)) throw uiError('loginDifferent', new Error(tMain('accounts.error.different')))
       if (!target && (identity.email || identity.providerUserId) && store.accounts.some(a => sameIdentity(a, identity))) {
-        throw new Error('该账号已添加，请选择已有账号重新授权。')
+        throw uiError('loginExists', new Error('该账号已添加，请选择已有账号重新授权。'))
       }
       const now = this.now()
       const next: Account = {
@@ -1047,16 +1235,17 @@ export class AgentAccountManager {
         updatedAt: now, lastAuthenticatedAt: now
       }
       this.checkStaging(login.env.HOME!, provider)
-      if (await this.accountSource(provider) !== this.accountSources.get(provider)) throw new Error(this.recordFileError(provider))
+      if (await this.accountSource(provider) !== this.accountSources.get(provider)) throw uiError('accountRecords', new Error(this.recordFileError(provider)), agentName(provider))
       if (target) await this.editLogin(provider, target, login)
       if (usesProviderKey(provider)) {
         const storage = await keyStorage()
         const encrypted = await storage.encryptStringAsync(JSON.stringify({
           provider, profile: next.profileId, region: next.loginProvider, key: code!.trim()
-        })).catch(() => { throw new Error('系统安全存储无法加密该账号的密钥，请重新授权。') })
+        })).catch(() => { throw uiError('keyEncrypt', new Error('系统安全存储无法加密该账号的密钥，请重新授权。')) })
         next.sealedKey = encrypted.toString('base64')
       }
       const switched = await this.save(provider, {
+        ...(target && store.useLocal && { useLocal: true }),
         activeAccountId: target ? store.activeAccountId : next.id,
         accounts: target ? store.accounts.map(a => a === target ? next : a) : [...store.accounts, next]
       }, target?.id)
@@ -1076,7 +1265,7 @@ export class AgentAccountManager {
       const login = this.pending.get(provider)
       if (login) {
         if (login.status.loginSessionId !== loginSessionId || !login.status.ready) return
-        login.status.error = message(error)
+        login.recordFailure(error)
         login.status.ready = false
         login.status.authUrl = login.status.userCode = undefined
       }

@@ -134,7 +134,7 @@ export const bn: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "আলাপ চালিয়ে যেতে কথোপকথনের সারাংশ তৈরি হয়েছে।",
   "engine.emptyMessage": "বার্তা খালি রাখা যাবে না",
   "engine.busySend": "চ্যাট চলছে। সারিতে যোগ করুন বা আগে থামান চাপুন",
-  "engine.providerDisabled": "AI প্রদানকারী “{{label}}” বন্ধ। পছন্দসমূহ → AI প্রদানকারী থেকে চালু করুন বা নিচে বাঁ দিকে সক্রিয় ইঞ্জিন বাছুন।",
+  "engine.providerDisabled": "“{{label}}” সক্রিয় নেই। “সেটিংস” খুলুন, “অন্যান্য ইঞ্জিন” থেকে এই ইঞ্জিনটি বেছে নিন এবং “সক্রিয় করুন” ক্লিক করুন।",
   "engine.unsupportedAgent": "অসমর্থিত এজেন্টের ধরন: {{agentType}}",
   "engine.globalInstructionsHeader": "[সার্বিক ব্যক্তিগত নির্দেশ]",
   "engine.projectInstructionsHeader": "[প্রকল্পের নির্দিষ্ট নির্দেশ: {{name}}]",

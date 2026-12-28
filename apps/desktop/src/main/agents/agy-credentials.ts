@@ -1,3 +1,4 @@
+import { uiError } from '../ui-error.js'
 import { spawn } from 'node:child_process'
 import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -53,7 +54,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function decodeStrictUtf8(buf: Buffer): string {
   const decoded = buf.toString('utf8')
   if (!Buffer.from(decoded, 'utf8').equals(buf)) {
-    throw new Error('Antigravity credentials could not be decoded as valid UTF-8.')
+    throw uiError('agyUtf', new Error('Antigravity credentials could not be decoded as valid UTF-8.'))
   }
   return decoded
 }
@@ -66,21 +67,21 @@ function decodeStrictUtf8(buf: Buffer): string {
  */
 export function decodeGoKeyringValue(raw: string): string {
   if (Buffer.byteLength(raw, 'utf8') > MAX_AGY_CREDENTIAL_BYTES) {
-    throw new Error('Antigravity credentials exceed maximum supported size.')
+    throw uiError('agyLimit', new Error('Antigravity credentials exceed maximum supported size.'))
   }
   const trimmed = raw.trim()
   if (trimmed.startsWith('go-keyring-base64:')) {
     const b64 = trimmed.slice('go-keyring-base64:'.length)
     const buf = Buffer.from(b64, 'base64')
     if (!b64 || buf.toString('base64') !== b64) {
-      throw new Error('Antigravity credentials could not be decoded.')
+      throw uiError('agyInvalid', new Error('Antigravity credentials could not be decoded.'))
     }
     return decodeStrictUtf8(buf)
   }
   if (trimmed.startsWith('go-keyring-encoded:')) {
     const hex = trimmed.slice('go-keyring-encoded:'.length)
     if (!/^(?:[\da-f]{2})+$/i.test(hex)) {
-      throw new Error('Antigravity credentials could not be decoded.')
+      throw uiError('agyInvalid', new Error('Antigravity credentials could not be decoded.'))
     }
     return decodeStrictUtf8(Buffer.from(hex, 'hex'))
   }
@@ -93,7 +94,7 @@ export function decodeGoKeyringValue(raw: string): string {
  */
 export function encodeGoKeyringBase64(contents: string): string {
   if (Buffer.byteLength(contents, 'utf8') > MAX_AGY_CREDENTIAL_BYTES) {
-    throw new Error('Antigravity credentials exceed maximum supported size.')
+    throw uiError('agyLimit', new Error('Antigravity credentials exceed maximum supported size.'))
   }
   return `go-keyring-base64:${Buffer.from(contents, 'utf8').toString('base64')}`
 }
@@ -140,16 +141,16 @@ function parseExpiryMs(raw: unknown): number | null {
  */
 export function parseAgyCredential(rawContents: string): ParsedAgyCredential {
   if (Buffer.byteLength(rawContents, 'utf8') > MAX_AGY_CREDENTIAL_BYTES) {
-    throw new Error('Antigravity credentials exceed maximum supported size.')
+    throw uiError('agyLimit', new Error('Antigravity credentials exceed maximum supported size.'))
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(rawContents)
   } catch {
-    throw new Error('Antigravity credentials could not be decoded.')
+    throw uiError('agyInvalid', new Error('Antigravity credentials could not be decoded.'))
   }
   if (!isRecord(parsed)) {
-    throw new Error('Antigravity credentials could not be decoded.')
+    throw uiError('agyInvalid', new Error('Antigravity credentials could not be decoded.'))
   }
 
   const tokenObj =
@@ -161,7 +162,7 @@ export function parseAgyCredential(rawContents: string): ParsedAgyCredential {
     typeof tokenObj.access_token !== 'string' ||
     !tokenObj.access_token.trim()
   ) {
-    throw new Error('Antigravity credentials could not be decoded.')
+    throw uiError('agyInvalid', new Error('Antigravity credentials could not be decoded.'))
   }
 
   const idToken = parsed.id_token ?? tokenObj.id_token
@@ -207,23 +208,23 @@ export async function fetchGoogleUserInfo(
     })
     if (!res.ok) {
       if (res.status === 401) {
-        throw new Error(
+        throw uiError('agyRejected', new Error(
           'Google rejected the current Antigravity credential. Run agy once to refresh it, then try again.'
-        )
+        ))
       }
-      throw new Error(`Google did not confirm the signed-in Antigravity account (HTTP ${res.status}).`)
+      throw uiError('agyStatus', new Error(`Google did not confirm the signed-in Antigravity account (HTTP ${res.status}).`), res.status)
     }
     const json = (await res.json()) as unknown
     const identity = parseGoogleIdentityClaims(json)
     if (!identity) {
-      throw new Error('Google did not return a valid account identity.')
+      throw uiError('agyIdentity', new Error('Google did not return a valid account identity.'))
     }
     return identity
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('Google ')) {
       throw err
     }
-    throw new Error('Could not reach Google to identify the Antigravity account.')
+    throw uiError('agyNetwork', new Error('Could not reach Google to identify the Antigravity account.'))
   } finally {
     clearTimeout(timer)
   }
@@ -352,6 +353,21 @@ function classifyMacKeychainError(res: ExecResult): Error {
   return new Error('The Antigravity macOS Keychain credential could not be accessed.')
 }
 
+// Match Orca's non-interactive account discovery. Without -w this command
+// requests item attributes only. The native agy process handles the secret.
+export async function agyKeychainItemIdentity(unified: boolean): Promise<string | null> {
+  const account = unified ? 'antigravity-unified' : AGY_KEYCHAIN_ACCOUNT
+  const result = await runCommandWithStdin('/usr/bin/security',
+    ['find-generic-password', '-s', AGY_KEYCHAIN_SERVICE, '-a', account], { timeoutMs: 1000 })
+  if (!result.timedOut && result.code === 44) return null
+  if (result.timedOut || result.code !== 0) throw classifyMacKeychainError(result)
+  // Modifications include normal token renewal. Creation identifies the slot
+  // across those updates without exposing any attributes to the renderer.
+  const created = /"cdat"<timedate>=0x[0-9A-Fa-f]+\s+"(\d{14}Z)/.exec(result.stdout)?.[1]
+  if (!created) throw classifyMacKeychainError(result)
+  return `keychain:${account}:${created}`
+}
+
 async function readMacKeychainCredential(): Promise<ParsedAgyCredential | null> {
   const res = await runCommandWithStdin(
     '/usr/bin/security',
@@ -436,7 +452,7 @@ async function writeLinuxSecretToolCredential(nextContents: string): Promise<voi
   }
 }
 
-function shouldForceFileKeyring(env: NodeJS.ProcessEnv): boolean {
+export function shouldForceFileKeyring(env: NodeJS.ProcessEnv): boolean {
   const force = env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE?.trim().toLowerCase()
   if (force === '1' || force === 'true') return true
   const v1 = env.AGY_USE_FILE_KEYRING?.trim().toLowerCase()

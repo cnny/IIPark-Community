@@ -1,4 +1,4 @@
-import { uiError, uiHandlers, uiText, uiFailure, cliFailure, installFailure, manualReason } from './ui-error.js'
+import { uiError, uiException, uiHandlers, uiText, uiFailure, cliFailure, installFailure, manualReason, type FailureNotice } from './ui-error.js'
 import { errorFromMainResult } from '../shared/main-display.js'
 import { employeeContext } from './agents/edition-dialogue.js'
 import { prepareDataRoot } from './data-root.js'
@@ -52,7 +52,7 @@ import { parseExternalQuota, readExternalQuota } from './agents/external-quota.j
 import { projectMounts } from '../shared/requirement-projects.js'
 import { messageHasPendingPrompt } from '../shared/turn-blocks.js'
 import { stableDirectory, verifyMountOrigin } from './agents/project-mount-guard.js'
-import { getCliInstallPlan, installManagedCli } from './agents/cli-installer.js'
+import { getCliInstallPlan, installManagedCli, type CliDependency } from './agents/cli-installer.js'
 import { ProviderManager } from './agents/providers.js'
 import { QuotaManager } from './agents/quota.js'
 import { SubagentMcpServer } from './agents/subagent-mcp-server.js'
@@ -89,6 +89,8 @@ export function isSafeExternalUrl(rawUrl: string): string | null {
   }
 }
 
+type InstallPlan = NonNullable<SetProviderEnabledResult['installPlan']>
+
 export interface IIParkRuntimeOptions {
   systemLanguages?: () => readonly string[]
   employeeBrowser?: import('./browser/commands.js').BrowserAccess
@@ -101,8 +103,8 @@ export interface IIParkRuntimeOptions {
   sealer?: SecretSealer
   startSubagentServer?: boolean
   startQuotaPolling?: boolean
-  confirmCliInstall?: (kind: AgentKind, plan: { source: string; target: string; manualReason?: string }) => Promise<boolean>
-  installCli?: (kind: AgentKind, dataDir: string, options?: { retryInvalid?: boolean }) => Promise<void>
+  confirmCliInstall?: (kind: AgentKind, plan: InstallPlan, dependency?: CliDependency) => Promise<boolean>
+  installCli?: typeof installManagedCli
 }
 
 export interface IIParkRuntime {
@@ -142,6 +144,16 @@ export interface RegisterIIParkIpcDeps {
   pickFolder: () => Promise<PickFolderResult>
   openExternalUrl: (safeUrl: string) => Promise<void>
   revealInFinder: (targetPath: string) => Promise<{ ok: boolean }>
+}
+
+export function agentSetupCheck(accounts: Pick<AgentAccountManager, 'getLoadError'>,
+  engine: Pick<LocalAgentEngine, 'employeeAgentError'>) {
+  return (agent: AgentKind, report?: (notice: FailureNotice) => void) => {
+    if (!accounts.getLoadError(agent)) return engine.employeeAgentError(agent, report)
+    const value = agentName(agent)
+    report?.({ key: 'accountRead', value })
+    return uiText('accountRead', value)
+  }
 }
 
 export async function createIIParkRuntime(options: IIParkRuntimeOptions): Promise<IIParkRuntime> {
@@ -262,7 +274,7 @@ export async function createIIParkRuntime(options: IIParkRuntimeOptions): Promis
     resolveAccountId: kind => hasManagedAccounts(kind) ? accountManager.getActiveAccountIdSync(kind) : null,
     resolveAccountEnv: (kind) => {
       if (!providerManagerRef?.canLaunch(kind)) {
-        throw new Error(tMain('engine.providerDisabled', { label: agentName(kind) }))
+        throw uiException('providerDisabled', agentName(kind))
       }
       return accountManager.getLaunchEnv(kind)
     },
@@ -344,6 +356,7 @@ export async function createIIParkRuntime(options: IIParkRuntimeOptions): Promis
     hasLiveModels: (kind) => agentEngine.hasCachedModels(kind),
     resolveActiveRuntimeIsolation: resolveManagedHomes,
     canRun: kind => accountManager.canRun(kind),
+    onLocalStatus: (kind, binaryPath) => accountManager.probeLocalStatus(kind, binaryPath),
     resolveAgentEnv: (kind, versionOnly) => versionOnly ? accountManager.getVersionProbeEnv(kind) : accountManager.getAgentEnv(kind),
     resolveCodexCliHomeDir: () => accountManagerRef?.getActiveCodexCliHomeDirSync() ?? null
   })
@@ -357,7 +370,7 @@ export async function createIIParkRuntime(options: IIParkRuntimeOptions): Promis
       await providerManager.refresh({ agentType: kind, refresh: true, probeAuth: false })
       if (!providerManager.canLaunch(kind)) throw new Error(tMain('engine.providerDisabled', { label: agentName(kind) }))
     },
-    onAccountSwitched: async (provider) => {
+    onAccountSwitched: async (provider, probingLocal) => {
       providerManager.clearAuthCache(provider)
       await agentEngine.onAgentAccountChanged(provider)
       quotaManagerRef?.onAccountChanged(provider)
@@ -366,8 +379,10 @@ export async function createIIParkRuntime(options: IIParkRuntimeOptions): Promis
         if (!isDisposing && key === accountManager.accountKey(provider)) broadcast(PROVIDERS_UPDATED, update)
       }
       // Publish the login check immediately, even if loading the model list takes longer.
-      void providerManager.refresh({ refresh: true, probeAuth: true, agentType: provider })
-        .then(providers => publish({ providers })).catch(() => undefined)
+      if (!probingLocal) {
+        void providerManager.refresh({ refresh: true, probeAuth: true, agentType: provider })
+          .then(providers => publish({ providers })).catch(() => undefined)
+      }
       void agentEngine.getModelCatalog({ refresh: true, agentType: provider })
         .then(catalog => publish({ catalog }), () => publish({ catalog: agentEngine.getCachedCatalogsSync() }))
     }
@@ -386,6 +401,7 @@ export async function createIIParkRuntime(options: IIParkRuntimeOptions): Promis
     isWindowActive,
     canRun: kind => accountManager.canRun(kind),
     getActiveCodexHomeDir: () => accountManager.getActiveCodexCliHomeDirSync(),
+    getLocalCodexCredentials: () => accountManager.getLocalCodexCredentials(),
     getActiveAgyIsolation: () => accountManager.getActiveAgyIsolationSync(),
     readCodexRateLimits: () => agentEngine.readCodexRateLimits(),
     readExternalQuota: async (kind) => {
@@ -573,9 +589,7 @@ export async function createIIParkRuntime(options: IIParkRuntimeOptions): Promis
       engine: agentEngine,
       listProjects: () => projectStore.list(normalized),
       isAgentEnabled: (agent) => isAgentKind(agent) && agentEnabled(effectiveSettings().enabledAgents, agent),
-      getAgentSetupError: agent => accountManager.getLoadError(agent)
-        ? uiText('accountRead', agentName(agent))
-        : agentEngine.employeeAgentError(agent),
+      getAgentSetupError: agentSetupCheck(accountManager, agentEngine),
       getDefaultSelection: defaultCompanySelection
     })
     companies.set(normalized, service)
@@ -788,18 +802,17 @@ export function registerIIParkIpc(
   ipcMain.handle(IIPARK_IPC.PROVIDERS_REMOVE_ACCOUNT, (_e, input: RemoveAgentAccountInput) =>
     accountManager.removeAccount(input)
   )
-  type InstallPlan = ReturnType<typeof getCliInstallPlan>
-  type Offer = { plan: InstallPlan; valid: () => boolean; expires: number; retry: boolean }
+  type Offer = { plan: InstallPlan; dependency?: CliDependency; valid: () => boolean; expires: number; retry: boolean }
   const offers = new Map<AgentKind, Offer>()
   const askInstall = async (kind: AgentKind, offer: Offer) => {
     try {
       if (!offer.valid()) return false
-      if (runtime.confirmCliInstall) return await runtime.confirmCliInstall(kind, { ...offer.plan }) === true
+      const { plan, dependency } = offer
+      if (runtime.confirmCliInstall) return await runtime.confirmCliInstall(kind, { ...plan }, dependency && { ...dependency }) === true
       const { dialog } = await import('electron')
       const parent = runtime.getMainWindow()
       if (!parent || !offer.valid()) return false
-      const { source, target } = offer.plan
-      const { response } = await dialog.showMessageBox(parent, installDialog(agentName(kind), source, target))
+      const { response } = await dialog.showMessageBox(parent, installDialog(agentName(kind), plan.source, plan.target, dependency))
       return response === 1
     } catch {
       return false
@@ -824,6 +837,7 @@ export function registerIIParkIpc(
       if (!offer || cancelled() || !valid() || !offer.valid() || Date.now() >= offer.expires) return false
       const plan = getCliInstallPlan(kind, dataDir)
       return !plan.manualReason && plan.source === offer.plan.source && plan.target === offer.plan.target &&
+        plan.dependency?.source === offer.dependency?.source && plan.dependency?.missing === offer.dependency?.missing &&
         !settingsStore.getSync().agentBinaryOverrides?.[kind]?.trim()
     }
     const probe = async () => (await providerManager.refresh({
@@ -840,11 +854,12 @@ export function registerIIParkIpc(
         if (status?.cliState !== 'missing') return toggleResult(cliFailure(status, 'probe'))
         await saveEnabled(kind, false)
         if (cancelled()) return cancel()
-        const installPlan = getCliInstallPlan(kind, dataDir)
+        // Dependency approval belongs to the native prompt, never the renderer.
+        const { dependency, ...installPlan } = getCliInstallPlan(kind, dataDir)
         if (status.binaryOverride) Object.assign(installPlan, manualReason('fixPath'))
         if (!offer || installPlan.manualReason) {
           if (!installPlan.manualReason && valid()) offers.set(kind, {
-            plan: { ...installPlan }, valid, expires: Date.now() + 120_000, retry: providerManager.canRetryManagedCli(kind)
+            plan: { ...installPlan }, dependency, valid, expires: Date.now() + 120_000, retry: providerManager.canRetryManagedCli(kind)
           })
           return toggleResult({ installPlan })
         }
@@ -861,8 +876,7 @@ export function registerIIParkIpc(
           try {
             progress('installing')
             if (!current()) return cancel()
-            if (retryInvalid) await runtime.installCli(kind, dataDir, { retryInvalid: true })
-            else await runtime.installCli(kind, dataDir)
+            await runtime.installCli(kind, dataDir, { retryInvalid, approvedDependency: offer.dependency?.source })
           } catch (error) {
             // The installer returns sanitized diagnostics only. Never forward a
             // subprocess error, its command or its environment from a probe.
@@ -1124,11 +1138,11 @@ export function registerIIParkIpc(
   )
   ipcMain.handle(IIPARK_IPC.SESSIONS_SEND, async (event, input: IIParkSessionSendInput) => {
     if (!input || typeof input.sessionId !== 'string' || !input.sessionId.trim()) {
-      return { ok: false, error: tMain('engine.sessionNotFound') }
+      return { ok: false, ...uiFailure('sessionNotFound') }
     }
     const { sessionId, ...msgInput } = input
     if (!agentEngine.canControlChat(sessionId)) throw unavailableSpaceErr()
-    if (admittingChats.has(sessionId)) return { ok: false, error: tMain('engine.busySend') }
+    if (admittingChats.has(sessionId)) return { ok: false, ...uiFailure('busySend') }
     admittingChats.add(sessionId)
     try {
       const reply = msgInput.deliveryReply
@@ -1147,7 +1161,7 @@ export function registerIIParkIpc(
   const checkChat = async (id: string) => {
     const session = await agentEngine.getSession(id)
     if (!(session?.employeeChatBotId || session?.bossChat) || !canUseActiveAgentSpace(session.spaceKey) ||
-        session.status === 'running' || session.status === 'waiting_approval') throw new Error(tMain('engine.busySend'))
+        session.status === 'running' || session.status === 'waiting_approval') throw uiException('busySend')
   }
   ipcMain.handle(IIPARK_IPC.SESSIONS_COMPACT, async (_e, id: string) => {
     await checkChat(id)

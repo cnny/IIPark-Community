@@ -1,5 +1,5 @@
 import { useLanguage, getLanguage, t } from '../state/i18n.js'
-import { accountErrorText, actionError, ipcError, useLocalizedError, errorText } from '../state/useLocalizedError.js'
+import { accountErrorText, accountLabelText, actionError, sessionActionError, ipcError, useLocalizedError, errorText } from '../state/useLocalizedError.js'
 import { useWorkspacePanel } from './workspaceContext.js'
 import { ArrowUp, FileText, Paperclip, X } from 'lucide-react'
 import {
@@ -38,8 +38,13 @@ function commandLabel(command: AgentNativeCommand) {
 }
 
 const isOrchestration = (id: string, path?: string) => id === 'orchestration' && path === 'iipark://skills/orchestration'
-const mentionLabel = (ref: PromptMentionRef) =>
-  ref.kind === 'skill' && isOrchestration(ref.id, ref.path) ? t('people.orchestrate') : ref.label
+// Draft references go straight into the prompt. Keep display metadata out of
+// the payload, including when the same draft is reopened.
+const defaultThreads = new WeakSet<PromptMentionRef>()
+function mentionLabel(ref: PromptMentionRef) {
+  if (defaultThreads.has(ref)) return t('people.newChat')
+  return ref.kind === 'skill' && isOrchestration(ref.id, ref.path) ? t('people.orchestrate') : ref.label
+}
 
 export interface ChatDraft {
   attachments?: LocalAttachment[]
@@ -85,7 +90,7 @@ export function ChatImages({ attachments, remove }: {
   attachments?: LocalAttachment[]
   remove?: (id: string) => void
 }) {
-  useLanguage()
+  const { t } = useLanguage()
   const [preview, setPreview] = useState<LocalAttachment>()
   const popup = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -97,12 +102,12 @@ export function ChatImages({ attachments, remove }: {
       {a.previewDataUrl ? <button type="button" title={a.name} onClick={() => setPreview(a)}>
         <img src={a.previewDataUrl} alt={a.name} />
       </button> : <span className="chat-file" title={a.name}><FileText size={16} /><bdi>{a.name}</bdi></span>}
-      {remove && <button type="button" aria-label={a.kind === 'image' ? t('common.remove') + ' · ' + t('chat.image') : t('common.remove') + ' · ' + t('workspace.files')} onClick={() => remove(a.id)}><X size={13} /></button>}
+      {remove && <button type="button" aria-label={a.kind === 'image' ? t('common.remove') + ' · ' + t('chat.attachedImage') : t('common.remove') + ' · ' + t('workspace.files')} onClick={() => remove(a.id)}><X size={13} /></button>}
     </div>)}
     {preview && <dialog ref={popup} className="chat-image-preview" onClick={() => popup.current?.close()}
       onKeyDown={e => e.stopPropagation()} onClose={() => setPreview(undefined)}>
       <img src={preview.previewDataUrl} alt={preview.name} />
-      <button type="button" aria-label={t('common.close') + ' · ' + t('chat.image')}><X size={20} /></button>
+      <button type="button" aria-label={t('common.close') + ' · ' + t('chat.attachedImage')}><X size={20} /></button>
     </dialog>}
   </div>
 }
@@ -119,12 +124,12 @@ function isChatImage(file: File) {
 
 export async function saveImage(file: File) {
   if (!isChatImage(file)) {
-    throw actionError(tr => tr('chat.image') + ' · PNG, JPEG, WebP, GIF')
+    throw actionError(tr => tr('chat.attachedImage') + ' · PNG, JPEG, WebP, GIF')
   }
-  if (file.size > 4 * 1024 * 1024) throw actionError(tr => tr('chat.image') + ' ≤ ' + (4).toLocaleString(getLanguage().intlLocale, { style: 'unit', unit: 'megabyte' }))
+  if (file.size > 4 * 1024 * 1024) throw actionError(tr => tr('chat.attachedImage') + ' ≤ ' + (4).toLocaleString(getLanguage().intlLocale, { style: 'unit', unit: 'megabyte' }))
   const reader = new FileReader()
   const dataBase64 = await new Promise<string>((resolve, reject) => {
-    reader.onerror = () => reject(actionError(tr => tr('chat.image') + ' · ' + tr('people.readFailed')))
+    reader.onerror = () => reject(actionError(tr => tr('chat.attachedImage') + ' · ' + tr('people.readFailed')))
     reader.onload = () => resolve(String(reader.result))
     reader.readAsDataURL(file)
   })
@@ -132,9 +137,9 @@ export async function saveImage(file: File) {
   return { ...attachment, name: file.name || attachment.name }
 }
 
-export function contextUsageLabel(usage: LocalSession['usage'] | undefined) {
+export function contextUsageLabel(usage: LocalSession['usage'] | undefined, language = getLanguage()) {
+  const { t, intlLocale } = language
   if (!usage) return t('chat.pendingUsage')
-  const { intlLocale } = getLanguage()
   const fields = [t('chat.context')]
   if (usage.percentageOnly || usage.contextWindow > 0) {
     fields.push((usage.percent / 100).toLocaleString(intlLocale, { style: 'percent', maximumFractionDigits: 2 }))
@@ -152,11 +157,11 @@ export function contextUsageLabel(usage: LocalSession['usage'] | undefined) {
 }
 
 function ContextUsage({ usage, name }: { usage: LocalSession['usage']; name?: string }) {
-  useLanguage()
+  const language = useLanguage()
   const percent = usage && (usage.percentageOnly || usage.contextWindow > 0) ? usage.percent : null
-  const label = (name ? name + ' · ' : '') + contextUsageLabel(usage)
+  const label = (name ? '\u2068' + name + '\u2069 · ' : '') + contextUsageLabel(usage, language)
   return <span className="chat-capacity" tabIndex={0} role="img" aria-label={label}>
-    {name && <small>{name}</small>}
+    {name && <small dir="auto">{name}</small>}
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" strokeWidth="2.2" aria-hidden="true">
       <circle cx="8" cy="8" r="6" stroke="currentColor" opacity={percent === null ? 0.55 : 0.32}
         strokeDasharray={percent === null ? '2.7 2' : undefined} />
@@ -171,7 +176,8 @@ export function ChatComposer({
   memory, value, onChange, onSend, disabled, sendDisabled, placeholder, label, maxLength, commands, session, usage = session?.usage, usageName, tools,
   inputRef, onBlur, onSelect, onKeyDown, onClick, onAttachmentsChange, agentType: kind, workspacePath, people = [], onFork
 }: Props) {
-  const { intlLocale, locale } = useLanguage()
+  const language = useLanguage()
+  const { t, intlLocale, locale } = language
   const localRef = useRef<HTMLTextAreaElement>(null)
   const input = inputRef ?? localRef
   const fileInput = useRef<HTMLInputElement>(null)
@@ -188,6 +194,8 @@ export function ChatComposer({
   const agentType = session?.agentType ?? kind
   const sendWithModifier = useIIParkState(s => s.settings?.sendKey === 'cmd_enter')
   const isMac = useIIParkState(s => s.appInfo?.isMac)
+  const newlineKey = sendWithModifier ? 'Enter' : 'Shift + Enter'
+  const sendKey = sendWithModifier ? (isMac ? '⌘ Enter' : 'Ctrl + Enter') : 'Enter'
   const cwd = session?.workspacePath ?? workspacePath
   const profile = useIIParkState(state => agentType && state.accounts?.providers[agentType as keyof typeof state.accounts.providers])
   const quota = useIIParkState(state => agentType && state.quota?.providers[agentType])
@@ -223,10 +231,10 @@ export function ChatComposer({
     : infoType === 'mcp' ? caps?.mcpServers.map(m => [m.name, t('chat.tools'), m.toolsCount.toLocaleString(intlLocale)].join(' · ')).join(' / ') || 'MCP · ' + t('common.unavailable')
     : infoType === 'status' ? [
       agentType && engineLabel(agentType), modelId, effort,
-      (profile && accountErrorText(locale, profile)) || activeAccount?.label || (profile && t('chat.addAccount')),
-      contextUsageLabel(usage)
+      (profile && accountErrorText(locale, profile)) || (activeAccount && accountLabelText(locale, activeAccount)) || (profile && t('chat.addAccount')),
+      contextUsageLabel(usage, language)
     ].filter(Boolean).join(' · ')
-    : infoType === 'usage' ? renderQuotaSummary(quota) + ' · ' + contextUsageLabel(usage) : ''
+    : infoType === 'usage' ? renderQuotaSummary(quota) + ' · ' + contextUsageLabel(usage, language) : ''
   const busy = sending || loading || disabled
   const hasFileRef = selection.mentions?.some(m => m.kind === 'file')
   const canSend = !busy && !sendDisabled && (!!value.trim() || attachments.length > 0 || hasFileRef || (!!session && (!!selection.nativeCommand || !!selection.skills?.length)))
@@ -297,7 +305,7 @@ export function ChatComposer({
     } else if (session && c.name === 'compact') {
       native.push({ ...command, run: () => void runAction(async () => {
         const result = await window.iipark.sessions.compact(session.id)
-        if (!result.ok) throw actionError(tr => tr('chat.compact') + ' · ' + tr('common.failed'), result)
+        if (!result.ok) throw sessionActionError(tr => tr('chat.compact') + ' · ' + tr('common.failed'), result)
         setInfo('compact')
       }) })
     } else if (session && c.name === 'fork' && onFork) {
@@ -360,7 +368,7 @@ export function ChatComposer({
       if (p.choose) p.choose()
       else replaceToken(p.insert + ' ')
     } })),
-    ...refs.map(ref => ({ name: mentionLabel(ref), label: refLabels[ref.kind] + ' · ' + (ref.path ?? ref.uri ?? ref.label), run: () => {
+    ...refs.map(ref => ({ name: mentionLabel(ref), label: refLabels[ref.kind] + ' · ' + (ref.path ?? ref.uri ?? mentionLabel(ref)), run: () => {
       replaceToken('')
       const mentions = selection.mentions ?? []
       if (!mentions.some(m => m.kind === ref.kind && m.id === ref.id && (ref.kind !== 'skill' || m.path === ref.path))) setSelection({ ...selection, mentions: [...mentions, ref] })
@@ -434,8 +442,12 @@ export function ChatComposer({
         if (!live) return
         setResources([
           ...files.map(f => ({ kind: f.isDirectory ? 'folder' as const : 'file' as const, id: f.path, label: f.name, path: f.path })),
-          ...threads.filter(t => t.id !== session?.id && t.employeeChatBotId)
-            .map(t => ({ kind: 'thread' as const, id: t.id, label: t.title }))
+          ...threads.filter(thread => thread.id !== session?.id && thread.employeeChatBotId)
+            .map(thread => {
+              const ref: PromptMentionRef = { kind: 'thread', id: thread.id, label: thread.title }
+              if (thread.titleSource === 'default') defaultThreads.add(ref)
+              return ref
+            })
         ])
       }).catch(err => { if (live) setError(readFailure('chat.refs', err)) })
         .finally(() => { if (live) setSearching(false) })
@@ -539,6 +551,7 @@ export function ChatComposer({
         focus()
       }}>@{mentionLabel(item)}<X size={12} /></button>)}
     <textarea ref={input} rows={1} value={value} aria-label={label} maxLength={maxLength}
+      aria-description={'\u2066' + newlineKey + '\u2069 ' + t('settings.newline')}
       placeholder={placeholder} readOnly={sending} onSelect={onSelect} onClick={e => { onClick?.(); detect(value, e.currentTarget.selectionStart) }} onBlur={onBlur}
       onPaste={e => {
         const files = Array.from(e.clipboardData.files)
@@ -599,10 +612,10 @@ export function ChatComposer({
           onChange={permissionMode => switchConfig({ permissionMode })} />
       </>}
       {tools}
-      <small><bdi dir="ltr">{sendWithModifier ? 'Enter' : 'Shift + Enter'}</bdi> {t('settings.newline')}</small>
+      <small><bdi dir="ltr">{newlineKey}</bdi> {t('settings.newline')}</small>
       {usage !== undefined && <ContextUsage usage={usage} name={usageName} />}
       <button type="button" className="primary" disabled={!canSend}
-        title={t('chat.sendNow') + ' · ' + (sendWithModifier ? (isMac ? '⌘ Enter' : 'Ctrl + Enter') : 'Enter')} onClick={() => void submit()}>
+        title={t('chat.sendNow') + ' · \u2066' + sendKey + '\u2069'} onClick={() => void submit()}>
         <ArrowUp size={16} />{t('chat.sendNow')}
       </button>
     </div>

@@ -134,7 +134,7 @@ export const fa: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "تاریخچهٔ گفتگو برای ادامهٔ روان خلاصه شد.",
   "engine.emptyMessage": "پیام نباید خالی باشد",
   "engine.busySend": "گفتگو در حال اجراست. به صف اضافه کنید یا ابتدا «توقف» را بزنید",
-  "engine.providerDisabled": "ارائه‌دهندهٔ هوش مصنوعی «{{label}}» غیرفعال است. از ترجیحات ← ارائه‌دهندگان هوش مصنوعی فعالش کنید یا از پایین چپ موتور فعالی برگزینید.",
+  "engine.providerDisabled": "موتور «{{label}}» غیرفعال است. «تنظیمات» را باز کنید، این موتور را در بخش «موتورهای دیگر» انتخاب کنید و روی «فعال‌سازی» کلیک کنید.",
   "engine.unsupportedAgent": "نوع عامل پشتیبانی نمی‌شود: {{agentType}}",
   "engine.globalInstructionsHeader": "[دستورالعمل‌های شخصی سراسری]",
   "engine.projectInstructionsHeader": "[دستورالعمل‌های پروژه: {{name}}]",

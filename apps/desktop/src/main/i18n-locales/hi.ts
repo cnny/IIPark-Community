@@ -134,7 +134,7 @@ export const hi: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "बातचीत जारी रखने के लिए इतिहास का सार बनाया गया।",
   "engine.emptyMessage": "संदेश खाली नहीं हो सकता",
   "engine.busySend": "चैट जारी है। कतार में जोड़ें या पहले रोकें दबाएँ",
-  "engine.providerDisabled": "AI प्रदाता “{{label}}” बंद है। प्राथमिकताएँ → AI प्रदाता में चालू करें या नीचे बाईं ओर सक्रिय इंजन चुनें।",
+  "engine.providerDisabled": "“{{label}}” सक्रिय नहीं है। “सेटिंग” खोलें, “अन्य इंजन” में यह इंजन चुनें और “सक्रिय करें” पर क्लिक करें।",
   "engine.unsupportedAgent": "असमर्थित एजेंट प्रकार: {{agentType}}",
   "engine.globalInstructionsHeader": "[सभी जगह लागू निजी निर्देश]",
   "engine.projectInstructionsHeader": "[प्रोजेक्ट के विशिष्ट निर्देश: {{name}}]",

@@ -6,6 +6,7 @@ import path from 'node:path'
 
 const info = (file: string) => lstatSync(file, { throwIfNoEntry: false, bigint: true })
 const unsafe = () => uiError('agyPath', new Error('Antigravity 账号路径或会话文件归属不明'))
+const loginFiles = ['antigravity-oauth-token', 'antigravity-oauth-token-unified', 'antigravity-oauth-token-unified-session']
 
 // Check each component before mkdir or inspecting any child, including missing targets
 // behind dangling links. macOS exposes the system temporary roots through these aliases.
@@ -50,7 +51,8 @@ export function checkAgyAccount(base: string, app = 'antigravity-cli', shared = 
     checkTree(path.join(root, 'skills'))
     checkTree(path.join(root, app, 'skills'))
     for (const name of ['brain', 'conversations', 'sessions', 'cache']) checkAgyDirectory(path.join(root, app, name))
-    for (const name of ['settings.json', 'antigravity-oauth-token']) checkAgyFile(path.join(root, app, name))
+    for (const name of ['settings.json', ...loginFiles]) checkAgyFile(path.join(root, app, name))
+    checkAgyFile(path.join(root, 'antigravity-unified-session'))
   }
   for (const name of ['session-gemini', '.tmp', '.run']) checkAgyDirectory(path.join(path.dirname(base), name))
 }
@@ -63,6 +65,8 @@ export function createAgyOverlay(base: string, preferred: string, skills: string
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const app = 'antigravity-cli'
   const links = new Map<string, string>()
+  const unifiedMarker = 'antigravity-unified-session'
+  if (checkAgyFile(path.join(base, unifiedMarker))) links.set(unifiedMarker, path.join(base, unifiedMarker))
   if (skills) {
     for (const name of [app, 'config/config.json', 'config/.migrated', 'config/projects', 'config/skills', 'skills']) {
       const target = path.join(name.endsWith('skills') ? skills : base, name)
@@ -135,8 +139,10 @@ export function createAgyOverlay(base: string, preferred: string, skills: string
     if (!skills) {
       directory(app)
       directory('config/agents')
-      const token = path.join(app, 'antigravity-oauth-token')
-      links.set(token, path.join(base, token))
+      for (const name of loginFiles) {
+        const token = path.join(app, name)
+        if (checkAgyFile(path.join(base, token))) links.set(token, path.join(base, token))
+      }
     }
     for (const [name, target] of links) {
       add(name, file => symlinkSync(target, file, info(target)?.isDirectory() ? 'dir' : 'file'))

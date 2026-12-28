@@ -1,4 +1,4 @@
-import { uiError, turnFailure } from '../ui-error.js'
+import { uiError } from '../ui-error.js'
 import type { EditionCommand, SecretaryCard } from '../../shared/company.js'
 import { meetingView, profileFields, type EditionEngineMethod } from './edition-options.js'
 import { AgentKindSchema, ReasoningEffortSchema, redactSecretsInText } from '@iipark/protocol'
@@ -45,7 +45,7 @@ import { CompanyRuntimeProjection } from './projection.js'
 import { botConversations, readRobotTrace } from './robot-trace.js'
 import type { CandidateDesignInput } from './recruitment.js'
 import { interviewInput } from './edition-secretary.js'
-import { SecretaryService, type SecretaryDeps, type SecretaryDelegateItem, type SecretaryDelegateResult } from './secretary.js'
+import { recordDelegateFailure, SecretaryService, type SecretaryDeps, type SecretaryDelegateItem, type SecretaryDelegateResult } from './secretary.js'
 import {
   applyMemoryPatch, applySoulPatch, isSafeLearnedText, learnableMemoryLines, learnableSoulLines,
   serializeSoulMarkdown, sha256Hex, utf8Bytes
@@ -97,7 +97,7 @@ export interface CompanyDeps {
     Partial<Pick<LocalAgentEngine, 'correctEmployeeTask' | 'generateSessionTitle' | 'readSubagentTrace' | 'queueTurnContext' | 'getCachedModelCatalogSync' | EditionEngineMethod>>
   listProjects: () => Promise<Project[]> | Project[]
   isAgentEnabled?: (agentType: AgentKind) => boolean
-  getAgentSetupError?: (agentType: AgentKind) => string | undefined
+  getAgentSetupError?: MeetingDeps['getAgentSetupError']
   getDefaultSelection?: () => AgentModelSelection | undefined
   now?: () => number
   frameWindowMs?: number
@@ -203,12 +203,8 @@ export abstract class CompanyServiceBase {
           const onSent = meta?.cardId ? () => this.projection.onSecretaryDispatch(item.botId) : undefined
           result.taskIds.push(await deps.sendToBot({ ...item, idempotencyKey }, onSent))
         } catch (error) {
-          const failure = turnFailure(error)
-          const text = redactSecretsInText(failure.error)
-          // A notice also contains the formatted text. Never bypass receipt redaction.
-          if (failure.mainNotice && text === failure.error) meetingNotices?.set(idx, failure.mainNotice)
-          ;(result.failedIndexes ??= []).push(idx)
-          ;(result.errors ??= []).push(text)
+          const notice = recordDelegateFailure(result, idx, error)
+          if (notice) meetingNotices?.set(idx, notice)
         }
       }
       return result
@@ -765,7 +761,8 @@ export abstract class CompanyServiceBase {
           ...(sent.taskIds ? { taskIds: sent.taskIds } : {}),
           ...this.dispatchStatus(sent.taskIds),
           ...(sent.failedIndexes ? { failedIndexes: sent.failedIndexes } : {}),
-          ...(sent.errors ? { errors: sent.errors } : {})
+          ...(sent.errors ? { errors: sent.errors } : {}),
+          ...(sent.errorNotices && { errorNotices: sent.errorNotices })
         }
       }
 
@@ -787,7 +784,8 @@ export abstract class CompanyServiceBase {
           ...(confirmed.meetingId ? { meetingId: confirmed.meetingId } : {}),
           ...(confirmed.roomId ? { roomId: confirmed.roomId } : {}),
           ...(confirmed.failedIndexes ? { failedIndexes: confirmed.failedIndexes } : {}),
-          ...(confirmed.errors ? { errors: confirmed.errors } : {})
+          ...(confirmed.errors ? { errors: confirmed.errors } : {}),
+          ...(confirmed.errorNotices && { errorNotices: confirmed.errorNotices })
         }
       }
 

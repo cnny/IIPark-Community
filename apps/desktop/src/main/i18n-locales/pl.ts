@@ -134,7 +134,7 @@ export const pl: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Historię rozmowy podsumowano, by płynnie ją kontynuować.",
   "engine.emptyMessage": "Wiadomość nie może być pusta",
   "engine.busySend": "Czat zajęty. Dodaj do kolejki lub kliknij Zatrzymaj",
-  "engine.providerDisabled": "Dostawca AI „{{label}}” jest wyłączony. Włącz go w Preferencje → Dostawcy AI lub wybierz aktywny silnik w lewym dolnym rogu.",
+  "engine.providerDisabled": "Silnik „{{label}}” jest wyłączony. Otwórz „Ustawienia”, wybierz ten silnik w sekcji „Inne silniki” i kliknij „Włącz”.",
   "engine.unsupportedAgent": "Nieobsługiwany typ agenta: {{agentType}}",
   "engine.globalInstructionsHeader": "[Ogólne instrukcje osobiste]",
   "engine.projectInstructionsHeader": "[Instrukcje projektu: {{name}}]",

@@ -5,15 +5,17 @@ import { fileURLToPath } from 'node:url'
 import type { IpcMain } from 'electron'
 import { SUPPORTED_LOCALE_CODES as locales } from '@iipark/protocol'
 import { registerCompanyIpc } from '../src/main/company/ipc.js'
-import { MeetingService } from '../src/main/company/meeting.js'
+import type { FastUtilityTurnResult } from '../src/main/agents/engine.js'
+import { agentSetupCheck } from '../src/main/runtime.js'
+import { MeetingService, type MeetingDeps } from '../src/main/company/meeting.js'
 import { CompanyServiceBase, type CompanyDeps } from '../src/main/company/service-base.js'
 import { isValidPersistedMeetingShape } from '../src/main/company/store-base.js'
 import { getMainLocale, setMainLocale } from '../src/main/i18n.js'
 import { turnFailure, uiError, uiFailure } from '../src/main/ui-error.js'
 import { dispatchErrorText } from '../src/renderer/components/meetingText.js'
 import { COMPANY_SCHEMA, MEETING_ROOM_ID, type CompanyCommandResult, type CompanyQuery,
-  type Meeting, type MeetingActionItem } from '../src/shared/company.js'
-import { captureMainMessage, displayMainMessage, errorFromMainResult, mainNoticeText } from '../src/shared/main-display.js'
+  type Meeting, type MeetingSummary, type MeetingActionItem } from '../src/shared/company.js'
+import { displayMeetingNotice, displayMeetingLastText, displaySecretaryNotice, captureMainMessage, displayMainMessage, errorFromMainResult, mainNoticeText } from '../src/shared/main-display.js'
 import { IPC_CHANNELS } from '../src/shared/types.js'
 
 const at = '2026-01-01T00:00:00Z'
@@ -204,4 +206,114 @@ test('only missing delegate errors use the default notice, never an external loo
   assert.deepEqual(turnFailure(errorFromMainResult(raw)), { error: raw })
   assert.deepEqual(turnFailure(errorFromMainResult(external, app.mainNotice)), { error: external })
   assert.deepEqual(turnFailure(errorFromMainResult(app.error, 'malformed')), { error: app.error })
+})
+
+const timeout = {
+  ok: false, text: '', error: 'Fast utility turn timed out after 12000ms',
+  failureNotice: { key: 'utilityTimeout' as const, value: '12000 ms' },
+  agentType: 'codex' as const, modelId: null, reasoningEffort: null, latencyMs: 12000
+}
+
+test('interview reasons survive real recruitment, thread storage and IPC without translating provider diagnostics', async t => {
+  const root = await mkdtemp(fileURLToPath(new URL('./.interview-', import.meta.url)))
+  let result: FastUtilityTurnResult = timeout
+  const open = () => new TestCompany({
+    root, spaceKey: 'personal', zh: () => false, canUse: () => true, broadcast() {},
+    listProjects: () => [], findTaskByIdempotencyKey: () => null, sendToBot: async () => assert.fail(),
+    engine: {
+      getSession: async () => null, listSessions: async () => [], listBotSessionsSync: () => [],
+      runFastUtilityTurn: async () => result
+    }
+  })
+  let service = open()
+  t.after(async () => { service.dispose(); await rm(root, { recursive: true, force: true }) })
+  const invoke = commandChannel(() => service)
+  const recruit = async (input: FastUtilityTurnResult) => {
+    result = input
+    const { threadId } = await invoke({ action: 'recruit', spaceKey: 'personal', request: 'Illustrator' })
+    await service.secretary.waitIdle()
+    const read = async () => (await invoke({ action: 'secretary_thread', threadId: threadId!, spaceKey: 'personal' }))
+      .thread!.messages.at(-1)!
+    const last = await read()
+    assert.equal(last.role, 'system')
+    service.dispose()
+    service = open()
+    assert.deepEqual(await read(), last)
+    return last
+  }
+  const timed = await recruit(timeout)
+  const external = await recruit({ ...timeout, failureNotice: undefined })
+  const invalid = await recruit({ ...timeout, ok: true, text: '{}', error: undefined, failureNotice: undefined })
+  const same = await recruit({ ...timeout, error: '候选人资料不完整，请重新面试。', failureNotice: undefined })
+  assert.equal(timed.text, external.text)
+  assert.equal(invalid.text, same.text)
+  assert.ok(timed.reasonNotice && invalid.reasonNotice)
+  assert.equal(external.reasonNotice, undefined)
+  assert.equal(same.reasonNotice, undefined)
+  for (const locale of locales) {
+    const prefix = mainNoticeText(locale, 'interviewFailed') + '\n'
+    assert.equal(displaySecretaryNotice(locale, timed), prefix + mainNoticeText(locale, 'utilityTimeout', '12000 ms'))
+    assert.equal(displaySecretaryNotice(locale, external), prefix + timeout.error)
+    assert.equal(displaySecretaryNotice(locale, invalid), prefix + mainNoticeText(locale, 'candidate'))
+    assert.equal(displaySecretaryNotice(locale, same), prefix + '候选人资料不完整，请重新面试。')
+    assert.equal(displaySecretaryNotice(locale, { ...timed, role: 'boss' }), timed.text)
+  }
+})
+
+test('speaker pause keeps setup and timeout provenance through storage, events and clipped summaries', async t => {
+  const before = getMainLocale()
+  t.after(() => { setMainLocale(before) })
+  setMainLocale('en')
+  const setup = agentSetupCheck({ getLoadError: () => 'provider-private-details' }, { employeeAgentError: () => assert.fail() })
+  const name = '王 $&'
+  async function pause(check?: MeetingDeps['getAgentSetupError'], result: FastUtilityTurnResult = timeout) {
+    const initial = record([])
+    delete initial.conclusion
+    initial.status = 'active'
+    initial.queuedSpeakerIds = ['ok']
+    let stored!: Meeting
+    let latest!: MeetingSummary
+    let calls = 0
+    const service = new MeetingService({
+      spaceKey: 'personal', zh: () => false, getAgentSetupError: check,
+      getParticipantInfo: id => ({ id, name, title: 'Test', role: 'employee', retired: false }),
+      getDefaultSelection: () => ({ agentType: 'codex', modelId: null, reasoningEffort: null, serviceTier: 'default' }),
+      store: {
+        readMeeting: async () => stored, listMeetings: async () => [],
+        async writeMeeting(m) { stored = JSON.parse(JSON.stringify(m)) }
+      },
+      listProjects: () => [], getBossName: () => 'Test', delegate: async () => assert.fail(),
+      runFastUtilityTurn: async () => { calls++; return result },
+      onEvent(event) { latest = structuredClone(event.meeting) }
+    })
+    t.after(() => service.dispose())
+    service['meetings'].set(initial.id, initial)
+    await service['pumpSpeaker'](initial.id)
+    assert.equal(stored.status, 'paused')
+    assert.equal(calls, check ? 0 : 1)
+    assert.deepEqual(stored.queuedSpeakerIds, check ? ['ok'] : [])
+    assert.equal(JSON.stringify(stored).includes('provider-private-details'), false)
+    assert.deepEqual(latest, service.summarize(stored))
+    return { msg: stored.messages.at(-1)!, latest }
+  }
+  const account = await pause(setup)
+  const external = await pause(() => setup('codex'))
+  const timed = await pause()
+  const same = await pause(undefined, { ...timeout, failureNotice: undefined })
+  assert.equal(account.msg.text, external.msg.text)
+  assert.equal(timed.msg.text, same.msg.text)
+  assert.equal(external.msg.reasonNotice, undefined)
+  assert.equal(same.msg.reasonNotice, undefined)
+  assert.ok(account.msg.reasonNotice && timed.msg.reasonNotice)
+  for (const locale of locales) {
+    const reason = (text: string) => [mainNoticeText(locale, 'speakerFailed', name), text, mainNoticeText(locale, 'resumeAfter')].join('\n')
+    assert.equal(displayMeetingNotice(locale, account.msg), reason(mainNoticeText(locale, 'accountRead', 'Codex')))
+    assert.equal(displayMeetingNotice(locale, external.msg), reason(setup('codex')!))
+    assert.equal(displayMeetingNotice(locale, timed.msg), reason(mainNoticeText(locale, 'utilityTimeout', '12000 ms')))
+    assert.ok(!displayMeetingNotice(locale, same.msg).includes('12000'))
+    for (const { msg, latest } of [account, external, timed, same]) {
+      const clean = displayMeetingNotice(locale, msg).replace(/\s+/g, ' ').trim()
+      assert.equal(displayMeetingLastText(locale, latest), clean.length > 120 ? clean.slice(0, 119) + '…' : clean)
+    }
+  }
 })

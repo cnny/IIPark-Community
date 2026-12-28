@@ -19,5 +19,6 @@ export async function initializeCodexAppServerConnection(
     timeoutMs
   )
   connection.notify('initialized')
+  await connection.useLocalLogin(timeoutMs)
   return result
 }

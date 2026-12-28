@@ -1,9 +1,23 @@
 import type { IpcMain } from 'electron'
-import { displayMainMessage, uiError, getNotice, mainErrorName, mainNoticeText } from '../shared/main-display.js'
+import { redactSecretsInText } from '@iipark/protocol'
+import { promptNotice, renderToolTitle, systemReason, type ToolTitlePart, type ToolTitleNotice } from '../shared/main-display.js'
+import { displayMainMessage, errorFromMainResult, uiError, getNotice, mainErrorName, mainNoticeText } from '../shared/main-display.js'
 import type { MainNotice } from '../shared/messages/main.js'
-import { getMainLocale, tMain } from './i18n.js'
+import { getMainLocale } from './i18n.js'
 
 export { uiError, getNotice }
+
+export type FailureNotice = NonNullable<ReturnType<typeof getNotice>>
+
+// Persist only known app reasons, never the diagnostic, stack or arbitrary
+// utility parameters. The timeout's display value adds a space before "ms".
+export function reasonFields(error: string | undefined, notice?: FailureNotice) {
+  if (!notice || !error || redactSecretsInText(error) !== error) return {}
+  const { key, value } = notice
+  if (value !== undefined && key !== 'utilityTimeout' && !error.includes(String(value))) return {}
+  const reasonNotice = uiFailure(key, value).mainNotice
+  return systemReason(reasonNotice) ? { reasonNotice } : {}
+}
 
 // Internal utility calls also feed background work. Carry the original error
 // unchanged until a draft, recruitment or commit request is returned to the UI.
@@ -22,6 +36,16 @@ export function uiText(key: MainNotice, value?: string | number) {
 export function uiFailure(key: MainNotice, value?: string | number) {
   const error = uiText(key, value)
   return { error, mainNotice: mainErrorName(key, getMainLocale()) + ': ' + error }
+}
+
+export function promptLabel(key: 'allowOnce' | 'allowSession' | 'deny' | 'denyAlways' | 'submit' | 'numberedOption', index?: number) {
+  const { error: label, mainNotice: labelNotice } = uiFailure(key, index)
+  return { label, labelNotice }
+}
+
+export function promptHeading(heading: ToolHeading): { title: string; titleNotice?: string } {
+  const titleNotice = heading.titleNotice && promptNotice(heading.titleNotice)
+  return { title: heading.title, ...(titleNotice && { titleNotice }) }
 }
 
 export function manualReason(key: MainNotice, value?: string) {
@@ -59,13 +83,37 @@ export function noteTurnError(session: Session, event?: { error: string; mainNot
   else activeErrors.delete(session)
 }
 
-export function liveError(session: Session) {
+// Company reads both live sessions and shallow snapshots. Never parse the diagnostic itself.
+export function liveErrorNotice(session: Session & { lastErrorNotice?: string }) {
+  if (!session.lastError) return
   const current = activeErrors.get(session)
-  if (!current || current.error !== session.lastError) return {}
+  if (current) return current.error === session.lastError ? current.mainNotice : undefined
+  const notice = session.lastErrorNotice
+  if (notice && getNotice(errorFromMainResult(session.lastError, notice))) return notice
+}
+
+export function liveError(session: Session) {
+  const lastErrorNotice = liveErrorNotice(session)
+  if (!lastErrorNotice) return {}
   return {
-    lastError: displayMainMessage(getMainLocale(), current.mainNotice),
-    lastErrorNotice: current.mainNotice
+    lastError: displayMainMessage(getMainLocale(), lastErrorNotice),
+    lastErrorNotice
   }
+}
+
+// Native mirrors are stored in the conversation. Only track provenance on live object identities.
+type Mirror = { error?: string | null }
+const nativeErrors = new WeakMap<Mirror, { error: string; notice: string }>()
+
+export function withNativeErrorNotice<T extends Mirror>(agent: T, notice?: string): T {
+  if (agent.error && notice) nativeErrors.set(agent, { error: agent.error, notice })
+  else nativeErrors.delete(agent)
+  return agent
+}
+
+export function nativeErrorNotice(agent: Mirror) {
+  const entry = nativeErrors.get(agent)
+  return entry && entry.error === agent.error ? entry.notice : undefined
 }
 
 export function uiErrorText(error: unknown): string {
@@ -97,21 +145,33 @@ export function uiHandlers(ipc: Pick<IpcMain, 'handle'>): Pick<IpcMain, 'handle'
   }
 }
 
-export function subagentLabel(tool: string): string | undefined {
+export function subagentTitleParts(tool: string): ToolTitlePart[] | undefined {
   switch (tool) {
-    case 'subagent_list_engines': return uiText('engines')
-    case 'subagent_spawn': return tMain('adapter.tool.subagentCollab.spawnPlain')
-    case 'subagent_list': return uiText('agents')
-    case 'subagent_status': return uiText('agentStatus')
-    case 'subagent_wait': return tMain('adapter.tool.subagentCollab.waitPlain')
-    case 'subagent_read': return uiText('output')
-    case 'subagent_send': return tMain('adapter.tool.subagentCollab.sendInputPlain')
-    case 'subagent_stop': return tMain('adapter.tool.subagentCollab.closeAgentPlain')
-    case 'subagent_reply': return tMain('adapter.tool.subagentCollab.followupTaskPlain')
-    case 'subagent_ask_parent': return uiText('askParent')
-    case 'subagent_report_done': return tMain('adapter.tool.subagentCollab.completedPlain')
-    case 'subagent_deny_approval': return uiText('subagent') + ' · ' + tMain('adapter.approval.deny')
-    case 'subagent_approve_once': return uiText('subagent') + ' · ' + tMain('adapter.approval.allowOnce')
-    case 'subagent_keep_open': return uiText('keep')
+    case 'subagent_list_engines': return [{ label: 'engines' }]
+    case 'subagent_spawn': return [{ template: 'adapter.tool.subagentCollab.spawnPlain' }]
+    case 'subagent_list': return [{ label: 'agents' }]
+    case 'subagent_status': return [{ label: 'agentStatus' }]
+    case 'subagent_wait': return [{ template: 'adapter.tool.subagentCollab.waitPlain' }]
+    case 'subagent_read': return [{ label: 'output' }]
+    case 'subagent_send': return [{ template: 'adapter.tool.subagentCollab.sendInputPlain' }]
+    case 'subagent_stop': return [{ template: 'adapter.tool.subagentCollab.closeAgentPlain' }]
+    case 'subagent_reply': return [{ template: 'adapter.tool.subagentCollab.followupTaskPlain' }]
+    case 'subagent_ask_parent': return [{ label: 'askParent' }]
+    case 'subagent_report_done': return [{ template: 'adapter.tool.subagentCollab.completedPlain' }]
+    case 'subagent_deny_approval': return [{ label: 'subagent' }, ' · ', { template: 'adapter.approval.deny' }]
+    case 'subagent_approve_once': return [{ label: 'subagent' }, ' · ', { template: 'adapter.approval.allowOnce' }]
+    case 'subagent_keep_open': return [{ label: 'keep' }]
   }
+}
+
+export function subagentLabel(tool: string) {
+  const parts = subagentTitleParts(tool)
+  return parts && renderToolTitle(getMainLocale(), parts)
+}
+
+export interface ToolHeading { title: string; titleNotice?: ToolTitleNotice }
+
+export function toolHeading(...parts: ToolTitlePart[]): ToolHeading {
+  const source = getMainLocale()
+  return { title: renderToolTitle(source, parts), titleNotice: { source, parts } }
 }

@@ -1,4 +1,6 @@
+import { formatTemplate } from '@iipark/protocol'
 import type { Menu, MenuItemConstructorOptions as Item, MessageBoxOptions, Tray } from 'electron'
+import type { CliDependency } from './agents/cli-installer.js'
 import { productName } from './edition.js'
 import { getMainLocale, subscribeMainLocale, t, tMain, type MainTranslationKey } from './i18n.js'
 import { nativeLabels } from './native-messages.js'
@@ -6,13 +8,17 @@ import { nativeLabels } from './native-messages.js'
 export const windowTitle = () => productName + ' — ' + t('app.workspace')
 export const briefingText = () => nativeLabels[getMainLocale()].briefing
 
-export function installDialog(name: string, source: string, target: string): MessageBoxOptions {
+export function installDialog(
+  name: string, source: string, target: string, dependency?: CliDependency
+): MessageBoxOptions {
   const labels = nativeLabels[getMainLocale()]
+  const details = [labels.source + '  ' + source, labels.destination + '  ' + target, labels.verify]
+  if (dependency) details.unshift(formatTemplate(labels.dependency, dependency))
   return {
     type: 'question',
     title: t('providers.install'),
     message: tMain('provider.action.installTitle', { name }),
-    detail: [labels.source + '  ' + source, labels.destination + '  ' + target, labels.verify].join('\n'),
+    detail: details.join('\n'),
     buttons: [t('common.cancel'), labels.install],
     defaultId: 0, cancelId: 0, noLink: true
   }

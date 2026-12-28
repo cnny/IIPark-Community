@@ -1,0 +1,187 @@
+<!doctype html>
+<meta charset="UTF-8">
+<title>Account language checks</title>
+<div id="root"></div>
+<output></output>
+<script type="module">
+// Synthetic snapshots only. No Electron bridge, CLI, network, clipboard or credential store.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/settings.css'
+import '../src/renderer/styles/language.css'
+import { createElement as h, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { SettingsModal } from '../src/renderer/components/SettingsModal.js'
+import { ProviderAccounts } from '../src/renderer/components/ProviderAccounts.js'
+import { ChatComposer } from '../src/renderer/components/ChatComposer.js'
+import { IIParkStore, IIParkProvider } from '../src/renderer/state/store.js'
+import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+
+const marker = (key, value) => mainErrorName(key, 'pt-BR') + ': ' + mainNoticeText('pt-BR', key, value)
+const alias = 'WorkBuddy · 中国版'
+const diagnostic = 'External · خطأ $& {{value}}'
+const pendingFailure = { error: diagnostic, mainNotice: marker('loginIncomplete', 'WorkBuddy') }
+const provider = 'workbuddy'
+const accounts = [
+  { id: 'region', label: alias, labelNotice: marker('buddyChina') },
+  { id: 'international', label: 'WorkBuddy · 国际版', labelNotice: marker('buddyInternational') },
+  { id: 'alias', label: alias, displayName: alias },
+  { id: 'legacy', label: 'WorkBuddy · 国际版' },
+  { id: 'external', label: pendingFailure.mainNotice, displayName: pendingFailure.mainNotice }
+].map(account => ({ provider, ...account }))
+const original = JSON.stringify(accounts)
+let revision = 0, calls = 0, timestamp = 0
+const snapshot = (pendingLogin = null, activeAccountId = 'region') => ({
+  updatedAt: ++timestamp, providers: { workbuddy: { provider, supported: true, activeAccountId, accounts, pendingLogin } }
+})
+const login = { kind: 'reauthenticate', loginSessionId: 'demo', acceptsInput: true }
+window.fetch = async () => { throw Error('offline') }
+window.iipark = { company: {}, providers: {
+  capabilities: async () => ({}),
+  reauthenticateAccount: async () => {
+    calls++
+    if (calls === 1) return { ok: false, state: snapshot(), error: diagnostic, mainNotice: marker('loginBrowser') }
+    if (calls === 2) return { ok: false, state: snapshot(), error: pendingFailure.mainNotice }
+    return { ok: true, state: snapshot(login) }
+  },
+  finishLogin: async () => {
+    calls++
+    if (calls === 4) return { ok: false, state: snapshot(login), error: diagnostic, mainNotice: marker('loginCode') }
+    return { ok: false, state: snapshot({ ...login, ...pendingFailure }), ...pendingFailure }
+  },
+  cancelLogin: async () => { calls++; return { ok: true, state: snapshot() } }
+} }
+const store = new IIParkStore('fixture')
+store.connect = () => () => {}
+store.settings = { defaultAgentType: provider, defaultModelByAgent: {}, defaultEffortByAgent: {} }
+store.providers = [{ id: provider, name: 'WorkBuddy', authStatus: 'authenticated', installed: true, enabled: true }]
+store.catalog = { workbuddy: { defaultModelId: 'demo', models: [{ id: 'demo', displayName: 'Demo' }] } }
+store.accounts = snapshot()
+for (const [method, key] of Object.entries({ refreshCatalog: 'catalog', refreshAccounts: 'accounts',
+  refreshProviders: 'providers', refreshQuota: 'quota' })) store[method] = async () => store[key]
+languageClient.connect({
+  onChange: () => () => {}, set: async locale => ({ preference: locale, locale, revision: ++revision })
+}, document.documentElement)
+const find = selector => document.querySelector(selector)
+const wait = () => new Promise(resolve => setTimeout(resolve, 25))
+let error
+const root = createRoot(find('#root'), { onUncaughtError: err => { error = err } })
+function check(ok, message) {
+  if (error) throw error
+  if (!ok) throw Error(getLanguage().locale + ' ' + message)
+}
+async function render(child, selector) {
+  root.render(h(IIParkProvider, { store }, child))
+  for (let i = 0; i < 60 && !find(selector) && !error; i++) await wait()
+  check(find(selector), selector)
+}
+async function cycle(verify, locales = getLanguage().languages.map(row => row.code)) {
+  const before = calls
+  for (const locale of locales) {
+    await languageClient.setLanguage(locale)
+    await wait()
+    const { t, dir } = getLanguage()
+    check(document.documentElement.dir === dir && calls === before, 'direction and no repeated action')
+    verify(locale, t)
+  }
+}
+function type(node, text) {
+  const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value')
+  set.call(node, text)
+  node.dispatchEvent(new Event('input', { bubbles: true }))
+}
+function Composer() {
+  const [value, onChange] = useState('')
+  return h(ChatComposer, { value, onChange, agentType: provider, label: 'demo', commands: [] })
+}
+async function accountDirection() {
+  store.providers = [{ id: 'opencode', enabled: true, installed: true, cliState: 'installed' }]
+  await render(h(ProviderAccounts, { name: 'OpenCode', enabled: true,
+    snapshot: { provider: 'opencode', supported: true, accounts: [] } }), '.provider-accounts button.accent')
+  find('.provider-accounts button.accent').click()
+  await wait()
+  const fields = [...document.querySelectorAll('.provider-accounts form input')]
+  const values = ['اسم تجريبي · abc', 'example-service', 'oauth-2']
+  check(fields.length === values.length, 'alias, service and method')
+  fields.forEach((field, i) => type(field, values[i]))
+  await cycle(() => check(fields.every((field, i) => field.isConnected && field.value === values[i] &&
+    getComputedStyle(field).direction === (i ? 'ltr' : 'rtl')), 'alias follows text, IDs stay LTR'), ['en', 'ar', 'fa', 'he', 'ur', 'en'])
+}
+async function test() {
+  await render(h(SettingsModal, { onClose() {} }), '.provider-overview .provider-link')
+  const name = '.provider-overview .provider-identity small'
+  await cycle(locale => check(find(name).title === mainNoticeText(locale, 'buddyChina') &&
+    find(name).textContent === find(name).title, 'overview'))
+  find('.provider-overview .provider-link').click()
+  await wait()
+  const combo = find('.provider-accounts [role=combobox]')
+  combo.scrollIntoView({ block: 'center' })
+  combo.click()
+  await wait()
+  await cycle(locale => {
+    const options = [...document.querySelectorAll('[role=option]')].map(node => node.textContent)
+    check(combo.title === mainNoticeText(locale, 'buddyChina') && options[0] === combo.title, 'open account menu')
+    check(options[1] === mainNoticeText(locale, 'buddyInternational'), 'region')
+    check(accounts.slice(2).every((entry, i) => entry.label === options[i + 2]), 'verbatim aliases and legacy labels')
+  })
+  combo.click()
+  const click = async selector => { find('.provider-accounts ' + selector).click(); await wait() }
+  await click('button[aria-expanded=false]:not([role=combobox])')
+  await click('.account-manage button:last-child')
+  await cycle((locale, t) => check(find('.provider-accounts form > span').textContent ===
+    t('providers.deleteAccount', { value: '\u2068' + mainNoticeText(locale, 'buddyChina') + '\u2069' }), 'confirmation label'))
+  await click('form button:last-child')
+  const alert = '.provider-accounts [role=alert]'
+  await click('.account-manage button:first-child')
+  await cycle(locale => check(find(alert).textContent === mainNoticeText(locale, 'loginBrowser'), 'login result'))
+  await click('.account-manage button:first-child')
+  await cycle(() => check(find(alert).textContent === pendingFailure.mainNotice, 'unmarked external result'), ['ja', 'ar', 'en'])
+  await click('.account-manage button:first-child')
+  const field = find('.account-auth input')
+  type(field, 'mock input')
+  await cycle((locale, t) => {
+    check(field.isConnected && field.value === 'mock input' && !find(alert), 'input retained')
+    check(find('.account-auth button.primary')?.textContent === t('providers.verify'), 'verify API key')
+    check(find('.account-auth button:last-child')?.textContent === t('providers.cancelLogin'), 'cancel sign-in')
+  })
+  await click('.account-auth button.primary')
+  await cycle(locale => check(find(alert)?.textContent === mainNoticeText(locale, 'loginCode'), 'finish result without pending error'))
+  type(find('.account-auth input'), 'mock retry')
+  await wait()
+  await click('.account-auth button.primary')
+  await cycle(locale => check(document.querySelectorAll(alert).length === 1 &&
+    find(alert).textContent === mainNoticeText(locale, 'loginIncomplete', 'WorkBuddy'), 'pending error'))
+  store.updateAccounts(snapshot({ ...login, error: diagnostic }))
+  await cycle(() => check(find(alert).textContent === diagnostic, 'pending external replacement'), ['ja', 'ar', 'en'])
+  await click('.account-auth button:last-child')
+  check(!find(alert) && calls === 6, 'cleared after cancel')
+  await render(h(Composer), '.chat-input textarea')
+  type(find('.chat-input textarea'), '/')
+  await wait()
+  const status = [...document.querySelectorAll('.chat-commands button')].find(button => button.textContent.startsWith('/status'))
+  status.click()
+  await wait()
+  const info = '.chat-ref[role=status]'
+  await cycle(locale => check(find(info).textContent.includes(mainNoticeText(locale, 'buddyChina')), 'composer status'))
+  // A rename leaves the account ID and the open status panel unchanged.
+  const renamed = snapshot()
+  renamed.providers.workbuddy.accounts = [{ ...accounts[0], displayName: alias }, ...accounts.slice(1)]
+  store.updateAccounts(renamed)
+  await cycle(() => check(find(info).textContent.includes(alias), 'custom account in status'), ['ja', 'ar', 'en'])
+  check(original === JSON.stringify(accounts), 'source labels unchanged')
+  await render(h(ProviderAccounts, { name: 'Codex', enabled: true,
+    snapshot: { provider: 'codex', supported: true, accounts: [], pendingLogin: login } }), '.account-auth input')
+  const code = find('.account-auth input')
+  type(code, 'mock code')
+  await cycle((locale, t) => {
+    check(code.isConnected && code.value === 'mock code', 'code retained')
+    check(find('.account-auth button.primary')?.textContent === t('providers.finishLogin'), 'finish sign-in')
+    check(find('.account-auth button:last-child')?.textContent === t('providers.cancelLogin'), 'cancel sign-in')
+  })
+}
+function report(text) { document.title = find('output').textContent = text }
+const directionOnly = new URLSearchParams(location.search).has('direction')
+;(directionOnly ? accountDirection() : test()).then(() => report(directionOnly ? 'PASS · account input directions'
+  : 'PASS · 26 account locales, settings, login, aliases and status'), err => report('FAIL · ' + err.stack))
+</script>

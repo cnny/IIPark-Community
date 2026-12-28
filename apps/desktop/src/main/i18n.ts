@@ -194,7 +194,7 @@ const en = {
   'engine.emptyMessage': 'Message cannot be empty',
   'engine.busySend': 'Chat is currently running; add to queue or click Stop first',
   'engine.providerDisabled':
-    'AI provider "{{label}}" is disabled in Preferences. Enable it under Preferences → AI Providers, or switch to another enabled engine in the bottom-left selector.',
+    '“{{label}}” is disabled. Open “Settings”, select it under “Other engines”, then click “Enable”.',
   'engine.unsupportedAgent': 'Unsupported agent type: {{agentType}}',
   'engine.globalInstructionsHeader': '[Global Personal Instructions]',
   'engine.projectInstructionsHeader': '[Project-Specific Instructions: {{name}}]',
@@ -486,7 +486,7 @@ const zhCN: Record<MainTranslationKey, string> = {
   'engine.emptyMessage': '消息内容不能为空',
   'engine.busySend': '当前对话正在执行中，请加入待发队列或先点击停止',
   'engine.providerDisabled':
-    'AI 提供商「{{label}}」已在偏好设置中关闭，请先在「偏好设置 → AI 提供商」中开启，或在左下角切换到其他已开启的引擎。',
+    '「{{label}}」未启用。请打开「设置」，在「其他引擎」中选中该引擎，再点击「启用」。',
   'engine.unsupportedAgent': '不支持的 Agent 类型：{{agentType}}',
   'engine.globalInstructionsHeader': '[全局个人指令]',
   'engine.projectInstructionsHeader': '[当前项目专属指令：{{name}}]',

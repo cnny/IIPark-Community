@@ -361,7 +361,6 @@
 }
 .office-meeting .meeting-actions {
   gap: 3px;
-  margin-left: 0;
   margin-inline-start: auto;
   flex-shrink: 1;
   flex-wrap: wrap;
@@ -374,8 +373,6 @@
 .office-meeting .meeting-tabs { flex-wrap: wrap; }
 .office-meeting .meeting-tabs .iipark-tabs { min-width: min(130px, 40%); }
 .office-meeting .meeting-tabs .iipark-tab small { overflow: hidden; text-overflow: ellipsis; }
-.office-meeting .meeting-message.is-boss:dir(rtl) { padding-left: 0; padding-right: 12%; }
-.office-meeting .meeting-message.is-boss:dir(rtl) .meeting-message-body { border-radius: 2px 8px 8px; }
 .office-meeting .meeting-controls > small { overflow-wrap: anywhere; }
 .office-meeting .meeting-tabs .meeting-actions .ghost:hover { color: var(--ink); background: var(--panel-hi); }
 
@@ -400,7 +397,8 @@
 .office-meeting .meeting-message.is-boss b { color: var(--gold); }
 .office-meeting .meeting-message.is-boss .meeting-message-body {
   background: var(--panel-hi);
-  border-radius: 8px 2px 8px 8px;
+  border-radius: 8px;
+  border-start-end-radius: 2px;
   --agent-ink: var(--ink);
 }
 .office-meeting .meeting-typing span { background: var(--panel-hi); }
@@ -411,9 +409,6 @@
   background: var(--panel);
   padding: 16px 20px;
 }
-.office-meeting .meeting-conclusion:dir(rtl) { border-left: 0; border-right: 2px solid var(--gold); }
-.office-meeting .meeting-conclusion > h3 time { margin-left: 0; margin-inline-start: auto; }
-.office-meeting .meeting-decisions > ol { padding-left: 0; padding-inline-start: 22px; }
 .office-meeting .meeting-actions button.small { white-space: normal; overflow-wrap: anywhere; }
 .office-meeting .meeting-conclusion > .section-head { flex-wrap: wrap; }
 .meeting-conclusion.proposal > h3 { color: var(--gold); font-size: 16px; }

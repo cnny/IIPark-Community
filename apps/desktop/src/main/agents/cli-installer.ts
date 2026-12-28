@@ -2,11 +2,12 @@ import { uiText, uiError, manualReason } from '../ui-error.js'
 import type { MainNotice } from '../../shared/messages/main.js'
 import type { BuiltinAgentKind } from '@iipark/protocol'
 import childProcess from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { AGENT_BINARIES } from '../../shared/agents.js'
-import type { AgentKind } from '../../shared/types.js'
+import type { AgentKind, SetProviderEnabledResult } from '../../shared/types.js'
 
 type Recipe = { npm: string } | { script: string } | { uv: string }
 
@@ -30,7 +31,47 @@ function builtin(kind: AgentKind): kind is BuiltinAgentKind {
   return Object.hasOwn(recipes, kind)
 }
 
-type Plan = { source: string; target: string; manualReason?: string; mainNotice?: string }
+export type CliDependency = { missing: string; source: string }
+type Plan = NonNullable<SetProviderEnabledResult['installPlan']> & { dependency?: CliDependency }
+
+// Pin the official Node SHASUMS256.txt and Astral release asset digests.
+// Only these archives may be extracted into the private installation.
+const nodeVersion = 'v24.24.0'
+const uvVersion = '0.14.0'
+const archives: Record<string, { node: string; uv: string; uvTarget: string }> = {
+  'darwin-arm64': {
+    node: 'a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14',
+    uv: '9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1', uvTarget: 'aarch64-apple-darwin'
+  },
+  'darwin-x64': {
+    node: '584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272',
+    uv: '07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45', uvTarget: 'x86_64-apple-darwin'
+  },
+  'linux-arm64': {
+    node: 'b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8',
+    uv: '8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef', uvTarget: 'aarch64-unknown-linux-gnu'
+  },
+  'linux-x64': {
+    node: 'dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937',
+    uv: '5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9', uvTarget: 'x86_64-unknown-linux-gnu'
+  }
+}
+
+function dependencyArchive(recipe: Recipe) {
+  const target = process.platform + '-' + process.arch
+  const archive = archives[target]
+  if (!archive) return
+  if ('npm' in recipe) return {
+    source: 'Node.js ' + nodeVersion + ' + npm (nodejs.org)',
+    url: `https://nodejs.org/dist/${nodeVersion}/node-${nodeVersion}-${target}.tar.gz`,
+    sha256: archive.node, bin: 'bin'
+  }
+  if ('uv' in recipe) return {
+    source: 'uv ' + uvVersion + ' (github.com/astral-sh/uv)',
+    url: `https://github.com/astral-sh/uv/releases/download/${uvVersion}/uv-${archive.uvTarget}.tar.gz`,
+    sha256: archive.uv, bin: ''
+  }
+}
 
 export function getCliInstallPlan(kind: AgentKind, dataDir: string): Plan {
   if (!builtin(kind)) return { source: 'ACP', target: '', ...manualReason('manualAcp') }
@@ -43,7 +84,13 @@ export function getCliInstallPlan(kind: AgentKind, dataDir: string): Plan {
   try { fs.accessSync(sandboxTool, fs.constants.X_OK) } catch {
     return { source, target, ...manualReason('manualSandbox', sandboxTool) }
   }
-  return { source, target }
+  const missing = missingTools('npm' in recipe ? ['node', 'npm'] : 'uv' in recipe ? ['uv', 'git'] : ['/usr/bin/curl', '/bin/bash'])
+  if (!missing.length) return { source, target }
+  const archive = dependencyArchive(recipe)
+  if (!archive || missing.includes('git')) return { source, target, ...manualReason('cliDeps', missing.join(', ')) }
+  const required = missingTools(['/usr/bin/curl', '/usr/bin/tar'])
+  if (required.length) return { source, target, ...manualReason('cliDeps', required.join(', ')) }
+  return { source, target, dependency: { missing: missing.join(', '), source: archive.source } }
 }
 
 class InstallError extends Error {}
@@ -68,7 +115,15 @@ function directory(kind: BuiltinAgentKind, dataDir: string, create: boolean): st
   return root
 }
 
-function artifact(kind: BuiltinAgentKind, root: string): string | null {
+function checkExecutable(root: string, file: string) {
+  const resolved = fs.realpathSync(file)
+  if (!resolved.startsWith(root + path.sep)) throw unsafe()
+  const stat = fs.lstatSync(resolved)
+  if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw unsafe()
+  fs.accessSync(resolved, fs.constants.X_OK)
+}
+
+function artifact(kind: BuiltinAgentKind, root: string, createLauncher = false): string | null {
   const stage = fs.lstatSync(root)
   if (!stage.isDirectory() || stage.uid !== process.getuid?.() || (stage.mode & 0o022) || fs.realpathSync(root) !== root) throw unsafe()
   const names = [AGENT_BINARIES[kind]]
@@ -84,11 +139,23 @@ function artifact(kind: BuiltinAgentKind, root: string): string | null {
       if (!fs.existsSync(file)) continue
       // npm and official installers use symlinks; the resolved entry must
       // belong to this exact install, never another account or system CLI.
-      const resolved = fs.realpathSync(file)
-      if (!resolved.startsWith(root + path.sep)) throw unsafe()
-      const stat = fs.lstatSync(resolved)
-      if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o022)) throw unsafe()
-      fs.accessSync(resolved, fs.constants.X_OK)
+      checkExecutable(root, file)
+      // Keep the private Node on PATH for the isolated probe, login and every
+      // subsequent launch, without changing any account or system settings.
+      const node = path.join(root, 'runtime/bin/node')
+      if ('npm' in recipes[kind] && (createLauncher || fs.existsSync(path.join(root, 'runtime')))) {
+        checkExecutable(root, node)
+        const launcher = path.join(root, name)
+        if (createLauncher) {
+          fs.writeFileSync(launcher, `#!/bin/sh
+root=\${0%/*}
+export PATH="$root/runtime/bin:$PATH"
+exec "$root/prefix/bin/${name}" "$@"
+`, { mode: 0o700, flag: 'wx' })
+        }
+        checkExecutable(root, launcher)
+        return launcher
+      }
       return file
     }
   }
@@ -113,9 +180,8 @@ export function resolveManagedCli(kind: AgentKind, dataDir: string): string | nu
 
 const toolPath = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
 
-function preflight(recipe: Recipe) {
-  const required = 'npm' in recipe ? ['node', 'npm'] : 'uv' in recipe ? ['uv', 'git'] : ['/usr/bin/curl', '/bin/bash']
-  const missing = required.filter(name => {
+function missingTools(required: string[]) {
+  return required.filter(name => {
     const paths = path.isAbsolute(name) ? [name] : toolPath.split(':').map(dir => path.join(dir, name))
     return !paths.some(file => {
       try {
@@ -124,7 +190,6 @@ function preflight(recipe: Recipe) {
       } catch { return false }
     })
   })
-  if (missing.length) throw installError('cliDeps', missing.join(', '))
 }
 
 function environment(root: string, installing = true): Record<string, string> {
@@ -160,7 +225,7 @@ function isolated(root: string, writable: string, cwd: string, command: string[]
 (deny default)
 (allow signal (target self))
 (allow process-exec process-fork sysctl-read file-read-metadata)
-${installing ? '(allow network-outbound (remote tcp) (remote udp))' : ''}
+${installing ? '(allow network-outbound (remote tcp) (remote udp) (literal "/private/var/run/mDNSResponder"))' : ''}
 (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo")
   (global-name "com.apple.trustd.agent") (global-name "com.apple.trustd")
   (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.bsd.dirhelper"))
@@ -248,15 +313,37 @@ function run(root: string, env: Record<string, string>, label: string, command: 
   })
 }
 
-async function install(kind: BuiltinAgentKind, dataDir: string) {
+function download(root: string, env: Record<string, string>, url: string, file: string, label: string, timeout: number) {
+  return run(root, env, label, ['/usr/bin/curl', '-q', '--fail', '--silent', '--show-error',
+    '--location', '--proto', '=https', '--proto-redir', '=https', '--output', file, url], timeout)
+}
+
+async function installDependency(root: string, env: Record<string, string>, archive: NonNullable<ReturnType<typeof dependencyArchive>>) {
+  const file = path.join(root, 'runtime.tar.gz')
+  await download(root, env, archive.url, file, archive.source, 300_000)
+  const hash = createHash('sha256')
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk)
+  if (hash.digest('hex') !== archive.sha256) throw installError('cliIntegrity', archive.source)
+  const runtime = path.join(root, 'runtime')
+  fs.mkdirSync(runtime, { mode: 0o700 })
+  await run(root, env, archive.source, ['/usr/bin/tar', '-xzf', file, '--strip-components=1', '-C', runtime])
+  await fs.promises.unlink(file)
+  env.PATH = path.join(runtime, archive.bin) + path.delimiter + env.PATH
+}
+
+async function install(kind: BuiltinAgentKind, dataDir: string, dependency?: CliDependency) {
   const recipe = recipes[kind]
-  preflight(recipe)
   const base = directory(kind, dataDir, true)
   // Keep stable absolute paths for venv shebangs and installer-created links.
   // Only the atomic current marker publishes a completed attempt.
   const root = fs.mkdtempSync(path.join(base, 'install-'))
   try {
     const env = environment(root)
+    if (dependency) {
+      const archive = dependencyArchive(recipe)
+      if (!archive || archive.source !== dependency.source) throw installError('confirmInstall')
+      await installDependency(root, env, archive)
+    }
     if ('npm' in recipe) {
       await run(root, env, 'npm · ' + recipe.npm, ['npm', 'install', '--global', '--prefix', env.npm_config_prefix,
         '--registry=https://registry.npmjs.org/', '--no-audit', '--no-fund', recipe.npm])
@@ -264,11 +351,10 @@ async function install(kind: BuiltinAgentKind, dataDir: string) {
       await run(root, env, 'uv · Hermes (uv + git)', ['uv', 'tool', 'install', '--python', '3.11', recipe.uv])
     } else {
       const script = path.join(root, 'installer.sh')
-      await run(root, env, 'curl', ['/usr/bin/curl', '-q', '--fail', '--silent', '--show-error',
-        '--location', '--proto', '=https', '--proto-redir', '=https', '--output', script, recipe.script], 90_000)
+      await download(root, env, recipe.script, script, 'curl', 90_000)
       await run(root, env, 'bash', ['/bin/bash', '--noprofile', '--norc', script])
     }
-    const file = artifact(kind, root)
+    const file = artifact(kind, root, Boolean(dependency && 'npm' in recipe))
     if (!file) throw installError('installMissing', AGENT_BINARIES[kind])
     // A launcher relying on the installer's HOME or npm/uv variables will
     // fail after switching accounts. Never use a real account for this check.
@@ -302,15 +388,18 @@ async function install(kind: BuiltinAgentKind, dataDir: string) {
 
 const pending = new Map<string, Promise<void>>()
 
-export async function installManagedCli(kind: AgentKind, dataDir: string, options?: { retryInvalid?: boolean }): Promise<void> {
+export async function installManagedCli(
+  kind: AgentKind, dataDir: string, options?: { retryInvalid?: boolean; approvedDependency?: string }
+): Promise<void> {
   const plan = getCliInstallPlan(kind, dataDir)
   if (!builtin(kind) || plan.manualReason) throw new InstallError(plan.manualReason)
+  if (plan.dependency?.source !== options?.approvedDependency) throw installError('confirmInstall')
   const current = pending.get(plan.target)
   if (current) return current
   // Only the main process can signal a failed formal probe. Stage a fresh
   // copy without touching the previous release or any external executable.
   if (options?.retryInvalid !== true && resolveManagedCli(kind, dataDir)) return
-  const task = install(kind, dataDir).catch(error => {
+  const task = install(kind, dataDir, plan.dependency).catch(error => {
     if (error instanceof InstallError) throw error
     throw installError('cliAccess')
   }).finally(() => pending.delete(plan.target))

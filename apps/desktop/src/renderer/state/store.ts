@@ -1,5 +1,5 @@
 import { getLanguage, subscribeLanguage, t } from './i18n.js'
-import { actionError, errorText, ipcError } from './useLocalizedError.js'
+import { actionError, errorText, ipcError, resultError } from './useLocalizedError.js'
 import { applyEditionEvent } from './editionEvents.js'
 import type { SkillLibraryAction, SkillLibrarySnapshot } from '../../shared/skill-library.js'
 import {
@@ -11,7 +11,7 @@ import {
   type ReactNode
 } from 'react'
 import { isCustomAgentKind } from '@iipark/protocol'
-import { isDedicatedProvider } from '../../shared/agents.js'
+import { hasLocalAccountStatus, isDedicatedProvider } from '../../shared/agents.js'
 import { cliInstalled, jobBusy, type ProviderAction, type ProviderJob } from './providerAccess.js'
 import { mergeMeetings } from './logic.js'
 import type {
@@ -714,21 +714,24 @@ export class IIParkStore {
 
   private async refreshEnabledAuth(provider: AiProviderStatus) {
     const kind = provider.id
-    if (!isDedicatedProvider(kind) || provider.authStatus !== 'unknown') return
+    const local = hasLocalAccountStatus(kind)
+    if (!local && (!isDedicatedProvider(kind) || provider.authStatus !== 'unknown')) return
     const activeAccount = () => {
       const snapshot = this.accounts?.providers[kind]
       if (!snapshot?.supported || snapshot.loadError) return
       return snapshot.accounts.find(account => account.id === snapshot.activeAccountId && !account.needsSignIn)
     }
     const active = activeAccount()
-    if (!active) return
+    if (local ? active && !active.local : !active) return
 
     const rows = await this.requireApi().providers.list({ agentType: kind, refresh: true, probeAuth: true })
     const checked = rows.find(row => row.id === kind)
-    // The probe returns every provider. Only apply it to the same enabled row
-    // and account, even when two checks share the same millisecond.
+    // A local status check can discover or remove the native account. Never
+    // overwrite a newer provider row or a switch to a managed account.
+    const current = activeAccount()
     if (!checked?.enabled || !cliInstalled(checked) || checked.checkedAt < provider.checkedAt ||
-        !provider.enabled || !this.providers.includes(provider) || activeAccount()?.id !== active.id) return
+        !provider.enabled || !this.providers.includes(provider) ||
+        (local ? current && !current.local : current?.id !== active?.id)) return
     this.providers = this.providers.map(row => row === provider ? checked : row)
     this.notify()
   }
@@ -841,8 +844,8 @@ export class IIParkStore {
       let result = await toggle()
       if (result.cancelled) return report('cancelled', () => t('providers.install') + ' · ' + t('common.cancelled') + ' · ' + t('providers.disabled'))
       const plan = result.installPlan
-      if (plan?.manualReason) return report('manual', plan.mainNotice ? ipcError(plan.mainNotice) : plan.manualReason)
-      if (result.error) return report('error', result.mainNotice ? ipcError(result.mainNotice) : result.error)
+      if (plan?.manualReason) return report('manual', resultError(plan.manualReason, plan.mainNotice))
+      if (result.error) return report('error', resultError(result.error, result.mainNotice))
       if (enabled && plan) {
         const provider = result.providers.find(p => p.id === kind)
         if (!provider || provider.cliState !== 'missing' || isCustomAgentKind(kind) || !plan.source || !plan.target) {
@@ -857,13 +860,16 @@ export class IIParkStore {
         })
         result = await toggle(true)
         if (result.cancelled) return report('cancelled', () => t('providers.install') + ' · ' + t('common.cancelled') + ' · ' + t('providers.disabled'))
-        if (result.installPlan?.manualReason) return report('manual', result.installPlan.mainNotice ? ipcError(result.installPlan.mainNotice) : result.installPlan.manualReason)
-        if (result.error) return report('error', result.mainNotice ? ipcError(result.mainNotice) : result.error)
+        const nextPlan = result.installPlan
+        if (nextPlan?.manualReason) return report('manual', resultError(nextPlan.manualReason, nextPlan.mainNotice))
+        if (result.error) return report('error', resultError(result.error, result.mainNotice))
       }
       const current = this.providers.find(p => p.id === kind)
       if (!current || current.enabled !== enabled || enabled && !cliInstalled(current)) {
-        if (current?.cliNotice) return report('error', ipcError(current.cliNotice))
-        return report('error', current?.cliError || (() => t(enabled ? 'providers.checkEnable' : 'providers.disable') + ' · ' + t('common.failed')))
+        const failure = resultError(current?.cliError, current?.cliNotice)
+        if (failure) return report('error', failure)
+        if (enabled && plan) return report('error', () => t('providers.recheckFailed'))
+        return report('error', () => t(enabled ? 'providers.checkEnable' : 'providers.disable') + ' · ' + t('common.failed'))
       }
       report('success', () => enabled ? (plan ? t('providers.install') + ' · ' : '') + t('providers.checkEnable') + ' · ' + t('common.done') : t('providers.disabled'))
       if (enabled) {

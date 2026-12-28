@@ -1,5 +1,5 @@
 import { useLanguage } from '../state/i18n.js'
-import { actionError, sessionErrorText, useLocalizedError } from '../state/useLocalizedError.js'
+import { actionError, sessionActionError, useLocalizedError } from '../state/useLocalizedError.js'
 import { ItemFiles } from './WorkspacePanel.js'
 import { ArrowDown, MessageSquareText } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -8,7 +8,7 @@ import type { LocalSession } from '../../shared/types.js'
 import { PixelAvatar } from '../campus/pixels.js'
 import { PersonSignal } from './PersonSignal.js'
 import { useEmployeeSession } from '../state/employeeSession.js'
-import { audienceTopic } from '../state/taskDetail.js'
+import { approvalSummary, approvalTitle, audienceTopic } from '../state/taskDetail.js'
 import { shortTime } from '../state/logic.js'
 import { hasWorkContent, SessionProgress, WorkMessage, WorkPrompt, type AnswerPrompt } from './WorkTrace.js'
 import { AgentText, Reference } from './AgentText.js'
@@ -38,10 +38,11 @@ export function AudienceThread({
   const sticky = useRef(!entry.workItemId)
   const [unread, setUnread] = useState(false)
   const { t, locale } = useLanguage()
-  const [error, setError] = useLocalizedError()
+  const [operationError, setError] = useLocalizedError()
   const [text, setText] = useState(draft.text ?? '')
   const chatId = entry.chatSessionId ?? entry.sessionId
-  const { native, reload, activity } = useEmployeeSession(chatId, entry.botIds[0], setError)
+  const { native, reload, activity, sessionError, readError } = useEmployeeSession(chatId, entry.botIds[0])
+  const error = operationError || readError
   const item = native?.workItems?.find(item => item.id === entry.workItemId)
   const anchor = native?.messages.findIndex(m => m.id === entry.anchorMessageId) ?? -1
   const replies = !native || entry.prompt ? [] : native.messages.filter((message, i) =>
@@ -73,20 +74,20 @@ export function AudienceThread({
             <b>{name}</b>{member?.title && <small>{member.title}</small>}
             <time dateTime={entry.updatedAt}>{shortTime(entry.updatedAt)}</time>
           </div>
-          {entry.workItemId && <div className="audience-headline"><AgentText text={entry.title} /></div>}
+          {entry.workItemId && <div className="audience-headline"><AgentText text={approvalTitle(entry, locale)} /></div>}
           {entry.doneMeans && <div className="audience-quote">
             <small>{t('chat.standard')}</small><AgentText text={entry.doneMeans} />
           </div>}
-          {entry.workItemId && <AgentText text={entry.summary} sessionId={chatId} />}
+          {entry.workItemId && <AgentText text={approvalSummary(entry, locale)} sessionId={chatId} />}
           {item?.links.map(url => <div key={url} className="agent-text"><Reference href={url}>{url}</Reference></div>)}
           {item && chatId && !entry.prompt && <ItemFiles sessionId={chatId} workItemId={item.id} version={item.version} />}
-          {entry.prompt && (answered ? <AgentText text={audienceTopic(entry)} sessionId={chatId} />
+          {entry.prompt && (answered ? <AgentText text={audienceTopic(entry, locale)} sessionId={chatId} />
             : <WorkPrompt sessionId={entry.sessionId} key={entry.promptId} prompt={entry.prompt} answer={answer} busy={submitting}
-              titled={!!entry.workItemId && entry.prompt.title === entry.title} />)}
+              titled={!!entry.workItemId && entry.prompt.title === entry.title && entry.prompt.titleNotice === entry.titleNotice} />)}
         </article>
         {native && replies.map(m =>
           <WorkMessage key={m.id} message={m} sessionId={native.id} busy={submitting} employeeName={name} />)}
-        {native?.lastError && !entry.prompt && <p className="work-warning">{sessionErrorText(locale, native)}</p>}
+        {sessionError && !entry.prompt && <p className="work-warning">{sessionError}</p>}
         {native && <SessionProgress session={native} />}
         {responding && <div className="chat-typing" role="status">
           <PersonSignal activity={activity} />{name} {' · ' + t('people.replying') + '…'}
@@ -116,7 +117,7 @@ export function AudienceThread({
           const result = await window.iipark.sessions.send({
             sessionId: native.id, text, attachments, ...selection, deliveryReply: deliveryReplyFor(item)
           })
-          if (!result.ok) throw actionError(tr => tr('people.sendError'), result)
+          if (!result.ok) throw sessionActionError(tr => tr('people.sendError'), result)
           if (item?.status === 'needs_you' && item.noticeId === entry.id) {
             // Only progress notices are acknowledged by a reply.
             try {

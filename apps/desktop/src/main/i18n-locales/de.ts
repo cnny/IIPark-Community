@@ -118,7 +118,7 @@ export const de: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Der Gesprächsverlauf wurde für eine nahtlose Fortsetzung in einer knappen Zusammenfassung verdichtet.",
   "engine.emptyMessage": "Nachricht darf nicht leer sein",
   "engine.busySend": "Chat läuft derzeit; zur Warteschlange hinzufügen oder zuerst auf Stopp klicken",
-  "engine.providerDisabled": "KI-Anbieter „{{label}}“ ist in den Einstellungen deaktiviert. Aktivieren Sie ihn unter Einstellungen → KI-Anbieter oder wechseln Sie unten links zu einer anderen aktivierten Engine.",
+  "engine.providerDisabled": "„{{label}}“ ist deaktiviert. Öffnen Sie „Einstellungen“, wählen Sie die Engine unter „Andere Engines“ aus und klicken Sie auf „Aktivieren“.",
   "engine.unsupportedAgent": "Nicht unterstützter Agent-Typ: {{agentType}}",
   "engine.globalInstructionsHeader": "[Globale persönliche Anweisungen]",
   "engine.projectInstructionsHeader": "[Projektspezifische Anweisungen: {{name}}]",

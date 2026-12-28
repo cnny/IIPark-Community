@@ -1,7 +1,7 @@
 import { t, useLanguage } from './i18n.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LocalSessionSummary } from '../../shared/types.js'
-import { ipcError, useLocalizedError } from './useLocalizedError.js'
+import { ipcError, subscribeWorkSession, useLocalizedError } from './useLocalizedError.js'
 import { useIIParkStore } from './store.js'
 
 export function bossChatStatus(s: LocalSessionSummary) {
@@ -34,11 +34,11 @@ export function useBossChats() {
 
   useEffect(() => {
     if (!window.iipark?.sessions) return
-    const off = window.iipark.sessions.onEvent(event => {
+    const off = subscribeWorkSession(event => {
       if (!event.bossChat) return
       switch (event.type) {
         case 'turn_preparing': case 'turn_started': case 'turn_completed': case 'turn_failed':
-        case 'approval_requested': case 'approval_resolved':
+        case 'queue_updated': case 'approval_requested': case 'approval_resolved':
         case 'ask_question_requested': case 'ask_question_resolved':
         case 'subagent_updated': case 'compaction_updated': case 'session_config_updated': case 'session_title_updated':
           void refresh()

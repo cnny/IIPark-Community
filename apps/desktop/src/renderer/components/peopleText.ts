@@ -1,6 +1,6 @@
 import { SUPPORTED_LOCALE_CODES } from '@iipark/protocol'
-import { captureMainMessage, mainErrorName } from '../../shared/main-display.js'
-import type { EmployeePersona } from '../../shared/company.js'
+import { captureMainMessage, displayMainMessage, mainErrorName } from '../../shared/main-display.js'
+import type { EmployeePersona, SecretaryMessage, SecretaryThread } from '../../shared/company.js'
 import type { Translate } from '../../shared/i18n.js'
 import { ipcError } from '../state/useLocalizedError.js'
 import { getLanguage, t, type Locale } from '../state/i18n.js'
@@ -13,15 +13,35 @@ export function renderFailure(source: CommandFailure, translate: Translate, loca
   return typeof source === 'string' ? source : source(translate, locale)
 }
 
-export function commandError(locale: Locale, message: string) {
-  return renderFailure(ipcError(message), t, locale)
+// Unlike thrown IPC errors, result text can be arbitrary provider output,
+// even a literal copy of an internal marker. Only inspect its companion field.
+export function commandError(locale: Locale, message: string, notice?: string | null) {
+  const source = notice && captureMainMessage(notice)
+  return source ? displayMainMessage(locale, source) : message
 }
 
-export function commandErrors(errors: readonly string[]) {
-  // Joining before capture would turn subsequent markers into opaque dynamic values.
-  const sources = errors.map(ipcError)
-  return (translate: Translate, locale: Locale) =>
-    sources.map(source => renderFailure(source, translate, locale)).join(' · ')
+export function commandErrors(errors: readonly string[], notices?: readonly (string | null)[]) {
+  // The compact array indexes failures, not the original plan items.
+  const sources = errors.map((error, i) => ({ error, notice: notices?.[i] }))
+  return (_translate: Translate, locale: Locale) =>
+    sources.map(({ error, notice }) => commandError(locale, error, notice)).join(' · ')
+}
+
+export function secretaryTitle(thread: Pick<SecretaryThread, 'title' | 'titleKind'>, translate: Translate) {
+  const { title, titleKind } = thread
+  if (titleKind === 'new' && (title === '新对话' || title === 'New thread')) return translate('people.newChat')
+  if (titleKind === 'interview' && (title === '招聘面试' || title === 'Interview')) return translate('campus.interview')
+  return title
+}
+
+export function dispatchFailureText(message: Pick<SecretaryMessage, 'role' | 'dispatchFailure' | 'response' | 'attachments' | 'questions'>,
+  translate: Translate, locale: Locale) {
+  // The generated receipt has the secretary role. It survives retries and renames.
+  const receipt = message.dispatchFailure
+  if (!receipt || message.role === 'boss' || message.response || message.attachments || message.questions) return
+  const headline = translate('people.directFailed', { name: '\u2068' + receipt.targetName + '\u2069' })
+  const reason = commandError(locale, receipt.error || translate('common.retry'), receipt.mainNotice)
+  return headline + '\n' + reason
 }
 
 // Only controls whether to offer a reload. Display stays with ipcError.

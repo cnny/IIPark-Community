@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { agentExecutable, childEnvironment } from './agent-environment.js'
+import { agentExecutable, childEnvironment, isLocalAccount } from './agent-environment.js'
 export { cliAccountEnv } from './agent-environment.js'
 import type { CliAccountProvider } from '../../shared/agents.js'
 import { ACP_ARGS } from './external-agents.js'
@@ -20,37 +20,61 @@ interface CliIdentity {
 
 // Only the CLI can confirm that it can read the staged login. A zero exit
 // status, a provider name or a previously signed-in default is insufficient.
+// For native status checks, null means signed out and undefined means inconclusive.
 export async function probeCliAccount(
   provider: CliAccountProvider, command: string, extraEnv: Record<string, string>
-): Promise<CliIdentity | null> {
+): Promise<CliIdentity | null | undefined> {
   const env = childEnvironment(extraEnv, provider)
   const cwd = env.HOME
-  const json = async (args: string[]): Promise<unknown> => {
-    const { stdout } = await exec(agentExecutable(command, env), args, { env, cwd, timeout, windowsHide: true })
-    return JSON.parse(stdout)
+  const json = async (args: string[], loginField?: string): Promise<unknown> => {
+    try {
+      const { stdout } = await exec(agentExecutable(command, env), args, { env, cwd, timeout, windowsHide: true })
+      return JSON.parse(stdout)
+    } catch (error) {
+      // Some status commands exit nonzero when signed out. Only trust an
+      // explicit negative flag in that case, never a partial positive result.
+      const { code, stdout } = error as { code?: unknown; stdout?: unknown }
+      if (loginField && typeof code === 'number' && typeof stdout === 'string') {
+        const status: unknown = JSON.parse(stdout)
+        if (isRecord(status) && status[loginField] === false) return status
+      }
+      throw error
+    }
   }
   try {
+    // A local Kiro login can be checked without opening an ACP session. A
+    // staged API key still needs the normal session check below.
+    if (provider === 'kiro' && isLocalAccount(env)) {
+      const status = await json(['whoami', '--format', 'json'])
+      const email = isRecord(status) && asString(status.email)
+      return email ? { email } : undefined
+    }
     switch (provider) {
       case 'claude': {
-        const status = await json(['--cli', 'auth', 'status', '--json'])
-        if (!isRecord(status) || status.loggedIn !== true) return null
+        const status = await json(['--cli', 'auth', 'status', '--json'], 'loggedIn')
+        if (!isRecord(status) || typeof status.loggedIn !== 'boolean') return undefined
+        if (!status.loggedIn) return null
         const email = asString(status.email)
-        return email ? { id: email.toLowerCase(), email, organizationId: asString(status.orgId) } : null
+        if (!email) return isLocalAccount(env) ? {} : undefined
+        return { id: email.toLowerCase(), email, organizationId: asString(status.orgId) }
       }
       case 'qoder': {
-        const status = await json(['status', '-o', 'json'])
-        return isRecord(status) && status.logged_in === true ? { email: asString(status.email) } : null
+        const status = await json(['status', '-o', 'json'], 'logged_in')
+        if (!isRecord(status) || typeof status.logged_in !== 'boolean') return undefined
+        return status.logged_in ? { email: asString(status.email) } : null
       }
       case 'cursor': {
         env.CURSOR_AGENT_DISABLE_DEBUG_LOG = '1'
-        const status = await json(['--disable-auto-update', 'status', '--format', 'json'])
-        if (!isRecord(status) || status.isAuthenticated !== true) return null
+        const status = await json(['--disable-auto-update', 'status', '--format', 'json'], 'isAuthenticated')
+        if (!isRecord(status) || typeof status.isAuthenticated !== 'boolean') return undefined
+        if (!status.isAuthenticated) return null
         const user = isRecord(status.userInfo) ? status.userInfo : {}
         return { id: asString(user.userId), email: asString(user.email) }
       }
       case 'copilot': {
         const status = await readCopilot(command, env, 'auth.getStatus')
-        if (!isRecord(status) || status.isAuthenticated !== true) return null
+        if (!isRecord(status) || typeof status.isAuthenticated !== 'boolean') return undefined
+        if (!status.isAuthenticated) return null
         const login = asString(status.login)
         return { id: login, name: login }
       }
@@ -101,6 +125,6 @@ export async function probeCliAccount(
     }
   } catch {
     // Never forward command output, authentication URLs or credentials to the renderer.
-    return null
+    return undefined
   }
 }

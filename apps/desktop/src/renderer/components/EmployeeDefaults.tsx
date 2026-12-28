@@ -53,7 +53,9 @@ function DefaultsDialog({ member, park, close }: { member: RosterEntry; park: Ag
         action: 'set_employee_defaults', botId: member.botId,
         ...employeeHireSettings(employee, permission), workerConfig: worker, chatAutoArchiveDays: Number(days)
       })
-      if (!result.ok) return setError(result.errors?.length ? commandErrors(result.errors) : translate => translate('common.saveError'))
+      if (!result.ok) return setError(result.errors?.length
+        ? commandErrors(result.errors, result.errorNotices)
+        : translate => translate('common.saveError'))
       close()
     } catch (err) {
       setError(err instanceof Error ? ipcError(err) : translate => translate('common.saveError'))

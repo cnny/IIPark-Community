@@ -1,5 +1,5 @@
 import { agentExecutable, childEnvironment } from '../agent-environment.js'
-import { uiError } from '../../ui-error.js'
+import { getNotice, uiError, uiFailure } from '../../ui-error.js'
 // Host-only adaptation of Orca 1.4.321's codex-login-session, claude-pasted-code-login,
 // antigravity-chat-sign-in, agy-isolation-capability, and cli/accounts/data-account-commands.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -29,7 +29,7 @@ function loginArgs(provider: AgentProvider, env: Record<string, string>, options
       const method = options.loginMethod?.trim() || (integration === 'openai' ? 'chatgpt-headless' :
         integration === 'github-copilot' ? 'device' : undefined)
       if (!integration || integration.startsWith('-') || method?.startsWith('-')) {
-        throw new Error('请输入有效的 OpenCode 集成 ID 和登录方式。')
+        throw uiError('loginIntegration', new Error('请输入有效的 OpenCode 集成 ID 和登录方式。'))
       }
       const answer = integration === 'github-copilot' && method === 'device'
         ? ['--answer', 'deploymentType=github.com'] : []
@@ -98,6 +98,21 @@ export async function checkIsolation(provider: AgentProvider, program: string, e
   }
 }
 
+// The original provider diagnostic remains the API's error field. Only the separate
+// marker is localized, and only errors explicitly tagged at the source receive one.
+export function accountIssue(cause: unknown) {
+  const error = cause instanceof Error ? cause : uiError('accountFailed', new Error('账号操作失败。'))
+  return { message: error.message, notice: getNotice(error) }
+}
+
+export function accountFailure(cause: unknown): { error: string; mainNotice?: string } {
+  const { message: error, notice } = accountIssue(cause)
+  return {
+    error,
+    ...(notice && { mainNotice: uiFailure(notice.key, notice.value).mainNotice })
+  }
+}
+
 export class AccountLogin {
   private child?: ChildProcessWithoutNullStreams
   private closed: Promise<void> = Promise.resolve()
@@ -112,7 +127,7 @@ export class AccountLogin {
   ) { this.env = Object.freeze(childEnvironment(env, provider)) }
 
   start() {
-    this.timer = setTimeout(() => this.fail('登录已过期，请重新授权。'),
+    this.timer = setTimeout(() => this.fail(uiError('loginExpired', new Error('登录已过期，请重新授权。'))),
       this.provider === 'codex' || this.provider === 'hermes' ? DEVICE_AUTH_TIMEOUT_MS : 600_000)
     this.timer.unref()
     if (usesProviderKey(this.provider)) {
@@ -144,14 +159,14 @@ export class AccountLogin {
         const prompt = readLoginPrompt(this.provider, text)
         if (!prompt || (this.status.authUrl && this.status.authUrl === prompt.authUrl && this.status.userCode === prompt.userCode)) return
         if (this.status.authUrl && this.status.authUrl !== prompt.authUrl) {
-          this.fail('代理发出了多个登录请求，请重新授权。')
+          this.fail(uiError('loginDuplicate', new Error('代理发出了多个登录请求，请重新授权。')))
           return
         }
         Object.assign(this.status, prompt)
         this.changed()
       })
     }
-    child.once('error', () => this.fail('无法启动登录进程，请检查代理安装路径。'))
+    child.once('error', () => this.fail(uiError('accountLaunch', new Error('无法启动登录进程，请检查代理安装路径。'))))
     child.once('close', code => {
       if (this.cancelled || this.status.error) return
       if (code !== 0 && this.provider === 'antigravity' && args[0] !== 'acp' &&
@@ -159,13 +174,13 @@ export class AccountLogin {
         try {
           this.launch(['acp', '--gemini-dir', this.env.GEMINI_HOME!, '--app-data-dir', AGY_APP_DIR, '--login'])
         } catch {
-          this.fail('无法建立隔离登录环境，请重新授权。')
+          this.fail(uiError('loginIsolation', new Error('无法建立隔离登录环境，请重新授权。')))
         }
         return
       }
       clearTimeout(this.timer)
       if (code !== 0) {
-        this.fail(`${agentName(this.provider)} 登录未完成，请重新授权。`)
+        this.fail(uiError('loginFailed', new Error(`${agentName(this.provider)} 登录未完成，请重新授权。`), agentName(this.provider)))
         return
       }
       this.status.ready = true
@@ -175,9 +190,27 @@ export class AccountLogin {
     })
   }
 
-  private fail(error: string) {
-    if (this.cancelled || this.status.error) return
+  private failure?: { error: string; notice: NonNullable<ReturnType<typeof getNotice>> }
+
+  recordFailure(cause: unknown) {
+    const { message: error, notice } = accountIssue(cause)
+    this.failure = notice ? { error, notice } : undefined
     this.status.error = error
+    if (notice) this.status.mainNotice = uiFailure(notice.key, notice.value).mainNotice
+    else delete this.status.mainNotice
+  }
+
+  get pendingError() {
+    const text = this.status.error
+    if (!text) return
+    const error = new Error(text)
+    const notice = this.failure?.error === text ? this.failure.notice : undefined
+    return notice ? uiError(notice.key, error, notice.value) : error
+  }
+
+  private fail(error: Error) {
+    if (this.cancelled || this.status.error) return
+    this.recordFailure(error)
     this.status.acceptsInput = false
     this.status.authUrl = this.status.userCode = undefined
     clearTimeout(this.timer)
@@ -187,16 +220,16 @@ export class AccountLogin {
 
   async answer(raw: string) {
     const answer = this.provider === 'antigravity' ? agyLoginAnswer(raw) : raw.trim()
-    if (!answer || answer.length > 16384 || /[\s\x00-\x1f\x7f]/.test(answer)) throw new Error('请输入有效的授权码。')
+    if (!answer || answer.length > 16384 || /[\s\x00-\x1f\x7f]/.test(answer)) throw uiError('loginCode', new Error('请输入有效的授权码。'))
     if (usesProviderKey(this.provider)) {
-      if (!this.status.acceptsInput || this.status.error || this.cancelled) throw new Error('请重新发起授权。')
-      if (this.provider === 'copilot' && !answer.startsWith('github_pat_')) throw new Error('请使用具备 Copilot Requests 权限的 GitHub 细粒度令牌。')
+      if (!this.status.acceptsInput || this.status.error || this.cancelled) throw uiError('loginAgain', new Error('请重新发起授权。'))
+      if (this.provider === 'copilot' && !answer.startsWith('github_pat_')) throw uiError('loginGithub', new Error('请使用具备 Copilot Requests 权限的 GitHub 细粒度令牌。'))
       this.status.acceptsInput = false
       this.status.ready = true
       clearTimeout(this.timer)
       return
     }
-    if (!this.status.acceptsInput || !this.child?.stdin.writable || this.answered) throw new Error('当前登录无需输入验证码。')
+    if (!this.status.acceptsInput || !this.child?.stdin.writable || this.answered) throw uiError('loginNoCode', new Error('当前登录无需输入验证码。'))
     this.status.acceptsInput = false
     this.answered = true
     this.child.stdin.end(answer + '\n')

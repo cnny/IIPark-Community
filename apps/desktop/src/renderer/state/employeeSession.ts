@@ -1,4 +1,4 @@
-import { actionError, ipcError, type useLocalizedError } from './useLocalizedError.js'
+import { actionError, errorText, ipcError, readWorkSession, subscribeWorkSession, useWorkError } from './useLocalizedError.js'
 import { useEffect, useRef, useState } from 'react'
 import type { ActorActivity, PersonActivity, RobotTraceResult } from '../../shared/company.js'
 import { messageHasBlockingPrompt } from '../../shared/turn-blocks.js'
@@ -87,7 +87,7 @@ export function watchSession(
           return
         }
       }
-      const next = await window.iipark.sessions.get(id)
+      const next = await readWorkSession(id)
       if (closed) return
       if (link && !matchesChild(next, id, link)) {
         verifyBranch = true
@@ -107,7 +107,7 @@ export function watchSession(
     cancelAnimationFrame(frame)
     off()
   }
-  const off = window.iipark.sessions.onEvent(e => {
+  const off = subscribeWorkSession(e => {
     if (e.sessionId !== id) {
       if (!link || e.sessionId !== link.parentId || e.type !== 'subagent_updated' ||
         e.messageId !== link.messageId || e.agent.id !== link.agentId) return
@@ -133,29 +133,36 @@ export function watchSession(
 }
 
 /** Both the studio and reception read the same employee conversation. */
-export function useEmployeeSession(id: string | undefined, botId: string | undefined, setError: ReturnType<typeof useLocalizedError>[1]) {
-  return useChatSession(id, { botId }, setError)
+export function useEmployeeSession(id: string | undefined, botId: string | undefined) {
+  return useChatSession(id, { botId })
 }
 
-export function useChatSession(id: string | undefined, owner: { botId?: string } | 'boss', setError: ReturnType<typeof useLocalizedError>[1]) {
+export function useChatSession(id: string | undefined, owner: { botId?: string } | 'boss') {
   const boss = owner === 'boss'
   const botId = boss ? undefined : owner.botId
   const store = useIIParkStore()
   const [session, setSession] = useState<LocalSession | null>(null)
+  // A successful refresh clears only this read's failure, never an unrelated action.
+  const [failure, setFailure] = useState<{ id: string; message: ReturnType<typeof ipcError> }>()
   const reload = useRef<() => void>(() => {})
   useEffect(() => {
     setSession(null)
+    setFailure(undefined)
     if (!id) return
     const watcher = watchSession(id, next => {
-      if (!next || next.spaceKey !== store.spaceKey || (boss ? !next.bossChat : next.employeeChatBotId !== botId)) {
+      if (!next || next.id !== id || next.spaceKey !== store.spaceKey || (boss ? !next.bossChat : next.employeeChatBotId !== botId)) {
+        setSession(null)
         throw actionError(t => (boss ? t('app.computer') : t('app.chat')) + ' · ' + t('common.unavailable'))
       }
+      setFailure(undefined)
       setSession(next)
-    }, e => setError(ipcError(e)))
+    }, e => setFailure({ id, message: ipcError(e) }))
     reload.current = watcher.read
     return () => { watcher.close(); reload.current = () => {} }
-  }, [id, botId, boss, store, setError])
+  }, [id, botId, boss, store])
 
   const native = session?.id === id ? session : null
-  return { native, reload, activity: conversationActivity(native) }
+  const sessionError = useWorkError(native, id)
+  const readError = failure && failure.id === id ? errorText(failure.message) : ''
+  return { native, reload, activity: conversationActivity(native), sessionError, readError }
 }

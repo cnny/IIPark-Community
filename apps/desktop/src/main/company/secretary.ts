@@ -1,5 +1,5 @@
 import { appearanceError } from './tools-base.js'
-import { uiError, uiText, uiErrorText } from '../ui-error.js'
+import { getNotice, reasonFields, turnFailure, uiError, uiFailure } from '../ui-error.js'
 import { OfficeTitles, prepareFirstTitle, visibleReply, type OfficeTitleDeps, type TitlePlan } from '../agents/session-title.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
@@ -45,6 +45,7 @@ import {
   type SecretaryAction,
   type SecretaryCard,
   type SecretaryCardItemReceipt,
+  type SecretaryDispatchErrors,
   type SecretaryMessage,
   type SecretaryProfile,
   type SecretaryThread,
@@ -173,9 +174,8 @@ export interface SecretaryDelegateItem extends PromptSelection {
   idempotencyKey?: string
 }
 
-export interface SecretaryDelegateResult {
+export interface SecretaryDelegateResult extends SecretaryDispatchErrors {
   taskIds: string[]
-  errors?: string[]
   failedIndexes?: number[]
 }
 
@@ -248,16 +248,15 @@ export interface SecretaryDeps extends EditionSecretaryDeps, OfficeTitleDeps {
   timeoutMs?: number
 }
 
-export interface SecretarySendResult {
+export interface SecretarySendResult extends SecretaryDispatchErrors {
   threadId: string
   messageId: string
   card?: SecretaryCard
   taskIds?: string[]
   failedIndexes?: number[]
-  errors?: string[]
 }
 
-export interface SecretaryConfirmResult {
+export interface SecretaryConfirmResult extends SecretaryDispatchErrors {
   threadId: string
   card: SecretaryCard
   botId?: string
@@ -265,7 +264,6 @@ export interface SecretaryConfirmResult {
   meetingId?: string
   roomId?: RoomId
   failedIndexes?: number[]
-  errors?: string[]
 }
 
 type ConfirmEdits = Extract<CompanyCommand, { action: 'secretary_confirm' }>['edits']
@@ -338,23 +336,87 @@ function buildDispatchItemKeys(
   })
 }
 
+// Match the compact errors list even when successful items or unmarked failures intervene.
+function appendDispatchError(result: SecretaryDispatchErrors, error: string, notice?: string) {
+  const errors = result.errors ??= []
+  if (notice || result.errorNotices) {
+    const notices = result.errorNotices ??= Array(errors.length).fill(null)
+    notices.push(notice ?? null)
+  }
+  errors.push(error)
+}
+
+export function recordDelegateFailure(result: SecretaryDelegateResult, index: number, cause: unknown) {
+  const failure = turnFailure(cause)
+  const error = redactSecretsInText(failure.error)
+  // A marker contains the rendered error too. Never bypass receipt redaction.
+  const notice = error === failure.error ? failure.mainNotice : undefined
+  ;(result.failedIndexes ??= []).push(index)
+  appendDispatchError(result, error, notice)
+  return notice
+}
+
+function failedDelegate(cause: unknown): SecretaryDelegateResult {
+  if (cause instanceof Error && cause.name === 'TaskStorageError') throw cause
+  const result = { taskIds: [] }
+  recordDelegateFailure(result, 0, cause)
+  return result
+}
+
+function dispatchErrors(result?: SecretaryDispatchErrors): SecretaryDispatchErrors {
+  if (!result?.errors?.length) return {}
+  return {
+    errors: [...result.errors],
+    ...(result.errorNotices && { errorNotices: [...result.errorNotices] })
+  }
+}
+
+function firstDispatchError(result: SecretaryDispatchErrors) {
+  const raw = result.errors?.[0]
+  if (!raw) return
+  const error = redactSecretsInText(raw)
+  const mainNotice = result.errorNotices?.[0]
+  return { error, ...(mainNotice && error === raw && { mainNotice }) }
+}
+
+// Keep display metadata out of pending cards supplied to the model.
+function promptCard({ materials: _, ...card }: SecretaryCard) {
+  if (card.result) {
+    const { errorNotices, ...result } = card.result
+    if (result.items) result.items = result.items.map(({ mainNotice, ...item }) => item)
+    card.result = result
+  }
+  return card
+}
+
+const placeholderTitles = {
+  new: ['新对话', 'New thread'],
+  interview: ['招聘面试', 'Interview']
+} as const
+
+function prepareSecretaryTitle(thread: SecretaryThread, request: string, reply: string, enabled?: boolean) {
+  const plan = prepareFirstTitle(thread, request, reply, enabled)
+  if (plan) delete thread.titleKind
+  return plan
+}
+
 function buildDispatchPlanResult(receipts: readonly SecretaryCardItemReceipt[]): NonNullable<SecretaryCard['result']> {
   const taskIds: string[] = []
   const failedIndexes: number[] = []
-  const errors: string[] = []
+  const failures: SecretaryDispatchErrors = {}
   receipts.forEach((r, idx) => {
     if (r.status === 'dispatched' && r.taskId && !taskIds.includes(r.taskId)) {
       taskIds.push(r.taskId)
     } else if (r.status === 'failed') {
       failedIndexes.push(idx)
-      if (r.error) errors.push(r.error)
+      if (r.error) appendDispatchError(failures, r.error, r.mainNotice)
     }
   })
   return {
     taskIds,
     items: receipts.map(r => ({ ...r })),
     ...(failedIndexes.length ? { failedIndexes } : {}),
-    ...(errors.length ? { errors } : {})
+    ...failures
   }
 }
 
@@ -616,6 +678,11 @@ export class SecretaryService {
     for (const parsed of stored) {
       if (!parsed || typeof parsed.id !== 'string' || !THREAD_ID_RE.test(parsed.id)) continue
       if (!Array.isArray(parsed.messages) || !Array.isArray(parsed.cards)) continue
+      // Never infer provenance from wording or the legacy first-reply heuristic below.
+      const hasTitle = typeof parsed.title === 'string' && parsed.title.trim()
+      const kind = parsed.titleKind
+      const keepKind = (kind === 'new' || kind === 'interview') &&
+        placeholderTitles[kind].some(label => label === parsed.title)
       const thread: SecretaryThread = {
         schemaVersion: COMPANY_SCHEMA,
         id: parsed.id,
@@ -625,7 +692,9 @@ export class SecretaryService {
         // (even the placeholder itself) is persisted with a false marker.
         awaitingFirstReply: parsed.awaitingFirstReply ?? (!parsed.messages.length && !parsed.cards.length &&
           !parsed.linkedTaskIds?.length && (!parsed.title || parsed.title === '新对话' || parsed.title === 'New thread')),
-        title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : this.msg('新对话', 'New thread'),
+        ...(hasTitle
+          ? { title: parsed.title, ...(keepKind && { titleKind: kind }) }
+          : { title: this.msg(...placeholderTitles.new), titleKind: 'new' as const }),
         ...(parsed.config !== undefined ? { config: parsed.config } : {}),
         ...(Number.isSafeInteger(parsed.modelChoice?.order) ? { modelChoice: parsed.modelChoice } : {}),
         ...(parsed.context?.externalThreadId ? { context: parsed.context } : {}),
@@ -693,6 +762,7 @@ export class SecretaryService {
       const live = this.threads.get(thread.id)
       if (this.disposed || !live || live.archived || live.title !== plan?.fallback) return
       const draft = { ...live, title }
+      delete draft.titleKind
       await this.persistThread(draft)
       this.threads.set(thread.id, draft)
       this.emitSecretaryEvent(draft)
@@ -735,6 +805,7 @@ export class SecretaryService {
     return {
       id: thread.id,
       title: thread.title,
+      ...(thread.titleKind && { titleKind: thread.titleKind }),
       isEmpty: isEmptySecretaryThread(thread),
       ...(thread.recruitment && { recruitment: recruitmentSummary(thread) }),
       ...(thread.config !== undefined ? { config: thread.config } : {}),
@@ -823,11 +894,14 @@ export class SecretaryService {
       }
       const now = this.now()
       const id = `thr-${randomUUID().slice(0, 12)}`
+      const titleKind = input?.recruitRequest ? 'interview' : 'new'
       const thread: SecretaryThread = {
         schemaVersion: COMPANY_SCHEMA,
         id,
         awaitingFirstReply: !input?.title?.trim() || !!input.recruitRequest,
-        title: input?.title?.trim() ? truncate(input.title, 40) : this.msg('新对话', 'New thread'),
+        ...(input?.title?.trim()
+          ? { title: truncate(input.title, 40) }
+          : { title: this.msg(placeholderTitles[titleKind][0], placeholderTitles[titleKind][1]), titleKind }),
         ...(config !== undefined ? { config } : {}),
         createdAt: now,
         updatedAt: now,
@@ -861,7 +935,7 @@ export class SecretaryService {
   public async recruit(request: string) {
     const brief = request.trim()
     if (!brief || brief.length > 6000 || !isSecretFree(brief)) throw uiError('hireRequest', new Error('请填写招聘要求，并移除敏感信息。'))
-    const { thread } = await this.openThread({ title: this.msg('招聘面试', 'Interview'), recruitRequest: brief })
+    const { thread } = await this.openThread({ recruitRequest: brief })
     this.startInterview(thread)
     return thread.id
   }
@@ -925,7 +999,7 @@ export class SecretaryService {
           id: 'smsg-' + randomUUID(), role: 'secretary', at, cardId: card.id,
           text: interview.reply ?? this.msg(`老板，${action.name}通过初筛了。是否录用，请您定夺。`, `Boss, ${action.name} passed the interview. I await your decision.`)
         }
-        const plan = prepareFirstTitle(draft, request, [message.text, action.title, action.purpose].join('\n'),
+        const plan = prepareSecretaryTitle(draft, request, [message.text, action.title, action.purpose].join('\n'),
           this.deps.autoTitleEnabled?.())
         draft.recruitment = { request, stage: 'ready', cardId: card.id }
         draft.cards.push(card)
@@ -941,9 +1015,11 @@ export class SecretaryService {
       const { thread: updated, result } = await this.commitThreadMutation(thread.id, draft => {
         if (!active() || draft.archived || draft.recruitment?.stage !== 'interviewing') return
         draft.recruitment.stage = 'failed'
+        const reason = error instanceof Error ? error.message : String(error)
         const message: SecretaryMessage = {
           id: 'smsg-' + randomUUID(), role: 'system', at: this.now(),
-          text: this.msg('面试未完成。', 'Interview incomplete. ') + redactSecretsInText(error instanceof Error ? error.message : String(error))
+          text: this.msg('面试未完成。', 'Interview incomplete. ') + redactSecretsInText(reason),
+          ...reasonFields(reason, getNotice(error))
         }
         this.appendMessage(draft, message)
         return message
@@ -1142,7 +1218,7 @@ export class SecretaryService {
           card: structuredClone(existingCard),
           taskIds: [...(existingCard.result?.taskIds ?? [])],
           ...(existingCard.result?.failedIndexes?.length ? { failedIndexes: [...existingCard.result.failedIndexes] } : {}),
-          ...(existingCard.result?.errors?.length ? { errors: [...existingCard.result.errors] } : {})
+          ...dispatchErrors(existingCard.result)
         }
       })
       if (settledReplay) return settledReplay
@@ -1178,7 +1254,7 @@ export class SecretaryService {
                 card: structuredClone(existingCard),
                 taskIds: [...(existingCard.result?.taskIds ?? [])],
                 ...(existingCard.result?.failedIndexes?.length ? { failedIndexes: [...existingCard.result.failedIndexes] } : {}),
-                ...(existingCard.result?.errors?.length ? { errors: [...existingCard.result.errors] } : {})
+                ...dispatchErrors(existingCard.result)
               }
             }
           }
@@ -1298,12 +1374,7 @@ export class SecretaryService {
             this.dispatchedItemTaskIds.set(itemKey, delegateRes.taskIds[0]!)
           }
         } catch (err) {
-          if (err instanceof Error && err.name === 'TaskStorageError') throw err
-          delegateRes = {
-            taskIds: [],
-            failedIndexes: [0],
-            errors: [redactSecretsInText(uiErrorText(err))]
-          }
+          delegateRes = failedDelegate(err)
         }
       }
 
@@ -1323,14 +1394,14 @@ export class SecretaryService {
           : {
               itemKey,
               status: 'failed',
-              ...(delegateRes.errors?.[0] ? { error: delegateRes.errors[0] } : {})
+              ...firstDispatchError(delegateRes)
             }
         card.result = {
           taskIds: delegateRes.taskIds,
           requestMessageId: card.result?.requestMessageId ?? preflight.bossMsgId,
           items: [itemReceipt],
           ...(delegateRes.failedIndexes?.length ? { failedIndexes: delegateRes.failedIndexes } : {}),
-          ...(delegateRes.errors?.length ? { errors: delegateRes.errors } : {})
+          ...dispatchErrors(delegateRes)
         }
         for (const id of delegateRes.taskIds) {
           if (!draft.linkedTaskIds.includes(id)) draft.linkedTaskIds.push(id)
@@ -1342,6 +1413,7 @@ export class SecretaryService {
         const receipt: SecretaryMessage = {
           id: `smsg-${randomUUID().slice(0, 12)}`,
           role: 'secretary',
+          ...(!succeeded && { dispatchFailure: { targetName: preflight.targetName, ...firstDispatchError(delegateRes) } }),
           text: !succeeded
             ? this.msg(`老板，交办给 ${preflight.targetName} 失败：${delegateRes.errors?.[0] ?? '请稍后重试'}`, `Boss, I couldn't assign this to ${preflight.targetName}: ${delegateRes.errors?.[0] ?? 'Try again.'}`)
             : interrupted
@@ -1352,7 +1424,7 @@ export class SecretaryService {
         }
         this.appendMessage(draft, receipt)
         const plan = succeeded && !interrupted && !draft.archived
-          ? prepareFirstTitle(draft, preflight.dispatchGoal, receipt.text, this.deps.autoTitleEnabled?.()) : undefined
+          ? prepareSecretaryTitle(draft, preflight.dispatchGoal, receipt.text, this.deps.autoTitleEnabled?.()) : undefined
         return { card: structuredClone(card), receipt, plan }
       })
 
@@ -1364,7 +1436,7 @@ export class SecretaryService {
         card: committed.card,
         taskIds: [...delegateRes.taskIds],
         ...(delegateRes.failedIndexes?.length ? { failedIndexes: [...delegateRes.failedIndexes] } : {}),
-        ...(delegateRes.errors?.length ? { errors: [...delegateRes.errors] } : {})
+        ...dispatchErrors(delegateRes)
       }
     })
   }
@@ -1519,12 +1591,7 @@ export class SecretaryService {
               this.dispatchedItemTaskIds.set(itemKey, delRes.taskIds[0]!)
             }
           } catch (err) {
-            if (err instanceof Error && err.name === 'TaskStorageError') throw err
-            delRes = {
-              taskIds: [],
-              failedIndexes: [0],
-              errors: [redactSecretsInText(uiErrorText(err))]
-            }
+            delRes = failedDelegate(err)
           }
         }
 
@@ -1544,14 +1611,14 @@ export class SecretaryService {
             : {
                 itemKey,
                 status: 'failed',
-                ...(delRes.errors?.[0] ? { error: delRes.errors[0] } : {})
+                ...firstDispatchError(delRes)
               }
           card.result = {
             taskIds: delRes.taskIds,
             ...(card.result?.requestMessageId ? { requestMessageId: card.result.requestMessageId } : {}),
             items: [itemReceipt],
             ...(delRes.failedIndexes?.length ? { failedIndexes: delRes.failedIndexes } : {}),
-            ...(delRes.errors?.length ? { errors: delRes.errors } : {})
+            ...dispatchErrors(delRes)
           }
           for (const id of delRes.taskIds) {
             if (!draft.linkedTaskIds.includes(id)) draft.linkedTaskIds.push(id)
@@ -1561,7 +1628,7 @@ export class SecretaryService {
           const interrupted = succeeded && this.deps.getTasks()
             .some(task => task.taskId === delRes.taskIds[0] && task.state === 'interrupted')
           const plan = succeeded && !interrupted && !draft.archived
-            ? prepareFirstTitle(draft, directAction.goal, this.msg('已派给' + name, 'Assigned to ' + name),
+            ? prepareSecretaryTitle(draft, directAction.goal, this.msg('已派给' + name, 'Assigned to ' + name),
               this.deps.autoTitleEnabled?.()) : undefined
           return { committedCard: structuredClone(card), plan }
         })
@@ -1572,7 +1639,7 @@ export class SecretaryService {
           card: committedCard,
           taskIds: [...delRes.taskIds],
           ...(delRes.failedIndexes?.length ? { failedIndexes: [...delRes.failedIndexes] } : {}),
-          ...(delRes.errors?.length ? { errors: [...delRes.errors] } : {})
+          ...dispatchErrors(delRes)
         }
       }
 
@@ -1766,16 +1833,14 @@ export class SecretaryService {
           const item = validatedItems[i]!
           const itemKey = itemKeys[i]!
 
-          let singleRes: SecretaryDelegateResult | null = null
-          let delegateErr: string | null = null
+          let singleRes: SecretaryDelegateResult
           try {
             singleRes = await this.deps.delegate(
               [{ botId: item.botId, goal: item.goal, mounts: item.mounts, idempotencyKey: itemKey, ...materials }],
               { cardId }
             )
           } catch (err) {
-            if (err instanceof Error && err.name === 'TaskStorageError') throw err
-            delegateErr = redactSecretsInText(uiErrorText(err))
+            singleRes = failedDelegate(err)
           }
 
           if (singleRes && singleRes.taskIds.length > 0 && !singleRes.failedIndexes?.length) {
@@ -1783,12 +1848,8 @@ export class SecretaryService {
             this.dispatchedItemTaskIds.set(itemKey, createdTaskId)
             receipts[i] = { itemKey, taskId: createdTaskId, status: 'dispatched' }
           } else {
-            const errMsg =
-              delegateErr ??
-              (singleRes?.errors?.[0]
-                ? redactSecretsInText(singleRes.errors[0])
-                : uiText('failedSend'))
-            receipts[i] = { itemKey, status: 'failed', error: errMsg }
+            const failure = singleRes && firstDispatchError(singleRes)
+            receipts[i] = { itemKey, status: 'failed', ...(failure ?? uiFailure('failedSend')) }
           }
 
           // Persist intermediate item progress OUTSIDE delegate try/catch using copy-on-write commit!
@@ -1834,7 +1895,7 @@ export class SecretaryService {
           card: settled.card,
           taskIds: [...settled.finalResult.taskIds],
           ...(settled.finalResult.failedIndexes?.length ? { failedIndexes: [...settled.finalResult.failedIndexes] } : {}),
-          ...(settled.finalResult.errors?.length ? { errors: [...settled.finalResult.errors] } : {})
+          ...dispatchErrors(settled.finalResult)
         }
       }
 
@@ -1982,12 +2043,7 @@ export class SecretaryService {
               this.dispatchedItemTaskIds.set(thenKey, delRes.taskIds[0]!)
             }
           } catch (err) {
-            if (err instanceof Error && err.name === 'TaskStorageError') throw err
-            delRes = {
-              taskIds: [],
-              failedIndexes: [0],
-              errors: [redactSecretsInText(uiErrorText(err))]
-            }
+            delRes = failedDelegate(err)
           }
 
           const { thread, result: committedCard } = await this.commitThreadMutation(threadId, draft => {
@@ -2005,14 +2061,14 @@ export class SecretaryService {
               : {
                   itemKey: thenKey,
                   status: 'failed',
-                  ...(delRes.errors?.[0] ? { error: delRes.errors[0] } : {})
+                  ...firstDispatchError(delRes)
                 }
             card.result = {
               botId: existingBotId,
               taskIds: [...delRes.taskIds],
               items: [thenReceipt],
               ...(delRes.failedIndexes?.length ? { failedIndexes: [...delRes.failedIndexes] } : {}),
-              ...(delRes.errors?.length ? { errors: [...delRes.errors] } : {})
+              ...dispatchErrors(delRes)
             }
             for (const id of delRes.taskIds) {
               if (!draft.linkedTaskIds.includes(id)) draft.linkedTaskIds.push(id)
@@ -2027,7 +2083,7 @@ export class SecretaryService {
             botId: existingBotId,
             taskIds: [...(committedCard.result?.taskIds ?? [])],
             ...(committedCard.result?.failedIndexes?.length ? { failedIndexes: [...committedCard.result.failedIndexes] } : {}),
-            ...(committedCard.result?.errors?.length ? { errors: [...committedCard.result.errors] } : {})
+            ...dispatchErrors(committedCard.result)
           }
         }
 
@@ -2195,12 +2251,7 @@ export class SecretaryService {
             this.dispatchedItemTaskIds.set(thenKey, delRes.taskIds[0]!)
           }
         } catch (err) {
-          if (err instanceof Error && err.name === 'TaskStorageError') throw err
-          delRes = {
-            taskIds: [],
-            failedIndexes: [0],
-            errors: [redactSecretsInText(uiErrorText(err))]
-          }
+          delRes = failedDelegate(err)
         }
 
         const { thread, result: committedCard } = await this.commitThreadMutation(threadId, draft => {
@@ -2218,14 +2269,14 @@ export class SecretaryService {
             : {
                 itemKey: thenKey,
                 status: 'failed',
-                ...(delRes.errors?.[0] ? { error: delRes.errors[0] } : {})
+                ...firstDispatchError(delRes)
               }
           card.result = {
             botId,
             taskIds: [...delRes.taskIds],
             items: [thenReceipt],
             ...(delRes.failedIndexes?.length ? { failedIndexes: [...delRes.failedIndexes] } : {}),
-            ...(delRes.errors?.length ? { errors: [...delRes.errors] } : {})
+            ...dispatchErrors(delRes)
           }
           for (const id of delRes.taskIds) {
             if (!draft.linkedTaskIds.includes(id)) draft.linkedTaskIds.push(id)
@@ -2240,7 +2291,7 @@ export class SecretaryService {
           botId,
           taskIds: [...(committedCard.result?.taskIds ?? [])],
           ...(committedCard.result?.failedIndexes?.length ? { failedIndexes: [...committedCard.result.failedIndexes] } : {}),
-          ...(committedCard.result?.errors?.length ? { errors: [...committedCard.result.errors] } : {})
+          ...dispatchErrors(committedCard.result)
         }
       }
 
@@ -2487,7 +2538,7 @@ export class SecretaryService {
           at: m.at,
           text: redactSecretsInText(m.text)
         })),
-        openCards: thread.cards.filter(c => c.status === 'pending').map(({ materials: _, ...card }) => card),
+        openCards: thread.cards.filter(c => c.status === 'pending').map(promptCard),
         linkedTasks,
         recentWork,
         imageCount: attachments.filter(a => a.kind === 'image').length || undefined,
@@ -2666,7 +2717,7 @@ export class SecretaryService {
         }
 
         // Use the exact admitted batch, even if another request is already on disk.
-        const plan = draft.awaitingFirstReply ? prepareFirstTitle(draft, titleRequest,
+        const plan = draft.awaitingFirstReply ? prepareSecretaryTitle(draft, titleRequest,
           [replyMsg.text || visibleReply(replyMsg.response?.blocks ?? []), ...replyMsg.questions ?? [],
             createdCard && proposalText(createdCard.action)].filter(Boolean).join('\n'),
           this.deps.autoTitleEnabled?.()) : undefined
@@ -2749,7 +2800,7 @@ export class SecretaryService {
         at: this.now()
       }
       this.appendMessage(draft, message)
-      const plan = relay && prepareFirstTitle(draft, relay.request, text, this.deps.autoTitleEnabled?.())
+      const plan = relay && prepareSecretaryTitle(draft, relay.request, text, this.deps.autoTitleEnabled?.())
       await this.persistThread(draft)
       this.threads.set(threadId, draft)
       this.emitSecretaryEvent(draft, message)

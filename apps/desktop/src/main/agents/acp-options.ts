@@ -1,4 +1,4 @@
-import { agentExecutable, childEnvironment } from './agent-environment.js'
+import { agentExecutable, childEnvironment, isLocalAccount } from './agent-environment.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { agentName, isCustomAgentKind } from '@iipark/protocol'
@@ -131,7 +131,8 @@ export async function checkAcpAccess(
   if (kind === 'opencode') {
     const { stdout } = await check(['auth', 'list', '--format', 'json', '--standalone'])
     const rows: { id: string; connections: { type?: string }[] }[] = JSON.parse(stdout)
-    const connected = new Set(rows.filter(row => row.connections?.some(c => c && c.type !== 'env')).map(row => row.id))
+    const local = isLocalAccount(isolated)
+    const connected = new Set(rows.filter(row => row.connections?.some(c => c && (c.type !== 'env' || local))).map(row => row.id))
     catalog.models = catalog.models.filter(model => connected.has(model.id.split('/')[0]))
     if (!catalog.models.some(model => model.id === catalog.defaultModelId)) {
       catalog.defaultModelId = catalog.models[0]?.id ?? null

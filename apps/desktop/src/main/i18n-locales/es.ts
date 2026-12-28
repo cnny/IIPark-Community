@@ -118,7 +118,7 @@ export const es: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "El historial de conversación se condensó en un resumen conciso para continuar sin interrupciones.",
   "engine.emptyMessage": "El mensaje no puede estar vacío",
   "engine.busySend": "El chat está en ejecución; añádelo a la cola o haz clic en Detener primero",
-  "engine.providerDisabled": "El proveedor de IA \"{{label}}\" está deshabilitado en Preferencias. Habilítalo en Preferencias → Proveedores de IA o cambia a otro motor habilitado en el selector inferior izquierdo.",
+  "engine.providerDisabled": "«{{label}}» está desactivado. Abre «Configuración», selecciona el motor en «Otros motores» y haz clic en «Activar».",
   "engine.unsupportedAgent": "Tipo de agente no compatible: {{agentType}}",
   "engine.globalInstructionsHeader": "[Instrucciones personales globales]",
   "engine.projectInstructionsHeader": "[Instrucciones específicas del proyecto: {{name}}]",

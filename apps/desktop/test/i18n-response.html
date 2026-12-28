@@ -1,0 +1,412 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Response language checks</title>
+<div id="root"></div>
+<output></output>
+<script type="module">
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/language.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { AgentText, CodePanel, MarkdownMode, Reference } from '../src/renderer/components/AgentText.js'
+import { WorkBlocks } from '../src/renderer/components/WorkTrace.js'
+import { MediaPreview, ToolApp, Visualization } from '../src/renderer/components/ResponsePreview.js'
+import { ResponseResources } from '../src/renderer/components/ResponseResources.js'
+import { WorkspaceContext } from '../src/renderer/components/workspaceContext.js'
+import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+import { IIPARK_IPC } from '../src/shared/iipark-api.js'
+
+// Only local synthetic content. No real clipboard, media, link or provider calls.
+const value = '草稿 / العربية $& {{value}}'
+const raw = mainErrorName('listRead', 'pt-BR') + ': ' + mainNoticeText('pt-BR', 'listRead', value)
+const html = '<p>' + raw + '</p>'
+const code = Array(16).fill(value).join('\n')
+const path = 'projet/Été 复制/ملف.md'
+const structured = JSON.stringify({ '复制路径': raw, 'Copié': '复制失败\n' + value }, null, 2) + '\n'
+const blocks = [
+  { type: 'text', id: 'answer', text: structured },
+  { type: 'tool_call', id: 'data', name: 'fixture', kind: 'mcp', title: '结构化数据', status: 'completed', structuredOutput: structured }
+]
+const tool = { id: 'tool', type: 'tool_call', output: raw, status: 'completed' }
+const resources = ['source', 'memory', 'app', 'file', 'file'].map((kind, i) => ({
+  kind, title: raw, description: value, text: i === 3 ? raw : undefined
+}))
+let copied, denyCopy = false, images = 0, visuals = 0, tools = 0, links = 0, revision = 0
+const writes = []
+window.fetch = async () => { throw Error('offline') }
+Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => {
+  writes.push(text)
+  if (denyCopy) throw new DOMException('Mock clipboard denied', 'NotAllowedError')
+  copied = text
+} } })
+window.iipark = {
+  sessions: {
+    previewImage: async () => { images++; throw Error(raw) },
+    previewVisualization: async () => { visuals++; return { html } },
+    previewToolApp: async () => { tools++; return null }
+  },
+  workspace: { openExternal: async () => { links++; throw Error(raw) } }
+}
+languageClient.connect({
+  onChange: () => () => {},
+  set: async locale => ({ preference: locale, locale, revision: ++revision })
+}, document.documentElement)
+const find = selector => document.querySelector(selector)
+const wait = () => new Promise(resolve => setTimeout(resolve, 25))
+function check(value, label) { if (!value) throw Error(getLanguage().locale + ' ' + label) }
+const row = (id, child) => h('section', { id }, child)
+let renderError
+const render = createRoot(find('#root'), { onUncaughtError: error => { renderError = error } })
+async function checkCopyFeedback() {
+  const answer = find('#task .work-narration .agent-copy')
+  const output = find('#task .work-tool .agent-copy')
+  const file = find('#file .agent-copy')
+  function label(button, expected, iconOnly = false) {
+    check(button.isConnected && button.title === expected && button.ariaLabel === expected &&
+      button.textContent === (iconOnly ? '' : expected), 'copy label: ' + expected)
+  }
+  await languageClient.setLanguage('fr')
+  await wait()
+  check(find('#task .work-narration .agent-code-bar span').textContent === 'Données structurées', 'French answer')
+  check(find('#task .work-tool .agent-code-bar span').textContent === getLanguage().t('work.structured'), 'task label')
+  label(answer, 'Copier')
+  label(file, 'Copier le chemin', true)
+  answer.click()
+  await wait()
+  label(answer, 'Copié')
+  check(copied === structured, 'JSON formatting and trailing newline')
+  file.click()
+  await wait()
+  label(file, 'Copié')
+  check(copied === path, 'original file path without line suffix')
+  denyCopy = true
+  output.click()
+  await wait()
+  label(output, 'Échec de la copie')
+  check(copied === path && writes.at(-1) === structured, 'rejected write leaves clipboard intact')
+  for (const locale of ['zh-CN', 'en', 'ja', 'ar', 'pt-BR', 'fr']) {
+    await languageClient.setLanguage(locale)
+    await wait()
+    const { t } = getLanguage()
+    label(answer, t('chat.copied'))
+    label(file, t('chat.copied'))
+    label(output, t('chat.copyFailed'))
+  }
+  denyCopy = false
+  output.click()
+  await wait()
+  label(output, 'Copié')
+  check(copied === structured && writes.length === 5, 'retry and no writes during locale changes')
+  for (let i = 0; i < 100 && output.title !== 'Copier'; i++) await wait()
+  label(answer, 'Copier')
+  label(output, 'Copier')
+  label(file, 'Copier le chemin', true)
+}
+async function checkPreviews() {
+  const title = mainNoticeText('zh-CN', 'responseImage')
+  const titleNotice = mainErrorName('responseImage', 'zh-CN') + ': ' + title
+  const diagram = 'flowchart LR\n  A["原文"] --> B["Outside"]'
+  const invalid = 'invalid-graph 复制'
+  const diff = '@@ -1 +1 @@\n-复制\n+' + value
+  const nativeTitle = mainNoticeText('zh-CN', 'hook')
+  const nativeTool = { ...tool, kind: 'mcp', name: 'demo', title: nativeTitle,
+    titleNotice: { source: 'zh-CN', parts: [{ label: 'hook' }] } }
+  const media = { kind: 'resource', title, titleNotice, uri: 'image.png', mimeType: 'image/png' }
+  const external = 'External · ' + raw
+  const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const requests = []
+  window.iipark.sessions.previewImage = async (id, path) => {
+    requests.push(path)
+    if (path === 'failed.png') throw Error(raw)
+    return { mimeType: 'image/png', previewDataUrl: pixel }
+  }
+  window.iipark.sessions.previewVisualization = async (id, path) => {
+    requests.push(path)
+    if (path === 'missing.html') return null
+    throw Error(path === 'app.html' ? raw : external)
+  }
+  window.iipark.sessions.previewToolApp = async () => { requests.push('tool'); throw Error(raw) }
+  const view = path => h('main', null,
+    row('source', h(MediaPreview, { path, sessionId: 'test', label: raw })),
+    row('photo', h(ResponseResources, { sessionId: 'test', resources: [media] })),
+    row('plain', h(ResponseResources, { resources: [{ kind: 'source', title }, { kind: 'memory', title: raw }] })),
+    row('movie', h(MediaPreview, { path: 'movie.mp4', sessionId: 'test', label: value })),
+    row('tools', h(WorkBlocks, { blocks: [nativeTool] })),
+    row('appFailure', h(ToolApp, { title: raw, tool, sessionId: 'test' })),
+    ...['app', 'missing', 'external'].map(id => row(id, h(Visualization,
+      { path: id + '.html', title: raw, sessionId: 'test' }))),
+    row('diagram', h(CodePanel, { language: 'mermaid', code: diagram })),
+    row('invalid', h(CodePanel, { language: 'mermaid', code: invalid })),
+    row('patch', h(CodePanel, { language: 'diff', code: diff })))
+  render.render(view('failed.png'))
+  await wait()
+  for (const id of ['appFailure', 'app', 'missing', 'external', 'tools']) find('#' + id + ' summary').click()
+  for (let i = 0; i < 400 && (!find('#diagram img') || !find('#invalid pre')); i++) await wait()
+  check(find('#diagram img') && find('#invalid pre'), 'Mermaid rendered and invalid source retained')
+  const svg = find('#diagram img').src
+  check(decodeURIComponent(svg).includes('原文'), 'original diagram caption')
+  const zoom = find('#photo .response-media > button')
+  zoom.click()
+  const popup = find('#photo dialog')
+  for (const { code: locale } of getLanguage().languages) {
+    await languageClient.setLanguage(locale)
+    await wait()
+    const { t } = getLanguage()
+    const expected = mainNoticeText(locale, 'listRead', value)
+    const imageTitle = mainNoticeText(locale, 'responseImage')
+    check(popup.isConnected && popup.open && popup.querySelector('img').src === pixel, 'open image retained')
+    check(zoom.ariaLabel.includes(t('campus.zoomIn')) && popup.querySelector('button').ariaLabel.includes(t('common.close')), 'zoom controls')
+    check(popup.querySelector('img').alt === imageTitle && zoom.ariaLabel.includes(imageTitle), 'marked image title')
+    check(find('#plain').textContent.includes(title) && find('#plain').textContent.includes(raw), 'unmarked resource titles')
+    check(find('#movie').textContent.includes(t('chat.loadMedia')) && find('#movie').textContent.includes(t('chat.video')), 'video action')
+    check(find('#source').textContent.includes(expected) && find('#appFailure small').textContent === expected, 'cached preview failures')
+    check(find('#app small').textContent.includes(expected) && find('#missing small').textContent.includes(t('chat.previewFailed')), 'standalone failure')
+    check(find('#external small').textContent.includes(external) && find('#external summary').textContent === raw, 'external diagnostics')
+    check(find('#diagram img').src === svg && find('#diagram img').alt === t('chat.diagram'), 'diagram retained and alt localized')
+    check(find('#invalid pre').textContent === invalid && find('#invalid small').textContent === t('chat.drawFailed'), 'invalid diagram')
+    check(find('#patch .agent-code-bar span').textContent === t('chat.changes') &&
+      find('#patch .agent-code-bar button').textContent === t('chat.original') &&
+      find('#patch .agent-diff').textContent.includes(value), 'diff preserves original')
+    check(find('#tools .work-tool[open] summary > span').textContent === mainNoticeText(locale, 'hook') &&
+      find('#tools pre').textContent === raw, 'live tool label and original output')
+    check(requests.length === 6 && media.title === title && nativeTool.title === nativeTitle, 'no reload or source mutation')
+  }
+  popup.querySelector('button').click()
+  find('#patch .agent-code-bar button').click()
+  for (const locale of ['en', 'ja', 'ar']) {
+    await languageClient.setLanguage(locale)
+    await wait()
+    check(find('#patch pre').textContent === diff &&
+      find('#patch .agent-code-bar button').textContent === getLanguage().t('git.compare'), 'open diff source')
+  }
+  render.render(view('next.png'))
+  await wait()
+  check(!popup.open && find('#source img')?.alt === raw && requests.length === 7, 'new path clears old failure')
+
+  // A late rejection for the same path in a different session must not
+  // overwrite the new image. Locale switches must not retry failed reads.
+  const reads = []
+  const marked = ['outsideRoot', 'sessionNotFound', 'mediaTooLarge']
+  let rejectOld
+  window.iipark.sessions.previewImage = async (id, path) => {
+    reads.push([id, path])
+    const key = marked.find(key => path === key + '.png')
+    if (key) throw Error("Error invoking remote method '" + IIPARK_IPC.SESSIONS_PREVIEW_IMAGE + "': " +
+      mainErrorName(key, 'zh-CN') + ': ' + mainNoticeText('zh-CN', key))
+    if (id === 'prior') return new Promise((_, reject) => { rejectOld = reject })
+    if (path === 'empty.png') return { mimeType: 'image/png' }
+    if (path === 'outside.png') throw Error(external)
+    return { mimeType: 'image/gif', previewDataUrl: pixel }
+  }
+  const cases = sessionId => h('main', null,
+    row('missingData', h(MediaPreview, { sessionId: 'current', path: 'empty.png' })),
+    row('decode', h(MediaPreview, { sessionId: 'current', path: 'decode.gif' })),
+    row('opaque', h(MediaPreview, { sessionId: 'current', path: 'outside.png' })),
+    ...marked.map(key => row(key, h(MediaPreview, { sessionId: 'current', path: key + '.png' }))),
+    row('race', h(MediaPreview, { sessionId, path: 'same.gif', label: value })))
+  render.render(cases('prior'))
+  for (let i = 0; i < 60 && (!rejectOld || !find('#decode img')); i++) await wait()
+  check(rejectOld && find('#decode img'), 'local media loaded')
+  find('#decode img').dispatchEvent(new Event('error'))
+  render.render(cases('current'))
+  await wait()
+  rejectOld(Error(raw))
+  await wait()
+  for (const { code } of getLanguage().languages) {
+    await languageClient.setLanguage(code)
+    await wait()
+    const failure = getLanguage().t('chat.previewFailed')
+    check(find('#missingData .response-unavailable')?.textContent === failure + ' · empty.png', 'missing preview URL')
+    check(find('#decode .response-unavailable')?.textContent === failure + ' · decode.gif', 'decode failure')
+    check(find('#opaque .response-unavailable')?.textContent === external + ' · outside.png', 'external media error')
+    for (const key of marked) {
+      check(find('#' + key + ' .response-unavailable')?.textContent === mainNoticeText(code, key) + ' · ' + key + '.png', key)
+    }
+    check(find('#race img')?.alt === value && reads.length === 5 + marked.length, 'session change discards late error without retries')
+  }
+}
+// Meeting replies use the literal title 图片 even when the notice originates
+// in another language. Switching the UI must not authorize a remote load.
+async function checkReplyNotices() {
+  const marker = key => mainErrorName(key, 'pt-BR') + ': ' + mainNoticeText('pt-BR', key)
+  const titleNotice = marker('responseImage')
+  const errorNotice = marker('mediaPreview')
+  const fallback = 'Media preview unavailable.'
+  const refs = [{ title: '图片', titleNotice }, { title: '图片' },
+    { title: titleNotice, titleNotice: titleNotice + ' invalid' }].map((item, i) => ({
+    kind: 'resource', mimeType: 'image/*', uri: 'https://example.invalid/' + i + '.png', ...item
+  }))
+  const reply = [
+    { id: 'resources', type: 'text', text: fallback, resources: refs },
+    { id: 'preview', type: 'text', text: fallback, errorNotice },
+    { id: 'literal', type: 'text', text: errorNotice }
+  ]
+  const before = JSON.stringify(reply)
+  render.render(h(WorkBlocks, { blocks: reply, sessionId: 'fixture' }))
+  for (let i = 0; i < 60 && !find('.response-load') && !renderError; i++) await wait()
+  if (renderError) throw renderError
+  const buttons = [...document.querySelectorAll('.response-load')]
+  check(buttons.length === 3, 'remote image controls')
+  for (const locale of ['en', 'ja', 'ar', 'zh-CN', 'pt-BR', 'en']) {
+    await languageClient.setLanguage(locale)
+    await wait()
+    const titles = [mainNoticeText(locale, 'responseImage'), '图片', titleNotice]
+    check(buttons.every((button, i) => button.isConnected && button.querySelector('bdi').textContent === titles[i]),
+      'only marked image title changes')
+    const text = [...document.querySelectorAll('.work-narration > .agent-text')].map(node => node.textContent)
+    check(text[0] === fallback && text[1] === mainNoticeText(locale, 'mediaPreview') && text[2] === errorNotice,
+      'only marked media fallback changes')
+    check(!find('.response-media') && !images && !links && JSON.stringify(reply) === before, 'no load or mutation')
+  }
+}
+async function checkPreviewRetry() {
+  // Reopen the same file and tool. The second failure has identical wording
+  // but no app marker, and the last attempt returns the original content.
+  const source = 'pt-BR'
+  const pending = []
+  let requests = 0
+  const defer = channel => () => new Promise((resolve, reject) => {
+    requests++
+    pending.push({ channel, resolve, reject })
+  })
+  const api = window.iipark.sessions
+  api.previewImage = defer(IIPARK_IPC.SESSIONS_PREVIEW_IMAGE)
+  api.previewVisualization = defer(IIPARK_IPC.SESSIONS_PREVIEW_VISUALIZATION)
+  api.previewToolApp = defer(IIPARK_IPC.SESSIONS_PREVIEW_TOOL_APP)
+  const pixel = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const props = { sessionId: 'same', title: raw }
+  const view = show => h('main', null,
+    row('picture', show && h(MediaPreview, { sessionId: 'same', path: 'same.gif', label: raw })),
+    row('chart', h(Visualization, { ...props, path: 'same.html' })),
+    row('tool', h(ToolApp, { ...props, tool })))
+  const toggle = () => document.querySelectorAll('details > summary').forEach(node => node.click())
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    render.render(view(true))
+    await wait()
+    toggle()
+    for (let i = 0; i < 60 && pending.length < 3; i++) await wait()
+    check(pending.length === 3 && [...document.querySelectorAll('main small')].filter(node =>
+      node.textContent === getLanguage().t('common.loading')).length === 3, 'retry clears stale errors before response')
+    for (const { channel, resolve, reject } of pending.splice(0)) {
+      const image = channel === IIPARK_IPC.SESSIONS_PREVIEW_IMAGE
+      if (attempt === 3) {
+        resolve(image ? { mimeType: 'image/gif', previewDataUrl: pixel } :
+          channel === IIPARK_IPC.SESSIONS_PREVIEW_TOOL_APP ? html : { html })
+      } else {
+        const key = image ? 'mediaTooLarge' : 'outsideRoot'
+        const name = attempt === 1 ? mainErrorName(key, source) : 'Error'
+        reject(Error("Error invoking remote method '" + channel + "': " + name + ': ' + mainNoticeText(source, key)))
+      }
+    }
+    await wait()
+    for (const locale of ['en', 'ja', 'ar', 'pt-BR', 'zh-CN']) {
+      await languageClient.setLanguage(locale)
+      await wait()
+      check(requests === attempt * 3 && document.querySelectorAll('details[open]').length === 2, 'no automatic retry')
+      if (attempt === 3) {
+        const frames = [...document.querySelectorAll('iframe')]
+        check(!find('main small, .response-unavailable') && find('#picture img')?.alt === raw &&
+          frames.length === 2 && frames.every(frame => frame.title === raw && frame.srcdoc.endsWith(html)), 'successful retry and user content')
+      } else {
+        const display = attempt === 1 ? locale : source
+        const outside = mainNoticeText(display, 'outsideRoot')
+        check(find('#chart small')?.textContent === outside + ' · same.html' && find('#tool small')?.textContent === outside,
+          'same preview, different error provenance')
+        check(find('#picture .response-unavailable')?.textContent === mainNoticeText(display, 'mediaTooLarge') + ' · same.gif',
+          'media preview diagnostic')
+      }
+    }
+    if (attempt < 3) {
+      toggle()
+      render.render(view(false))
+      await wait()
+      check(!find('details[open], main small, .response-unavailable'), 'closed before retry')
+    }
+  }
+}
+async function test() {
+  await checkReplyNotices()
+  render.render(h(WorkspaceContext.Provider, { value: { openFile() {} } },
+    row('body', h(AgentText, { sessionId: 'test', text: raw })),
+    row('json', h(AgentText, { text: JSON.stringify({ [raw]: [raw, [], {}] }) })),
+    row('inline', h(AgentText, { inline: true, text: '[1,2,3]' })),
+    row('long', h(CodePanel, { code })),
+    row('file', h(Reference, { href: path + ':5' }, raw)),
+    row('task', h(WorkBlocks, { blocks, sessionId: 'fixture' })),
+    row('link', h(Reference, { href: 'https://example.invalid' }, raw)),
+    row('mode', h(MarkdownMode, { editing: true, onChange() {} })),
+    row('media', h(MediaPreview, { sessionId: 'test', path: 'demo.png', label: raw })),
+    row('remote', h(MediaPreview, { remote: true, path: 'https://example.invalid/a.mp3', label: raw })),
+    row('visual', h(Visualization, { sessionId: 'test', path: 'report.html', title: raw })),
+    row('app', h(ToolApp, { sessionId: 'test', title: raw, tool })),
+    row('refs', h(ResponseResources, { resources })),
+    row('markup', h(AgentText, { sessionId: 'test', text: ['~~~html', html, '~~~'].join('\n') }))
+  ))
+  for (let i = 0; i < 60 && !find('#refs summary') && !renderError; i++) await wait()
+  if (renderError) throw renderError
+  for (const id of ['json', 'visual', 'app', 'refs']) {
+    const button = find('#' + id + ' summary')
+    check(button, 'missing ' + id)
+    button.click()
+  }
+  find('#link a').click()
+  find('#task .work-tool > summary').click()
+  find('#long .agent-expand').click()
+  find('#markup .agent-code-bar button').click()
+  await wait()
+  for (let i = 0; i < 40 && !find('#visual iframe'); i++) await wait()
+  const chart = find('#visual iframe')
+  const frame = find('#markup iframe')
+  check(chart && frame, 'frames')
+  find('#long .agent-copy').click()
+  await wait()
+  check(copied === code, 'original clipboard payload')
+  const initial = getLanguage().locale === 'ar' ? 'zh-CN' : 'ar'
+  await languageClient.setLanguage(initial)
+  await wait()
+  check(find('#long .agent-copy').title === getLanguage().t('chat.copied'), 'open copy notice')
+  for (const { code: locale, dir } of getLanguage().languages) {
+    await languageClient.setLanguage(locale)
+    await wait()
+    const { t, intlLocale } = getLanguage()
+    const expected = mainNoticeText(locale, 'listRead', value)
+    check(document.documentElement.dir === dir && getComputedStyle(find('#json')).direction === dir, 'direction')
+    check(getComputedStyle(find('#json .agent-code-bar')).direction === dir, 'control direction')
+    check(find('#body p').textContent === raw && find('#json dt').textContent === raw, 'same-shaped user content')
+    check(find('#json .agent-code-bar span').textContent === t('chat.structured'), 'structured label')
+    check(find('#task .work-narration .agent-copy').textContent === t('people.copy'), 'task copy')
+    check(find('#task .work-narration .agent-code-bar span').textContent === t('chat.structured'), 'task structured data')
+    check(find('#task .work-tool .agent-code-bar span').textContent === t('work.structured'), 'tool structured data')
+    check(find('#task .work-tool summary > span').textContent === '结构化数据', 'unchanged tool title')
+    check(find('#json details').open && find('#json dd dd').textContent === raw, 'open JSON and raw field')
+    check(find('#inline').textContent === t('chat.items') + ' · ' + (3).toLocaleString(intlLocale), 'count')
+    check(find('#long pre').textContent === code && find('#long pre').dir === 'ltr', 'expanded code')
+    check(find('#file .agent-copy').title === t('chat.copyPath'), 'copy path')
+    check(find('#file .agent-open-file').title.includes(t('chat.openPanel')), 'file action')
+    check(find('#link [role=alert]').textContent === expected && links === 1, 'open error')
+    check(find('#mode [role=group]').ariaLabel === t('chat.markdown'), 'Markdown control')
+    check(find('#mode').textContent === t('workspace.preview') + t('people.edit'), 'Markdown buttons')
+    for (const [i, key] of ['people.sources', 'people.memory', 'chat.toolApp', 'chat.resource'].entries()) {
+      check(document.querySelectorAll('#refs .response-resource > span')[i].textContent === t(key), 'label ' + key)
+    }
+    check(find('#media .response-unavailable').textContent.includes(expected) && images === 1, 'image error')
+    check(find('#remote button').textContent.includes(t('chat.loadExternal')) && find('#remote bdi').textContent === raw, 'external media')
+    check(chart.isConnected && chart.srcdoc.endsWith(html) && visuals === 1, 'visualization retained')
+    check(frame.isConnected && frame.title.includes(t('workspace.preview')) && frame.srcdoc.endsWith(html), 'HTML retained')
+    check(find('#app details').open && find('#app small').textContent === t('chat.toolUnavailable') && tools === 1, 'tool status')
+    check(find('#refs details').open && find('#refs summary').textContent.includes(t('chat.moreRefs')), 'references')
+    check(find('#refs pre').textContent === raw, 'opaque tool output')
+  }
+  await checkCopyFeedback()
+  await checkPreviews()
+  await checkPreviewRetry()
+}
+function report(text) { document.title = find('output').textContent = text }
+const query = new URLSearchParams(location.search)
+const [run, label] = query.has('previewRetry') ? [checkPreviewRetry, 'same-source retries and external diagnostics']
+  : query.has('replyNotices') ? [checkReplyNotices, 'reply notices and opaque originals']
+  : [test, '26 response locales, previews, resources, copy, raw content and RTL']
+run().then(() => report('PASS · ' + label), err => report('FAIL · ' + err.stack))
+</script>

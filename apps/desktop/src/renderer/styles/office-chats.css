@@ -102,7 +102,7 @@
 }
 .office-meeting .meeting-tabs { background: var(--panel); padding-block: 9px; gap: 10px; }
 .office-meeting .meeting-tabs .iipark-tab { max-width: 245px; flex: none; }
-.office-meeting .meeting-tabs .iipark-tab:only-child { max-width: 100%; background: transparent; border-color: transparent; padding-left: 0; font-size: 15px; }
+.office-meeting .meeting-tabs .iipark-tab:only-child { max-width: 100%; background: transparent; border-color: transparent; padding-inline-start: 0; font-size: 15px; }
 .office-meeting .meeting-tabs .meeting-actions button.ghost { color: var(--light); }
 .office-meeting .meeting-actions .small { font-size: 12px; }
 .round-actions { flex: none; }
@@ -138,7 +138,7 @@
 .meeting-toolbar, .meeting-actions { display: flex; align-items: center; gap: 12px; }
 .meeting-toolbar h2 { min-width: 0; }
 .meeting-toolbar > :not(h2) { flex: none; }
-.meeting-actions { margin-left: auto; gap: 8px; }
+.meeting-actions { margin-inline-start: auto; gap: 8px; }
 .office-meeting .meeting-message > div { max-width: min(90%, 920px); }
 .office-meeting .meeting-message.is-boss { --agent-size: 15px; }
 .office-meeting .meeting-controls { padding-block: 12px 16px; }
@@ -154,8 +154,8 @@
 
 .office-task-progress {
   margin-top: 14px;
-  padding-left: 15px;
-  border-left: 2px solid var(--border);
+  padding-inline-start: 15px;
+  border-inline-start: 2px solid var(--border);
   min-width: 0;
   overflow-wrap: anywhere;
 }

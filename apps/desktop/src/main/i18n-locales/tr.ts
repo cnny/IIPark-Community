@@ -134,7 +134,7 @@ export const tr: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Konuşma geçmişi kesintisiz devam için özetlendi.",
   "engine.emptyMessage": "İleti boş olamaz",
   "engine.busySend": "Sohbet sürüyor. Kuyruğa ekleyin veya önce Durdur’a basın",
-  "engine.providerDisabled": "“{{label}}” yapay zekâ sağlayıcısı kapalı. Tercihler → Yapay zekâ sağlayıcıları bölümünden açın veya sol alttan etkin bir motor seçin.",
+  "engine.providerDisabled": "“{{label}}” devre dışı. “Ayarlar”ı açın, “Diğer motorlar” bölümünde bu motoru seçin ve “Etkinleştir”e tıklayın.",
   "engine.unsupportedAgent": "Desteklenmeyen aracı türü: {{agentType}}",
   "engine.globalInstructionsHeader": "[Genel kişisel yönergeler]",
   "engine.projectInstructionsHeader": "[Projeye özgü yönergeler: {{name}}]",

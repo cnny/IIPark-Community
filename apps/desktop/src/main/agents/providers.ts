@@ -1,10 +1,10 @@
 import { agentName, isCustomAgentKind } from '@iipark/protocol'
-import { AGENT_BINARIES, agentEnabled, configuredAgents, isDedicatedProvider } from '../../shared/agents.js'
+import { AGENT_BINARIES, agentEnabled, configuredAgents, hasLocalAccountStatus, isDedicatedProvider, type LocalStatusProvider } from '../../shared/agents.js'
 import { resolveManagedCli } from './cli-installer.js'
 import { cliLoginCommand, EXTERNAL_PROVIDERS } from './external-agents.js'
 import { execFile } from 'node:child_process'
 import { accessSync, constants as fsConstants, statSync } from 'node:fs'
-import { agentExecutable, childEnvironment, mergeSearchPaths } from './agent-environment.js'
+import { agentExecutable, childEnvironment, localCodexLogin, mergeSearchPaths } from './agent-environment.js'
 export { mergeSearchPaths }
 import { access, stat } from 'node:fs/promises'
 import os from 'node:os'
@@ -109,7 +109,7 @@ export function getProviderStaticMeta(
       description: tMain('provider.codex.description', undefined, locale),
       binaryName: 'codex',
       docsUrl: 'https://developers.openai.com/codex/cli',
-      loginHint: locale.startsWith('zh') ? '在园区添加账号，打开授权链接并输入设备码。' : 'Add an account in IIPark and follow the device sign-in link.',
+      loginHint: locale.startsWith('zh') ? '默认使用本机已登录的 Codex 账号。添加其他账号时，请打开授权链接并输入设备码。' : 'Use the local Codex sign-in by default. To add another account, open the sign-in link and enter the device code.',
       installOptions
     }
   }
@@ -162,7 +162,7 @@ export function getProviderStaticMeta(
     description: tMain('provider.agy.description', undefined, locale),
     binaryName: 'agy',
     docsUrl: 'https://antigravity.google/docs/getting-started',
-    loginHint: locale.startsWith('zh') ? '在园区添加账号，打开代理返回的授权链接。' : 'Add an account in IIPark and follow the sign-in link.',
+    loginHint: locale.startsWith('zh') ? '默认使用本机 Antigravity 账号。添加其他账号时，请打开授权链接。' : 'Use the local Antigravity sign-in by default. To add another account, open the sign-in link.',
     installOptions: agyInstallOptions
   }
 }
@@ -376,6 +376,7 @@ export interface ProviderManagerOptions {
   dataDir?: string
   getSettings: () => AppSettings
   canRun?: (kind: AgentKind) => boolean
+  onLocalStatus?: (provider: LocalStatusProvider, binaryPath: string) => Promise<'authenticated' | 'unauthenticated' | 'unknown' | undefined>
   hasLiveModels?: (kind: AgentKind) => boolean
   terminalManager?: LazyTerminalManager
   onDetectedAgentsUpdated?: (agents: IIParkInstalledAgentInfo[]) => void
@@ -389,6 +390,7 @@ export interface ProviderManagerOptions {
 export class ProviderManager {
   private readonly getSettings: () => AppSettings
   private readonly canRun?: (kind: AgentKind) => boolean
+  private readonly onLocalStatus?: ProviderManagerOptions['onLocalStatus']
   private readonly hasLiveModels?: (kind: AgentKind) => boolean
   private readonly terminalManager?: LazyTerminalManager
   private readonly onDetectedAgentsUpdated?: (agents: IIParkInstalledAgentInfo[]) => void
@@ -424,6 +426,7 @@ export class ProviderManager {
     this.dataDir = options.dataDir
     this.getSettings = options.getSettings
     this.canRun = options.canRun
+    this.onLocalStatus = options.onLocalStatus
     this.hasLiveModels = options.hasLiveModels
     this.terminalManager = options.terminalManager
     this.onDetectedAgentsUpdated = options.onDetectedAgentsUpdated
@@ -685,6 +688,8 @@ export class ProviderManager {
       const directHit = await this.findInPath(binary, searchPath)
       if (directHit) return directHit
     }
+    // The standalone Kimi installer puts its CLI outside the standard macOS GUI PATH.
+    if (kind === 'kimi') return this.findInPath('kimi', path.join(this.homeDir, '.kimi-code', 'bin'))
 
     return null
   }
@@ -795,8 +800,17 @@ export class ProviderManager {
 
     let auth: Pick<AiProviderStatus, 'authStatus' | 'authDetail'>
     try {
-      if (this.canRun && !this.canRun(kind)) {
+      // The CLI may discover a local account before canRun has an active profile.
+      const localStatus = options.probeAuth && enabled && hasLocalAccountStatus(kind)
+        ? await this.onLocalStatus?.(kind, binaryPath) : undefined
+      if (localStatus !== undefined) {
+        auth = { authStatus: localStatus, authDetail: null }
+        this.authCache.set(kind, { binaryPath, ...auth, checkedAt: Date.now() })
+      } else if (this.canRun && !this.canRun(kind)) {
         auth = { authStatus: 'unauthenticated', authDetail: null }
+      } else if (kind === 'codex' && localCodexLogin(this.resolveAgentEnv?.(kind) ?? {})) {
+        // canRun already checked the host login. The isolated CLI home has no auth.json to probe.
+        auth = { authStatus: 'authenticated', authDetail: tMain('provider.auth.chatgpt') }
       } else if (options.probeAuth) {
         auth = await this.probeAuthStatus(kind, binaryPath, this.probeEnvironment(kind), options)
       } else {

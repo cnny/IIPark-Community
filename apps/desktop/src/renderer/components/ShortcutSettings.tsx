@@ -96,7 +96,7 @@ export function ShortcutSettings() {
             {t(shortcutLabels[id])}
             <span className="shortcut-keys">
               {active ? t('settings.press') : !shortcuts[id] ? t('settings.unset') :
-                shortcutParts(shortcuts[id], isMac).map(key => <kbd key={key}>{key}</kbd>)}
+                <span dir="ltr">{shortcutParts(shortcuts[id], isMac).map(key => <kbd key={key}>{key}</kbd>)}</span>}
             </span>
           </button>
         })}
@@ -105,7 +105,7 @@ export function ShortcutSettings() {
     <div className="shortcut-send">
       <div>
         <h3><CornerDownLeft size={16} />{t('settings.send')}</h3>
-        <small>{settings?.sendKey === 'cmd_enter' ? 'Enter' : 'Shift + Enter'} {t('settings.newline')}</small>
+        <small><bdi dir="ltr">{settings?.sendKey === 'cmd_enter' ? 'Enter' : 'Shift + Enter'}</bdi> {t('settings.newline')}</small>
       </div>
       <div role="group" aria-label={t('settings.send')}>
         {(['enter', 'cmd_enter'] as const).map(sendKey => <button key={sendKey} type="button"

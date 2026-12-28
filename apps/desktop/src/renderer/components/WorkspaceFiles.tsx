@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowUpRight, AtSign, ChevronRight, Code2, Eye, File, FileCo
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { WorkspaceChangesResult, WorkspaceFileEntry } from '../../shared/types.js'
 import type { WorkspacePreview, WorkspaceRoot } from '../../shared/workspace-panel.js'
-import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { ipcError, resultError, useLocalizedError } from '../state/useLocalizedError.js'
 import { useIIParkState } from '../state/store.js'
 import { AgentText } from './AgentText.js'
 import { IIParkSelect } from './IIParkSelect.js'
@@ -162,7 +162,7 @@ function FilePreview({ root, roots, file, revision, choose, status, showDiff, sh
         if (paths.length === 1) { choose(paths[0]!.path, paths[0]!.id, line); return }
         if (paths.length) { setMatches(paths); return }
       }
-      setError(result.mainNotice ? ipcError(result.mainNotice) : result.error || (translate => translate('main.fileMissing')))
+      setError(resultError(result.error, result.mainNotice) || (translate => translate('main.fileMissing')))
     }
     void load().catch(err => { if (live) setError(ipcError(err)) })
     return () => { live = false; if (url) void api.release(url) }

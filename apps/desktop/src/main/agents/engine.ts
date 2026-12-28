@@ -1,4 +1,4 @@
-import { getNotice, uiError, uiText, uiFailure, turnFailure, noteTurnError, liveError } from '../ui-error.js'
+import { getNotice, uiError, uiText, uiFailure, turnFailure, noteTurnError, liveError, liveErrorNotice, nativeErrorNotice, withNativeErrorNotice } from '../ui-error.js'
 import { directOwnerMessage, type DeliveryReturn } from './owner-feedback.js'
 import { workSnapshot, type WorkSnapshot, answeredItem, newItem, describeItem, lastDelivery, parseItemCommand, updateItem, editWorkItem, openItem, keepOnChatDeletion, verifyItemPullRequests } from './work-items.js'
 import { nextDeliveryAction, type DeliveryAction, type EmployeeWorkItem, type OfficeWorkItem } from '../../shared/employees.js'
@@ -122,6 +122,7 @@ import {
 } from '../../shared/turn-blocks.js'
 import { REQUIREMENT_GROUP_MESSAGE_LIMIT, resolvePermissionMode } from '../../shared/types.js'
 import { getMainIntlLocale, isDefaultNewChatTitle, promptText, tMain } from '../i18n.js'
+import { errorFromMainResult } from '../../shared/main-display.js'
 import {
   isProviderReadyForFastTurn,
   pickFastModelForAgent,
@@ -230,7 +231,7 @@ function normalizeNewSubagentEntry(
   if (entry.parentSubagentId && entry.parentSubagentId === entry.id) {
     delete entry.parentSubagentId
   }
-  return entry
+  return withNativeErrorNotice(entry, nativeErrorNotice(incoming))
 }
 
 function mergeExistingSubagentEntry(
@@ -283,6 +284,10 @@ function mergeExistingSubagentEntry(
   }
 
   Object.assign(existing, sanitizedIncoming)
+  if (Object.hasOwn(incoming, 'error') || isExplicitRestart ||
+      (existing.status !== prevStatus && TERMINAL_SUBAGENT_MIRROR_STATUSES.has(incomingStatusKey))) {
+    withNativeErrorNotice(existing, nativeErrorNotice(incoming))
+  }
   if (prevWasRegistered) {
     if (prevParentSubagentId !== undefined) {
       existing.parentSubagentId = prevParentSubagentId
@@ -503,6 +508,22 @@ export interface FastUtilityTurnResult {
   latencyMs: number
   reusedCachedThread?: boolean
   error?: string
+}
+
+function meetingImageResource(uri: string, mimeType: string): ResponseResource {
+  return { kind: 'resource', uri, mimeType, title: '图片', titleNotice: uiFailure('responseImage').mainNotice }
+}
+
+// Never copy a provider diagnostic, prompt, local path or payload into public meeting history.
+function officeImageFailure(block: GeneratedImageBlock): GeneratedImageBlock {
+  const result: GeneratedImageBlock = { type: 'generated_image', id: block.id, status: 'failed' }
+  if (block.status === 'failed' && block.error && block.errorNotice) {
+    const notice = getNotice(errorFromMainResult(block.error, block.errorNotice))
+    if (notice?.key === 'imageLimit' || notice?.key === 'imageMissing') {
+      return { ...result, error: block.error, errorNotice: block.errorNotice }
+    }
+  }
+  return result
 }
 
 // Only the public reply contains displayable links. Votes and private notes stay in tools.
@@ -1122,7 +1143,7 @@ function validateMessageInput(session: LocalSession, input: SendMessageInput, al
     return { text, goalObjective }
   }
   if (!text && !input.nativeCommand && !input.skills?.length && !input.attachments?.length) {
-    return { text, error: tMain('engine.emptyMessage') }
+    return { text, ...uiFailure('emptyMessage') }
   }
   return { text }
 }
@@ -1830,6 +1851,11 @@ export function formatStageWorktreeDiffsForCompaction(
   return parts.join('\n\n').slice(0, maxTotalChars)
 }
 
+// Only UI callers opt into a notice. The same guards also run for
+// model tools, worktrees and background jobs, which keep the original Error.
+const outsideWorkspace = () => new Error(tMain('workspace.outsideRoot'))
+const uiOutsideRoot = () => uiError('outsideRoot', outsideWorkspace())
+
 export class LocalAgentEngine extends AgentEdition {
   private readonly employeeBrowser?: BrowserAccess
   private readonly unreadReplies?: LocalAgentEngineOptions['unreadReplies']
@@ -1919,7 +1945,7 @@ export class LocalAgentEngine extends AgentEdition {
       phase: CompactionPhase
       skipped: boolean
       completedOk: boolean
-      error?: string
+      failure?: ReturnType<typeof turnFailure>
       promise: Promise<void>
       cancel: () => Promise<void>
     }
@@ -2863,23 +2889,23 @@ export class LocalAgentEngine extends AgentEdition {
     this.codexAdapter.setRateLimitsListener(cb)
   }
 
-  private requireActive(space: string): void {
+  private requireActive(space: string, denied = outsideWorkspace): void {
     if (space !== this.spaceManager.getActiveSpaceKey() || !this.canUseSpace(space)) {
-      throw new Error(tMain('workspace.outsideRoot'))
+      throw denied()
     }
   }
 
-  private directory(dir: string): string {
+  private directory(dir: string, denied = outsideWorkspace): string {
     const actual = stableDirectory(dir)
-    if (!actual) throw new Error(tMain('workspace.outsideRoot'))
+    if (!actual) throw denied()
     return actual
   }
 
-  private projectRoot(space: string, id: string): string | null {
+  private projectRoot(space: string, id: string, denied = outsideWorkspace): string | null {
     const project = this.getProject(id, space)
     if (!project || project.archived || normalizeSpaceKey(project.spaceKey) !== space ||
-        this.isProjectTransferringSync(id)) throw new Error(tMain('workspace.outsideRoot'))
-    return project.folderPath ? this.directory(project.folderPath) : null
+        this.isProjectTransferringSync(id)) throw denied()
+    return project.folderPath ? this.directory(project.folderPath, denied) : null
   }
 
   private registeredRoots(space: string): string[] {
@@ -2893,28 +2919,28 @@ export class LocalAgentEngine extends AgentEdition {
     return roots
   }
 
-  private within(roots: string[], target: string, kind: 'dir' | 'file' | 'either'): string {
+  private within(roots: string[], target: string, kind: 'dir' | 'file' | 'either', denied = outsideWorkspace): string {
     for (const root of roots) {
       const actual = verifiedPath(root, target, kind)
       if (actual) return actual
     }
-    throw new Error(tMain('workspace.outsideRoot'))
+    throw denied()
   }
 
   // Persisted paths describe a request, never a grant. Rebuild the full set
   // from live project registrations before opening or resuming a transport.
-  private sessionRoots(space: string, session: Partial<LocalSession>): string[] {
-    this.requireActive(space)
+  private sessionRoots(space: string, session: Partial<LocalSession>, denied = outsideWorkspace): string[] {
+    this.requireActive(space, denied)
     const paths = this.spaceManager.getPaths(space)
-    const primary = session.projectId ? this.projectRoot(space, session.projectId) : null
+    const primary = session.projectId ? this.projectRoot(space, session.projectId, denied) : null
     const workspace = session.workspacePath
-    if (workspace && workspace !== workspace.trim()) throw new Error(tMain('workspace.outsideRoot'))
-    const denied = () => new Error(tMain('workspace.outsideRoot'))
+    if (workspace && workspace !== workspace.trim()) throw denied()
+    const directory = (dir: string) => this.directory(dir, denied)
     const checkTree = (mount: ProjectMount, folder: string, personalRepo?: string) => {
       const trees = this.workspaceOptions.worktreesRoot
       const { projectId, worktreePath: root, worktreeBranch: branch } = mount
       if (!trees || !projectId || !root || !branch || !mount.workspacePath ||
-          this.directory(root) !== this.directory(mount.workspacePath)) throw denied()
+          directory(root) !== directory(mount.workspacePath)) throw denied()
       // A legacy-only installation may not have created the private root yet.
       const valid = verifiedPath(trees, root, 'dir')
         ? verifiedTree(root, folder, branch)
@@ -2925,44 +2951,44 @@ export class LocalAgentEngine extends AgentEdition {
     const personal = session.personalWorktree
     if (personal) {
       if (!primary || !session.projectId || !workspace || session.worktreeBranch !== personal.branch ||
-          this.directory(personal.sourcePath) !== primary || session.worktreePath !== personal.root ||
+          directory(personal.sourcePath) !== primary || session.worktreePath !== personal.root ||
           personal.workspacePath !== workspace) throw denied()
       const repo = repository(primary)
-      if (!repo || (personal.repoRoot && this.directory(personal.repoRoot) !== repo.root) ||
-          (personal.gitCommonDir && this.directory(personal.gitCommonDir) !== repo.common)) throw denied()
+      if (!repo || (personal.repoRoot && directory(personal.repoRoot) !== repo.root) ||
+          (personal.gitCommonDir && directory(personal.gitCommonDir) !== repo.common)) throw denied()
       checkTree({ projectId: session.projectId, workspacePath: personal.root, worktreePath: personal.root,
         worktreeBranch: personal.branch, sourcePath: personal.repoRoot }, primary, repo.root)
-      cwd = this.within([personal.root], workspace, 'dir')
+      cwd = this.within([personal.root], workspace, 'dir', denied)
       if (cwd !== path.join(personal.root, path.relative(repo.root, primary))) throw denied()
     } else if (session.worktreePath || session.worktreeBranch) {
       if (!primary || !session.projectId || !workspace) throw denied()
       checkTree({ projectId: session.projectId, workspacePath: workspace, worktreePath: session.worktreePath ?? null,
         worktreeBranch: session.worktreeBranch ?? null, sourcePath: session.worktreeSourcePath }, primary)
-      cwd = this.directory(workspace)
+      cwd = directory(workspace)
     } else if (!workspace) {
-      cwd = this.directory(paths.scratchDir)
+      cwd = directory(paths.scratchDir)
     } else if (primary) {
-      cwd = this.within([primary], workspace, 'dir')
+      cwd = this.within([primary], workspace, 'dir', denied)
     } else if (session.employeeChatBotId || (session.subagentMeta && !primary &&
         path.dirname(workspace) === path.join(paths.rootDir, 'employee-workspaces'))) {
       if (!session.id) throw denied()
-      const expected = this.employeeWorkspacePath(space, (session.employeeChatBotId ? 'chat-' : 'worker-') + session.id)
+      const expected = this.employeeWorkspacePath(space, (session.employeeChatBotId ? 'chat-' : 'worker-') + session.id, denied)
       if (workspace !== expected) throw denied()
-      cwd = this.directory(expected)
+      cwd = directory(expected)
     } else {
-      cwd = this.within([this.directory(paths.scratchDir), ...this.registeredRoots(space)], workspace, 'dir')
+      cwd = this.within([directory(paths.scratchDir), ...this.registeredRoots(space)], workspace, 'dir', denied)
     }
     const roots = [cwd]
     for (const mount of session.additionalProjects ?? []) {
-      const folder = this.projectRoot(space, mount.projectId)
+      const folder = this.projectRoot(space, mount.projectId, denied)
       if (!folder && !mount.workspacePath && !mount.worktreePath && !mount.worktreeBranch) continue
       if (!folder || !mount.workspacePath) throw denied()
       if (mount.worktreePath || mount.worktreeBranch) checkTree(mount, folder)
       else if (!verifyMountOrigin(mount, folder).ok) throw denied()
-      roots.push(this.directory(mount.workspacePath))
+      roots.push(directory(mount.workspacePath))
     }
     for (const dir of session.additionalDirectories ?? []) {
-      roots.push(this.within(this.registeredRoots(space), dir, 'dir'))
+      roots.push(this.within(this.registeredRoots(space), dir, 'dir', denied))
     }
     return roots
   }
@@ -3182,10 +3208,19 @@ export class LocalAgentEngine extends AgentEdition {
     return agentEnabled(this.getSettings().enabledAgents, kind)
   }
 
-  public employeeAgentError(kind: AgentKind): string | undefined {
-    if (!this.adapters.has(kind)) return tMain('engine.unsupportedAgent', { agentType: kind })
-    if (!this.isAgentEnabled(kind)) return tMain('engine.providerDisabled', { label: agentName(kind) })
-    if (this.signedOut(kind)) return uiText('signIn', agentName(kind))
+  public employeeAgentError(kind: AgentKind, report?: (notice: NonNullable<FastUtilityTurnResult['failureNotice']>) => void): string | undefined {
+    if (!this.adapters.has(kind)) {
+      report?.({ key: 'unknownEngine', value: kind })
+      return tMain('engine.unsupportedAgent', { agentType: kind })
+    }
+    if (!this.isAgentEnabled(kind)) {
+      report?.({ key: 'enableProvider', value: agentName(kind) })
+      return tMain('engine.providerDisabled', { label: agentName(kind) })
+    }
+    if (this.signedOut(kind)) {
+      report?.({ key: 'signIn', value: agentName(kind) })
+      return uiText('signIn', agentName(kind))
+    }
   }
 
   public hasCachedModels(kind: AgentKind): boolean {
@@ -4030,7 +4065,12 @@ export class LocalAgentEngine extends AgentEdition {
     for (const session of this.sessions.values()) {
       if (session.spaceKey !== spaceKey) continue
       if (session.employeeChatBotId) {
-        result.push({ ...session, unreadReplyCount: this.unreadReplies?.(spaceKey, session.id) ?? 0 })
+        // The shallow copy loses the WeakMap identity. Leave lastError untouched for tools.
+        const lastErrorNotice = liveErrorNotice(session)
+        result.push({
+          ...session, unreadReplyCount: this.unreadReplies?.(spaceKey, session.id) ?? 0,
+          ...(lastErrorNotice && { lastErrorNotice })
+        })
       } else if (this.isActiveSubagentSession(session)) {
         const owner = this.sessions.get(this.resolveRootSessionId(session) ?? '')
         if (owner?.employeeChatBotId && owner.spaceKey === spaceKey) result.push(session)
@@ -4331,14 +4371,15 @@ export class LocalAgentEngine extends AgentEdition {
   public async markSubagentSpawnFailed(
     childSessionId: string,
     error: string,
-    clearWorktree = false
+    clearWorktree = false,
+    mainNotice?: string
   ): Promise<void> {
     await this.init()
     const child = this.sessions.get(childSessionId)
     if (!child) return
     child.status = 'error'
     child.lastError = error
-    noteTurnError(child)
+    noteTurnError(child, { error, mainNotice })
     if (clearWorktree) {
       child.personalWorktree = undefined
       child.worktreePath = null
@@ -4862,9 +4903,9 @@ export class LocalAgentEngine extends AgentEdition {
     return s ? Object.assign(structuredClone(s), liveError(s)) : null
   }
 
-  private employeeWorkspacePath(spaceKey: string, workspaceId: string): string {
+  private employeeWorkspacePath(spaceKey: string, workspaceId: string, denied = outsideWorkspace): string {
     if (spaceKey !== normalizeSpaceKey(spaceKey) || !/^[A-Za-z0-9_-]+$/.test(workspaceId)) {
-      throw new Error(tMain('workspace.outsideRoot'))
+      throw denied()
     }
     return path.join(this.spaceManager.getPaths(spaceKey).rootDir, 'employee-workspaces', workspaceId)
   }
@@ -6492,7 +6533,7 @@ export class LocalAgentEngine extends AgentEdition {
       phase: CompactionPhase
       skipped: boolean
       completedOk: boolean
-      error?: string
+      failure?: ReturnType<typeof turnFailure>
       promise: Promise<void>
       cancel: () => Promise<void>
     } = {
@@ -6613,7 +6654,7 @@ export class LocalAgentEngine extends AgentEdition {
         state.completedOk = true
         this.autoCompactCooldownTurns.delete(session.id)
       } catch (err) {
-        state.error = err instanceof Error ? err.message : String(err)
+        state.failure = turnFailure(err)
         // Transient failure: cool down for 2 turns rather than permanently locking out session
         this.autoCompactCooldownTurns.set(session.id, AUTO_COMPACT_PREEMPT_COOLDOWN_TURNS)
       } finally {
@@ -6649,9 +6690,9 @@ export class LocalAgentEngine extends AgentEdition {
   public async compactSession(sessionId: string): Promise<CompactSessionResult> {
     await this.init()
     const session = this.sessions.get(sessionId)
-    if (!session) return { ok: false, error: tMain('engine.sessionNotFound') }
+    if (!session) return { ok: false, ...uiFailure('sessionNotFound') }
 
-    this.sessionRoots(normalizeSpaceKey(session.spaceKey), session)
+    this.sessionRoots(normalizeSpaceKey(session.spaceKey), session, uiOutsideRoot)
     if (session.externalThreadId && session.threadAccountId !== this.accountId(session.agentType)) {
       return { ok: false, ...uiFailure('switchBack') }
     }
@@ -6659,12 +6700,12 @@ export class LocalAgentEngine extends AgentEdition {
     if (inFlightAuto) {
       await inFlightAuto.promise
       const latest = this.sessions.get(sessionId)
-      if (!latest) return { ok: false, error: tMain('engine.sessionNotFound') }
+      if (!latest) return { ok: false, ...uiFailure('sessionNotFound') }
       if (!inFlightAuto.completedOk) {
         return {
           ok: false,
           stopped: inFlightAuto.skipped || undefined,
-          error: inFlightAuto.error
+          ...inFlightAuto.failure
         }
       }
       const lastMsg = latest.messages.at(-1)
@@ -6677,7 +6718,7 @@ export class LocalAgentEngine extends AgentEdition {
     }
 
     if (session.status === 'running' || session.status === 'waiting_approval' || this.forkLockedSessionIds.has(sessionId)) {
-      return { ok: false, error: tMain('engine.busyCompact') }
+      return { ok: false, ...uiFailure('busyCompact') }
     }
 
     const adapter = this.adapters.get(session.agentType)
@@ -6882,16 +6923,16 @@ export class LocalAgentEngine extends AgentEdition {
   public async responseMediaPath(sessionId: string, filePath: string): Promise<string> {
     const session = this.sessions.get(sessionId)
     const spaceKey = normalizeSpaceKey(session?.spaceKey)
-    if (!session || !this.canUseSpace(spaceKey)) throw new Error(tMain('engine.sessionNotFound'))
+    if (!session || !this.canUseSpace(spaceKey)) throw uiError('sessionNotFound', new Error(tMain('engine.sessionNotFound')))
     const paths = this.spaceManager.getPaths(spaceKey)
-    return this.resolveResponseFile(paths, filePath, session.agentType, session.threadAccountId, session)
+    return this.resolveResponseFile(paths, filePath, session.agentType, session.threadAccountId, session, uiOutsideRoot)
   }
 
   private async resolveResponseFile(paths: SpacePaths, filePath: string, agent: AgentKind,
-    accountId: string | null | undefined, session?: LocalSession): Promise<string> {
-    this.requireActive(paths.spaceKey)
-    const roots = session ? this.sessionRoots(paths.spaceKey, session) : [this.directory(paths.scratchDir)]
-    if (session) roots.push(this.directory(paths.attachmentsDir))
+    accountId: string | null | undefined, session?: LocalSession, denied = outsideWorkspace): Promise<string> {
+    this.requireActive(paths.spaceKey, denied)
+    const roots = session ? this.sessionRoots(paths.spaceKey, session, denied) : [this.directory(paths.scratchDir, denied)]
+    if (session) roots.push(this.directory(paths.attachmentsDir, denied))
     const media: string[] = []
     if (accountId === this.accountId(agent)) {
       const homes = this.resolveSpaceIsolation(paths.spaceKey)
@@ -6908,9 +6949,9 @@ export class LocalAgentEngine extends AgentEdition {
       const actual = stableDirectory(dir)
       if (actual) roots.push(actual)
     }
-    const file = this.within(roots, path.resolve(roots[0]!, filePath), 'file')
+    const file = this.within(roots, path.resolve(roots[0]!, filePath), 'file', denied)
     const ext = path.extname(file).toLowerCase()
-    if (!RESPONSE_MEDIA_TYPES[ext] || ext === '.svg') throw new Error(tMain('workspace.outsideRoot'))
+    if (!RESPONSE_MEDIA_TYPES[ext] || ext === '.svg') throw denied()
     return file
   }
 
@@ -6950,7 +6991,7 @@ export class LocalAgentEngine extends AgentEdition {
     const session = this.sessions.get(sessionId)
     const spaceKey = normalizeSpaceKey(session?.spaceKey)
     if (!session || !this.canUseSpace(spaceKey)) return null
-    const roots = this.sessionRoots(spaceKey, session)
+    const roots = this.sessionRoots(spaceKey, session, uiOutsideRoot)
     const file = path.resolve(roots[0]!, filePath)
     const root = roots.find(dir => verifiedPath(dir, file, 'file'))
     return root ? readVisualizationPreview(root, file, this.resolveSpaceIsolation(spaceKey).codexHomeDir) : null
@@ -6966,14 +7007,16 @@ export class LocalAgentEngine extends AgentEdition {
       const ext = path.extname(name).toLowerCase()
       if (!this.canUseSpace(spaceKey) || !name.startsWith(sessionId + '-') ||
           !RESPONSE_MEDIA_TYPES[ext] || ext === '.svg' || filePath !== path.join(root, name)) {
-        throw new Error(tMain('workspace.outsideRoot'))
+        throw uiOutsideRoot()
       }
-      file = this.within([this.directory(root)], filePath, 'file')
+      file = this.within([this.directory(root, uiOutsideRoot)], filePath, 'file', uiOutsideRoot)
     } else {
       file = await this.responseMediaPath(sessionId, filePath)
     }
     const info = await lstat(file)
-    if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Error(tMain('workspace.imageTooLarge'))
+    if (!info.isFile() || info.size > 64 * 1024 * 1024) {
+      throw uiError('mediaTooLarge', new Error(uiText('mediaTooLarge')))
+    }
     const bytes = await readFile(file)
     const mimeType = RESPONSE_MEDIA_TYPES[path.extname(file).toLowerCase()]!
     return {
@@ -7052,7 +7095,7 @@ export class LocalAgentEngine extends AgentEdition {
     if (!source?.employeeChatBotId || !target || target.employeeChatBotId !== source.employeeChatBotId ||
         source.spaceKey !== target.spaceKey || source.status === 'running' || source.status === 'waiting_approval' ||
         this.dispatchingQueue.has(source) || target.status !== 'idle' || target.queuedMessages.length) {
-      throw new Error(tMain('engine.busySend'))
+      throw uiError('busySend', new Error(tMain('engine.busySend')))
     }
     const queue = source.queuedMessages
     source.queuedMessages = []
@@ -7075,13 +7118,13 @@ export class LocalAgentEngine extends AgentEdition {
   public async enqueueMessage(
     sessionId: string,
     input: SendMessageInput
-  ): Promise<{ ok: boolean; queuedMessages: QueuedMessage[]; error?: string }> {
+  ): Promise<{ ok: boolean; queuedMessages: QueuedMessage[]; error?: string; mainNotice?: string }> {
     await this.init()
     const session = this.sessions.get(sessionId)
-    if (!session) return { ok: false, queuedMessages: [], error: tMain('engine.sessionNotFound') }
+    if (!session) return { ok: false, queuedMessages: [], ...uiFailure('sessionNotFound') }
 
-    const { text, error } = validateMessageInput(session, input)
-    if (error) return { ok: false, queuedMessages: session.queuedMessages, error }
+    const { text, error, mainNotice } = validateMessageInput(session, input)
+    if (error) return { ok: false, queuedMessages: session.queuedMessages, error, ...(mainNotice && { mainNotice }) }
 
     const space = normalizeSpaceKey(session.spaceKey)
     const library = selectedSkills(input).length ? await this.libraryFor(space, session) : undefined
@@ -7120,9 +7163,10 @@ export class LocalAgentEngine extends AgentEdition {
     const index = queue.findIndex(m => m.id === itemId)
     if (index < 0 || queue[index] === this.dispatchingQueue.get(session)?.item) return false
     if (typeof change === 'string') {
-      const { text, error } = validateMessageInput(session, { ...queue[index]!, text: change })
+      const { text, error, mainNotice } = validateMessageInput(session, { ...queue[index]!, text: change })
       if (error) {
-        this.emitEvent({ type: 'queue_updated', sessionId, queuedMessages: structuredClone(queue), error })
+        this.emitEvent({ type: 'queue_updated', sessionId, queuedMessages: structuredClone(queue), error,
+          ...(mainNotice && { mainNotice }) })
         return false
       }
       if (!text) return false
@@ -7262,7 +7306,7 @@ export class LocalAgentEngine extends AgentEdition {
         throw uiError('employeeChat', new Error(zh ? '当前员工在此空间中没有该独立会话。' : 'Independent conversation not found for this employee in the active space.'))
       }
     }
-    if (!session) throw new Error(tMain('engine.sessionNotFound'))
+    if (!session) throw uiError('sessionNotFound', new Error(tMain('engine.sessionNotFound')))
     checkOwner()
     if (change.action === 'focus') {
       session.employeeChatLastFocusedAt = Date.now()
@@ -7671,13 +7715,13 @@ export class LocalAgentEngine extends AgentEdition {
     const server = input.wakeEmployee && session.employeeChatBotId ? this.subagentMcpServer : undefined
     const waiting = server?.isEmployeeWaiting(session.id) && !adapter?.canSteer?.(session.id)
     if (session.status !== 'running' || session.compactionStartedAt || (!waiting && !adapter?.steer) || (input.queuedId && !pending)) {
-      return { ok: false, error: tMain('adapter.error.processNotRunning') }
+      return { ok: false, ...uiFailure('processNotRunning') }
     }
     const validation = validateMessageInput(session, request)
     if ((pending && this.dispatchingQueue.get(session)?.item === pending) || request.nativeCommand ||
         validation.goalObjective || validation.error ||
         ![request.text.trim(), request.attachments?.length, request.skills?.length].some(Boolean)) {
-      return { ok: false, error: tMain('engine.busySend') }
+      return { ok: false, ...uiFailure('busySend') }
     }
     const index = pending ? session.queuedMessages.indexOf(pending) : -1
     if (pending) session.queuedMessages.splice(index, 1)
@@ -7690,12 +7734,12 @@ export class LocalAgentEngine extends AgentEdition {
       }
       const text = dialogueContext && !request.text.trimStart().startsWith('/') ? `${dialogueContext}\n\n${request.text}` : request.text
       const space = normalizeSpaceKey(session.spaceKey)
-      this.validateReferences(space, this.sessionRoots(space, session), request, library)
+      this.validateReferences(space, this.sessionRoots(space, session, uiOutsideRoot), request, library)
       // A provider blocked on subagent_wait can receive the instruction through
       // that tool's result. With native steering just release the wait after acknowledgement.
       const messageId = waiting ? this.getActiveAssistantMessageId(session.id)
         : await adapter!.steer!(session.id, { ...request, text, mentions: this.enrichMentions(request.mentions ?? [], session) })
-      if (!messageId) return { ok: false, error: tMain('adapter.error.processNotRunning') }
+      if (!messageId) return { ok: false, ...uiFailure('processNotRunning') }
       const correction: LocalMessage = {
         id: randomUUID(), role: 'user', createdAt: new Date().toISOString(), text: request.text,
         automated: request.automated,
@@ -7746,7 +7790,7 @@ export class LocalAgentEngine extends AgentEdition {
     await this.init()
     const session = this.sessions.get(sessionId)
     if (!session) {
-      return { ok: false, error: tMain('engine.sessionNotFound') }
+      return { ok: false, ...uiFailure('sessionNotFound') }
     }
     const queuedForGate = input.queuedId ? session.queuedMessages.find(q => q.id === input.queuedId) : undefined
     const isAutomatedTurn = Boolean(scheduled || review || questionReply || input.automated || queuedForGate?.automated)
@@ -7754,7 +7798,7 @@ export class LocalAgentEngine extends AgentEdition {
     let library: LibrarySkills = { skills: [] }
     const validateTurn = () => {
       const space = normalizeSpaceKey(session.spaceKey)
-      const roots = this.sessionRoots(space, session)
+      const roots = this.sessionRoots(space, session, uiOutsideRoot)
       this.validateReferences(space, roots, request, library)
       return roots
     }
@@ -7767,7 +7811,7 @@ export class LocalAgentEngine extends AgentEdition {
         library = await this.libraryFor(normalizeSpaceKey(session.spaceKey), session)
       }
       admitted = validateTurn()
-    } catch { return { ok: false, error: tMain('workspace.outsideRoot') } }
+    } catch { return { ok: false, ...uiFailure('outsideRoot') } }
     const employeeChatContext = session.employeeChatBotId
       ? await this.getEmployeeChatContext?.(normalizeSpaceKey(session.spaceKey), session.employeeChatBotId, session.id,
           isAutomatedTurn || input.goalAction || request.nativeCommand || request.text?.trimStart().startsWith('/')
@@ -7790,7 +7834,7 @@ export class LocalAgentEngine extends AgentEdition {
     }
     if (scheduled && (!scheduled(session) || session.interrupted || session.queuedMessages.length ||
         (session.agentType === 'codex' && session.goal?.status === 'active'))) {
-      return { ok: false, error: tMain('engine.busySend') }
+      return { ok: false, ...uiFailure('busySend') }
     }
     const background = Boolean(scheduled)
     const isolated = Boolean(review)
@@ -7810,7 +7854,7 @@ export class LocalAgentEngine extends AgentEdition {
           deliveryContext(session, request.deliveryReply)].filter(Boolean).join('\n\n')
       : [noteUpdate, employeeChatContext?.currentIdentity].filter(Boolean).join('\n\n')
     const steer = async (): Promise<SendMessageResult> => {
-      if (noteUpdate && accessSnapshot() !== admittedAccess) return { ok: false, error: tMain('engine.busySend') }
+      if (noteUpdate && accessSnapshot() !== admittedAccess) return { ok: false, ...uiFailure('busySend') }
       const result = await this.steerMessage(session, input, library, dialogueContext)
       if (result.ok && noteUpdate && noteDigest) this.deliveredEmployeeNotes.set(session, noteDigest)
       return result
@@ -7819,7 +7863,7 @@ export class LocalAgentEngine extends AgentEdition {
       const pending = input.wakeEmployee ? session.messages.some(m => messageHasPendingPrompt({ blocks: m.blocks }))
         : sessionMessageSummary(session).hasPendingPrompt
       if (input.goalAction || pending) {
-        return { ok: false, error: tMain('engine.busySend') }
+        return { ok: false, ...uiFailure('busySend') }
       }
       const validation = validateMessageInput(session, input)
       if (validation.error) return { ok: false, error: validation.error, mainNotice: validation.mainNotice }
@@ -7835,14 +7879,14 @@ export class LocalAgentEngine extends AgentEdition {
     }
     if (input.steer) return steer()
     const queued = input.queuedId ? session.queuedMessages.find(q => q.id === input.queuedId) : undefined
-    if (input.queuedId && !queued) return { ok: false, error: tMain('engine.busySend') }
+    if (input.queuedId && !queued) return { ok: false, ...uiFailure('busySend') }
     if (!background && !review && !questionReply && canWakeBackgroundTask(session, queued ?? input)) {
       return steer()
     }
     if (queued) input = queued
     if (input.goalAction && input.goalAction !== 'resume') {
       const adapter = this.adapters.get(session.agentType)
-      if (!adapter?.controlGoal || !session.externalThreadId) return { ok: false, error: tMain('engine.unsupportedAgent', { agentType: session.agentType }) }
+      if (!adapter?.controlGoal || !session.externalThreadId) return { ok: false, ...uiFailure('unsupportedAgent', session.agentType) }
       const key = normalizeSpaceKey(session.spaceKey)
       try {
         const goal = await adapter.controlGoal(session.id, session.externalThreadId, input.goalAction,
@@ -7858,7 +7902,7 @@ export class LocalAgentEngine extends AgentEdition {
       session.status === 'waiting_approval' ||
       this.forkLockedSessionIds.has(session.id)
     ) {
-      return { ok: false, error: tMain('engine.busySend') }
+      return { ok: false, ...uiFailure('busySend') }
     }
 
     // Initial prompts and queued messages can arrive without the composer's command chip.
@@ -7877,20 +7921,16 @@ export class LocalAgentEngine extends AgentEdition {
     const mentions = this.enrichMentions(Array.isArray(input.mentions) ? input.mentions : [], session)
     const nativeCommand = input.nativeCommand
     if (input.goalAction === 'resume' && (!session.externalThreadId || session.agentType !== 'codex' || !session.goal)) {
-      return { ok: false, error: tMain('engine.sessionNotFound') }
+      return { ok: false, ...uiFailure('sessionNotFound') }
     }
 
     if (!this.isAgentEnabled(session.agentType)) {
-      const label = agentName(session.agentType)
-      return {
-        ok: false,
-        error: tMain('engine.providerDisabled', { label })
-      }
+      return { ok: false, ...uiFailure('providerDisabled', agentName(session.agentType)) }
     }
 
     const adapter = this.adapters.get(session.agentType)
     if (!adapter) {
-      return { ok: false, error: tMain('engine.unsupportedAgent', { agentType: session.agentType }) }
+      return { ok: false, ...uiFailure('unsupportedAgent', session.agentType) }
     }
 
     const now = new Date().toISOString()
@@ -8340,16 +8380,16 @@ export class LocalAgentEngine extends AgentEdition {
     if (this.sessions.get(session.id) !== session || session.status !== 'running' ||
         session.messages.at(-1)?.id !== assistantMessageId) {
       if (this.turnControllers.get(session) === controller) this.dispatchingQueue.delete(session)
-      return { ok: false, error: tMain('engine.busySend') }
+      return { ok: false, ...uiFailure('busySend') }
     }
     if (controller.signal.aborted) {
       this.applyAndForwardEvent(session, { type: 'turn_completed', sessionId, messageId: assistantMessageId })
       return { ok: false, ...uiFailure('sendCancelled') }
     }
     if (!stillAuthorized() || this.accountId(selectedAgent) !== threadAccountId || (scheduled && !scheduled(session))) {
-      const error = tMain('engine.busySend')
-      this.applyAndForwardEvent(session, { type: 'turn_failed', sessionId, messageId: assistantMessageId, error })
-      return { ok: false, error }
+      const failure = uiFailure('busySend')
+      this.applyAndForwardEvent(session, { type: 'turn_failed', sessionId, messageId: assistantMessageId, ...failure })
+      return { ok: false, ...failure }
     }
     const browser = browserChat ? this.employeeBrowser?.openTurn(
       this.browserScope(session, browserChat, () => !controller.signal.aborted && this.turnControllers.get(session) === controller &&
@@ -9925,7 +9965,7 @@ export class LocalAgentEngine extends AgentEdition {
     const spaceKey = this.spaceManager.getEnterpriseSpaceKey() ?? this.spaceManager.getActiveSpaceKey()
     await this.ensureSpaceLoaded(spaceKey)
     const session = this.findRequirementBotSession(requirementId, groupSessionId, spaceKey)
-    if (!session) return { ok: false, error: tMain('engine.sessionNotFound') }
+    if (!session) return { ok: false, ...uiFailure('sessionNotFound') }
     return this.compactSession(session.id)
   }
 
@@ -10086,7 +10126,8 @@ export class LocalAgentEngine extends AgentEdition {
     }
 
     const adapter = this.adapters.get(agentType)
-    const employeeError = review && this.employeeAgentError(agentType)
+    let employeeNotice: FastUtilityTurnResult['failureNotice']
+    const employeeError = review && this.employeeAgentError(agentType, notice => { employeeNotice = notice })
     if (!adapter || employeeError) {
       return {
         ok: false,
@@ -10095,7 +10136,7 @@ export class LocalAgentEngine extends AgentEdition {
         modelId: review ? selection.modelId : null,
         reasoningEffort: review ? selection.reasoningEffort : null,
         latencyMs: Date.now() - startedAt,
-        ...(!employeeError && { failureNotice: { key: 'unknownEngine' as const, value: agentType } }),
+        failureNotice: employeeError ? employeeNotice : { key: 'unknownEngine', value: agentType },
         error: employeeError ?? `Unsupported agent: ${agentType}`
       }
     }
@@ -10186,8 +10227,9 @@ export class LocalAgentEngine extends AgentEdition {
         if (review?.signal.aborted) return cancelled()
         if (input.isCurrent && !input.isCurrent()) throw uiError('utilityChanged', new Error('Utility context changed'))
         if (review) {
-          const error = this.employeeAgentError(agentType)
-          if (error) throw new Error(error)
+          let failure: FastUtilityTurnResult['failureNotice']
+          const error = this.employeeAgentError(agentType, notice => { failure = notice })
+          if (error) throw failure ? uiError(failure.key, new Error(error), failure.value) : new Error(error)
           if (this.adapters.get(agentType) !== adapter) throw uiError('utilityChanged', new Error('Utility context changed'))
         }
         if (office || ephemeralThread) {
@@ -10348,7 +10390,7 @@ export class LocalAgentEngine extends AgentEdition {
                       for (const resource of event.resources ?? []) {
                         if (meetingImages && resource.uri && /^https:\/\//i.test(resource.uri) &&
                             resource.mimeType?.startsWith('image/') && resource.mimeType !== 'image/svg+xml' && safeResourceUri(resource.uri)) {
-                          resources.set(resource.uri, { kind: 'resource', title: '图片', uri: resource.uri, mimeType: resource.mimeType })
+                          resources.set(resource.uri, meetingImageResource(resource.uri, resource.mimeType))
                           continue
                         }
                         if (!office) continue
@@ -10400,7 +10442,7 @@ export class LocalAgentEngine extends AgentEdition {
         const links = meetingImages ? meetingImageLinks(textOut) : new Set<string>()
         for (const ref of links) {
           if (/^https:\/\//i.test(ref)) {
-            resources.set(ref, { kind: 'resource', uri: ref, title: '图片', mimeType: 'image/*' })
+            resources.set(ref, meetingImageResource(ref, 'image/*'))
             imagePaths.add(ref)
           } else {
             const id = randomUUID()
@@ -10420,7 +10462,7 @@ export class LocalAgentEngine extends AgentEdition {
             } else {
               const source = await this.resolveResponseFile(mediaPaths, file, agentType, threadAccountId)
               const info = await lstat(source)
-              if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Error(tMain('workspace.imageTooLarge'))
+              if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Error(uiText('mediaTooLarge'))
               if (links.has(file)) imagePaths.add(file)
               if (copied.has(source)) continue
               file = path.join(paths.attachmentsDir, responseId + '-' + randomUUID() + path.extname(source))
@@ -10431,8 +10473,9 @@ export class LocalAgentEngine extends AgentEdition {
               { type: 'generated_image', id: block.id, status: 'completed', path: file,
                 description: block.purpose ? undefined : block.description })
           } catch {
-            if (block.type === 'generated_image') blocks.push({ type: block.type, id: block.id, status: 'failed' })
+            if (block.type === 'generated_image') blocks.push(officeImageFailure(block))
             else blocks.push({ type: 'text', id: block.id,
+              errorNotice: uiFailure('mediaPreview').mainNotice,
               text: getMainIntlLocale().startsWith('zh') ? '无法预览此媒体。' : 'Media preview unavailable.' })
           }
         }
@@ -11621,6 +11664,7 @@ export class LocalAgentEngine extends AgentEdition {
               id: event.blockId,
               name: event.name,
               title: event.title,
+              ...(event.titleNotice && { titleNotice: event.titleNotice }),
               kind: event.kind,
               input: event.input,
               output: '',

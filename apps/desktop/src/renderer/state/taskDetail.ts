@@ -1,8 +1,9 @@
-import { ipcError, useLocalizedError } from './useLocalizedError.js'
-import { t, useLanguage } from './i18n.js'
+import { ipcError, noticeText, subscribeWorkSession, useLocalizedError } from './useLocalizedError.js'
+import { getLanguage, t, useLanguage, type Locale } from './i18n.js'
 import { useEffect, useRef, useState } from 'react'
 import type { EscalationItem, TaskDetail, RobotTraceEntry } from '../../shared/company.js'
 import type { EmployeeState } from '../../shared/employees.js'
+import { displayMainMessage } from '../../shared/main-display.js'
 import { affectsStudioDetail } from './logic.js'
 import { useIIParkStore } from './store.js'
 
@@ -24,9 +25,38 @@ export function audienceLabel(item: EscalationItem) {
   return item.tone === 'gold' ? t('common.attention') : t('common.report')
 }
 
-export function audienceTopic(item: EscalationItem) {
-  if (item.prompt?.type === 'ask_question') return item.prompt.question
-  return item.prompt?.summary || item.title
+// Permission kinds and option IDs control actions. Only a dedicated notice
+// identifies application copy, including when an external label is identical.
+function promptText(locale: Locale, notice?: string) {
+  if (typeof notice !== 'string') return
+  // Composite permission headings can also contain literal paths or URLs.
+  // The shared validator returns unknown/malformed notices unchanged.
+  const text = displayMainMessage(locale, notice)
+  return text && text !== notice ? text : undefined
+}
+
+export function approvalTitle(item: { title: string; titleNotice?: string }, locale: Locale = getLanguage().locale) {
+  return promptText(locale, item.titleNotice) ?? item.title
+}
+
+export function approvalSummary(item: ({ summary: string } | { question: string }) & { summaryNotice?: string },
+  locale: Locale = getLanguage().locale) {
+  return promptText(locale, item.summaryNotice) ?? ('question' in item ? item.question : item.summary)
+}
+
+type OptionCopy = { label: string; labelNotice?: string; description?: string; descriptionNotice?: string }
+
+export function approvalLabel(option: OptionCopy, locale: Locale = getLanguage().locale) {
+  return noticeText(locale, option.labelNotice) ?? option.label
+}
+
+export function approvalDescription(option: OptionCopy, locale: Locale = getLanguage().locale) {
+  return noticeText(locale, option.descriptionNotice) ?? option.description
+}
+
+export function audienceTopic(item: EscalationItem, locale: Locale = getLanguage().locale) {
+  if (item.prompt) return approvalSummary(item.prompt, locale) || approvalTitle(item, locale)
+  return approvalTitle(item, locale)
 }
 
 export function stateToneClass(state: EmployeeState): string {
@@ -103,7 +133,7 @@ export function useTaskDetail(activeTaskId: string | undefined, botId: string) {
           (event.type === 'tasks' && event.goneTasks?.includes(activeTaskId))) schedule()
     })
     // Public progress can stream without a change to the campus animation.
-    const offSession = window.iipark.sessions.onEvent((event) => {
+    const offSession = subscribeWorkSession((event) => {
       if (sessionIds.has(event.sessionId)) schedule()
     })
     return () => {

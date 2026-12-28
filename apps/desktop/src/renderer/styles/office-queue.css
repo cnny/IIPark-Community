@@ -5,7 +5,7 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
   flex: 0 0 var(--office-width);
   min-width: 0;
   background: var(--panel);
-  border-left: 1px solid var(--border);
+  border-inline-start: 1px solid var(--border);
   --inset: clamp(16px, 1.65vw, 24px);
 }
 .office-queue-title, .office-filters, .office-person, .office-queue-search, .office-request-meta, .office-request-meta > span {
@@ -16,10 +16,13 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
 .office-queue-title {
   border-bottom: 1px solid var(--border);
   padding: 0 var(--inset);
-  gap: clamp(10px, 1.35vw, 22px);
+  gap: clamp(7px, 0.8vw, 13px);
 }
 .office-queue-title > button[aria-pressed] {
-  height: 55px;
+  min-height: 55px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
   position: relative;
   gap: 6px;
   color: var(--sub);
@@ -38,14 +41,14 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
   background: var(--gold);
 }
 .office-queue-title > button[aria-pressed=true] svg, .office-queue-title button span { color: var(--gold); }
-.office-queue-title > button:nth-child(3) { margin-left: auto; font-size: 13px; }
-.office-queue-title > button.close { width: 23px; min-width: 23px; padding: 0; margin: 0; }
+.office-queue-title > button:nth-child(3) { flex-shrink: 0; margin-inline-start: auto; font-size: 13px; }
+.office-queue-title > button.close { flex-shrink: 0; width: 23px; min-width: 23px; padding: 0; margin: 0; }
 .office-filters { padding: 14px var(--inset) 7px; gap: 10px; flex-wrap: wrap; }
 .office-date-filter {
-  display: flex; align-items: center; flex: 0 0 100%; gap: 3px; color: var(--sub); font-size: 12px;
+  display: flex; align-items: center; flex: 0 0 100%; flex-wrap: wrap; gap: 3px; color: var(--sub); font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.office-date-filter span { display: flex; align-items: center; gap: 5px; margin-right: 5px; }
+.office-date-filter span { display: flex; align-items: center; gap: 5px; margin-inline-end: 5px; }
 .office-date-filter button {
   flex: 1 0 auto; height: 29px; padding: 0 5px; border: none; border-radius: 5px;
   color: var(--light); background: transparent; font-size: 13px; font-weight: 500;
@@ -91,7 +94,7 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
   border: 0;
   background: transparent;
   border-radius: 0;
-  text-align: left;
+  text-align: start;
   white-space: normal;
   font-weight: 400;
   outline-offset: -2px;
@@ -101,10 +104,13 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
 .office-request > .avatar { flex: none; align-self: flex-start; margin-top: 1px; }
 .office-request > svg { color: var(--sub); flex: none; }
 .office-request-info { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.office-request-meta { color: var(--ink); }
+.office-request-meta { color: var(--ink); flex-wrap: wrap; row-gap: 3px; }
+.office-task .office-request-meta strong { flex: 1 1 8em; }
+.office-queue:dir(rtl) .lucide-chevron-right { transform: scaleX(-1); }
+.office-queue:dir(rtl) .office-group-name[aria-expanded=false] .lucide-chevron-down { transform: rotate(90deg); }
 .office-request-meta strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .office-request-meta > span { color: var(--session-attention); gap: 4px; font-size: 12px; flex: none; }
-.office-request-meta time { color: var(--sub); margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.office-request-meta time { color: var(--sub); margin-inline-start: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
 .office-request-topic, .office-request-info > small {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -124,7 +130,7 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
 .office-queue-list .agent-inline code { white-space: inherit; }
 .office-request:is(:hover, :focus-visible) :is(.office-request-topic, .lucide-chevron-right) { color: var(--gold); }
 @media (max-height: 700px) {
-  .office-queue-title > button[aria-pressed] { height: 48px; }
+  .office-queue-title > button[aria-pressed] { min-height: 48px; }
   .office-queue-list .office-request { padding-block: 10px; gap: 8px; }
 }
 
@@ -148,7 +154,7 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
 }
 .office-group-name:disabled { cursor: default; }
 .office-group-name small, .office-group-name .lucide-chevron-down { color: var(--sub); }
-.office-group-name .lucide-chevron-down { margin-left: auto; }
+.office-group-name .lucide-chevron-down { margin-inline-start: auto; }
 .office-group-name[aria-expanded=false] .lucide-chevron-down { transform: rotate(-90deg); }
 .office-task-row { display: flex; align-items: center; flex-wrap: wrap; column-gap: 9px; }
 .office-task-row:has([data-action=revise]) { column-gap: 5px; }
@@ -158,9 +164,10 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
 .office-task-row button.delivery-action:not([data-action=accept]) { background: none; border-color: transparent; }
 .office-task-row button.delivery-action:hover { color: var(--ink); border-color: var(--light); }
 .office-group .office-task {
-  flex: 1;
+  flex: 1 1 12em;
+  max-width: 100%;
   min-width: 0;
-  text-align: left;
+  text-align: start;
   padding: 11px 0;
   background: none;
   border: 0;
@@ -175,11 +182,11 @@ main:has(> .office-queue) { --office-width: clamp(366px, 36vw, 520px); }
 .office-task strong { font-size: 15px; }
 .office-task:is(:hover,:focus-visible) :is(strong, .lucide-chevron-right) { color: var(--gold); }
 .office-task .office-request-meta small, .office-task-note time { flex: none; font-size: 12px; }
-.office-task .office-request-meta small:last-child { margin-left: auto; }
+.office-task .office-request-meta small:last-child { margin-inline-start: auto; }
 .office-task-note { display: flex; align-items: baseline; font-size: 13px; gap: 7px; }
 .office-task-note b { max-width: 35%; color: var(--light); font-weight: 500; flex: none; }
-.office-task-note .agent-inline::before { content: '·'; padding-right: 7px; }
-.office-task > .lucide-chevron-right { margin-left: -5px; }
+.office-task-note .agent-inline::before { content: '·'; padding-inline-end: 7px; }
+.office-task > .lucide-chevron-right { margin-inline-start: -5px; }
 @media (max-width: 1100px), (max-height: 700px) {
   .office-queue-title > button[aria-pressed] { font-size: 14px; }
   .office-group .office-task { padding-block: 9px; gap: 8px; }

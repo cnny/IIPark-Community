@@ -1,3 +1,5 @@
+import { useLanguage } from '../state/i18n.js'
+import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronRight, Eye, FileText, X } from 'lucide-react'
 import { RESPONSE_MEDIA_TYPES } from '../../shared/attachments.js'
@@ -9,45 +11,60 @@ export function mediaMime(path: string) {
   return ext === '.svg' ? undefined : RESPONSE_MEDIA_TYPES[ext]
 }
 
-export function MediaPreview({ sessionId, path, label, mimeType, remote = false }: {
+interface MediaProps {
   sessionId?: string; path: string; label?: string; mimeType?: string; remote?: boolean
-}) {
+}
+
+export function MediaPreview(props: MediaProps) {
+  // A new source must not inherit a cached failure or permission to load a
+  // remote URL. Translated labels can change without closing the dialog.
+  return <MediaContent key={JSON.stringify([props.sessionId, props.path, !!props.remote])} {...props} />
+}
+
+function MediaContent({ sessionId, path, label, mimeType, remote = false }: MediaProps) {
+  const { t } = useLanguage()
+  const [failure, setFailure] = useLocalizedError()
   const [loaded, setLoaded] = useState<LocalAttachment | null>()
   const [requested, setRequested] = useState(false)
   const [failed, setFailed] = useState(false)
   const popup = useRef<HTMLDialogElement>(null)
-  const title = label || path.split('/').pop() || '媒体'
+  const title = label || path.split('/').pop() || t('chat.media')
   const kind = (loaded?.mimeType || mimeType || mediaMime(path))?.split('/')[0]
   const automatic = !remote && kind === 'image'
   const enabled = automatic || requested
   useEffect(() => {
     if (!enabled || remote || !sessionId) return
     let active = true
+    setFailure(null)
     void window.iipark.sessions.previewImage(sessionId, path).then(
-      item => { if (active) setLoaded(item) }, () => { if (active) setLoaded(null) })
+      item => { if (active) setLoaded(item) }, err => {
+        if (active) { setLoaded(null); setFailure(ipcError(err)) }
+      })
     return () => { active = false }
-  }, [enabled, remote, sessionId, path])
+  }, [enabled, remote, sessionId, path, setFailure])
 
-  if (!remote && !sessionId) return <code>{path}</code>
+  if (!remote && !sessionId) return <code dir="ltr">{path}</code>
   const url = remote && /^https:\/\//i.test(path) ? path : loaded?.previewDataUrl
-  if (failed || loaded === null) return <span className="response-unavailable">无法预览 · <code>{path}</code></span>
+  if (failed || (enabled && !url && (remote || loaded !== undefined))) {
+    return <span className="response-unavailable">{failure || t('chat.previewFailed')} · <code dir="ltr">{path}</code></span>
+  }
   if (!enabled) return <button type="button" className="small response-load" onClick={() => setRequested(true)}>
     {remote ? <ArrowUpRight size={14} /> : <Eye size={14} />}
-    {remote ? '加载外部' : '载入'}{kind === 'image' ? '图片' : kind === 'audio' ? '音频' : '视频'} · {title}
+    {remote ? t('chat.loadExternal') : t('chat.loadMedia')} · {kind === 'image' ? t('chat.image') : kind === 'audio' ? t('chat.audio') : t('chat.video')} · <bdi>{title}</bdi>
   </button>
-  if (!url) return <small>正在载入预览…</small>
+  if (!url) return <small>{t('common.loading')}</small>
   const error = () => setFailed(true)
   return <span className="response-media">
     {kind === 'audio' ? <audio aria-label={title} src={url} controls preload="metadata" onError={error} /> :
       kind === 'video' ? <video aria-label={title} src={url} controls preload="metadata" playsInline onError={error} /> :
       <>
-        <button type="button" aria-label={'放大图片 · ' + title} onClick={() => popup.current?.showModal()}>
+        <button type="button" aria-label={t('campus.zoomIn') + ' · ' + t('chat.image') + ' · \u2068' + title + '\u2069'} onClick={() => popup.current?.showModal()}>
           <img src={url} alt={title} referrerPolicy="no-referrer" onError={error} />
         </button>
         <dialog className="chat-image-preview" ref={popup} onClick={() => popup.current?.close()}
           onKeyDown={e => { if (e.key === 'Escape') e.stopPropagation() }}>
           <img src={url} alt={title} referrerPolicy="no-referrer" />
-          <button type="button" aria-label="关闭图片"><X size={18} /></button>
+          <button type="button" aria-label={t('common.close') + ' · ' + t('chat.image')}><X size={18} /></button>
         </dialog>
       </>}
   </span>
@@ -98,50 +115,58 @@ export function HtmlFrame({ html, title, css, tool }: { html: string; title: str
 }
 
 export function ToolApp({ sessionId, tool, title, content }: { sessionId: string; tool: Tool; title: string; content?: string }) {
+  const { t } = useLanguage()
+  const [failure, setFailure] = useLocalizedError()
   const [open, setOpen] = useState(false)
   const [html, setHtml] = useState<string | null>()
   useEffect(() => {
-    if (!open || content) {
-      setHtml(undefined)
-      return
-    }
+    setHtml(undefined)
+    if (!open || content) return
     let active = true
+    setFailure(null)
     void window.iipark.sessions.previewToolApp(sessionId, tool.id).then(
-      result => { if (active) setHtml(result) }, () => { if (active) setHtml(null) })
+      result => { if (active) setHtml(result) }, err => {
+        if (active) { setHtml(null); setFailure(ipcError(err)) }
+      })
     return () => { active = false }
-  }, [open, sessionId, tool.id, content])
+  }, [open, sessionId, tool.id, content, setFailure])
   const document = content || html
   return <details className="response-visual" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary><ChevronRight size={14} />{title} · 预览</summary>
+    <summary><ChevronRight size={14} /><bdi>{title}</bdi> · {t('workspace.preview')}</summary>
     {open && (document ? <HtmlFrame html={document} title={title} tool={tool} /> :
-      <small>{html === null ? '当前会话无法读取应用，仍可查看工具返回的内容。' : '读取中…'}</small>)}
+      <small>{html === null ? failure || t('chat.toolUnavailable') : t('common.loading')}</small>)}
   </details>
 }
 
 export function Visualization({ sessionId, path, title }: { sessionId: string; path: string; title: string }) {
+  const { t } = useLanguage()
+  const [failure, setFailure] = useLocalizedError()
   const [open, setOpen] = useState(false)
   const [preview, setPreview] = useState<VisualizationPreview | null>()
   useEffect(() => {
-    if (!open) {
-      setPreview(undefined)
-      return
-    }
+    setPreview(undefined)
+    if (!open) return
     let active = true
+    setFailure(null)
     void window.iipark.sessions.previewVisualization(sessionId, path).then(
-      result => { if (active) setPreview(result) }, () => { if (active) setPreview(null) })
+      result => { if (active) setPreview(result) }, err => {
+        if (active) { setPreview(null); setFailure(ipcError(err)) }
+      })
     return () => { active = false }
-  }, [open, path, sessionId])
+  }, [open, path, sessionId, setFailure])
   return <details className="response-visual" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary><ChevronRight size={14} /><FileText size={15} />{title}</summary>
     {open && (preview ? <HtmlFrame {...preview} title={title} /> : preview === null
-      ? <small>无法在当前项目预览 · {path}</small> : <small>读取中…</small>)}
+      ? <small>{failure || t('chat.previewFailed')} · <bdi dir="ltr">{path}</bdi></small> : <small>{t('common.loading')}</small>)}
   </details>
 }
 
 export function MermaidDiagram({ code }: { code: string }) {
+  const { t } = useLanguage()
   const id = useId().replace(/[^a-z0-9]/gi, '')
   const [src, setSrc] = useState<string | null>()
   useEffect(() => {
+    setSrc(undefined)
     let active = true
     const timer = setTimeout(async () => {
       try {
@@ -158,6 +183,6 @@ export function MermaidDiagram({ code }: { code: string }) {
     }, 240)
     return () => { active = false; clearTimeout(timer) }
   }, [code, id])
-  return <div className="response-diagram">{src ? <img src={src} alt="Mermaid 图表" /> :
-    src === null ? <><small>暂时无法绘制，以下是原文</small><pre>{code}</pre></> : '正在绘制图表…'}</div>
+  return <div className="response-diagram">{src ? <img src={src} alt={t('chat.diagram')} /> :
+    src === null ? <><small>{t('chat.drawFailed')}</small><pre dir="ltr">{code}</pre></> : t('chat.drawing')}</div>
 }

@@ -19,7 +19,7 @@ import { isObserver } from '../src/renderer/campus/edition-activity.js'
 import { MeetingDrawer } from '../src/renderer/components/MeetingDrawer.js'
 import { NewMeetingModal } from '../src/renderer/components/NewMeetingModal.js'
 import { DEFAULT_EMPLOYEE_AVATAR, DEFAULT_SECRETARY_AVATAR } from '../src/shared/company.js'
-import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+import { mainErrorName, mainNoticeText, meetingLastText } from '../src/shared/main-display.js'
 import { IIPARK_IPC } from '../src/shared/iipark-api.js'
 
 window.fetch = async () => { throw Error('offline') }
@@ -63,7 +63,9 @@ const meeting = {
   ]
 }
 const rawMessages = JSON.stringify(meeting.messages)
-store.hud = { config: {}, roster, layout: { rooms: [] }, tasks: [], meetings: [meeting],
+const systemTab = { ...meeting, ...meetingLastText(meeting.messages.at(-1)) }
+const userTab = { ...meeting, id: 'raw', ...meetingLastText(meeting.messages[1]) }
+store.hud = { config: {}, roster, layout: { rooms: [] }, tasks: [], meetings: [systemTab, userTab, { ...userTab, id: 'third' }],
   projects: [{ id: 'demo', name: original }],
   secretary: { id: 'secretary', name: 'B', title: 'Staff', avatar: DEFAULT_SECRETARY_AVATAR } }
 let attempts = 0, reads = 0
@@ -173,6 +175,14 @@ async function test() {
   find('.round-board').click()
   await wait()
   await switchAll('stage', (t, code) => {
+    const tabs = document.querySelectorAll('.meeting-tabs .iipark-tab')
+    const list = getComputedStyle(find('.meeting-tabs .iipark-tabs'))
+    const rtl = document.documentElement.dir === 'rtl'
+    check((rtl ? list.paddingLeft : list.paddingRight) === '14px' &&
+      list.maskImage.includes(rtl ? 'to right' : 'to left'), 'tab fade')
+    check(tabs[0].title === original + '\n' + mainNoticeText(code, 'meetingInvited', original), 'system tab')
+    check(tabs[1].title === original + '\n' + invited, 'user tab')
+    check(systemTab.lastText === invited && userTab.lastText === invited, 'unchanged preview source')
     check(find('.meeting-stage').ariaLabel === t('meetings.live'), 'stage')
     check(input === find('.meeting-controls textarea') && input.value === draft, 'failed message draft')
     check(input.ariaLabel === t('meetings.message') && input.placeholder === t('meetings.join'), 'composer')
@@ -220,6 +230,7 @@ async function test() {
   find('.meeting-invite .close').click()
   await wait()
   meeting.status = 'concluded'
+  systemTab.status = meeting.status
   meeting.conclusion = { summary: invited, decisions: [concluded], generatedAt: at, actionItems: [
     { id: 'i', botId: 'p0', goal: 'edit', reason: original, mounts: [{ projectId: 'demo', access: 'read' }],
       dispatchError: 'fallback', dispatchErrorNotice: notice },
@@ -238,6 +249,16 @@ async function test() {
   await switchAll('record', (t, code) => {
     check(find('.meeting-archive').ariaLabel === t('meetings.archive'), 'archive')
     check(find('.meeting-archive p').textContent.includes(original), 'archive topic')
+    const rtl = document.documentElement.dir === 'rtl'
+    for (const selector of ['.meeting-conclusion', '.meeting-agenda']) {
+      const style = getComputedStyle(find(selector))
+      check((rtl ? style.borderRightWidth : style.borderLeftWidth) === '2px' &&
+        (rtl ? style.borderLeftWidth : style.borderRightWidth) === '0px', selector + ' border')
+    }
+    const agenda = getComputedStyle(find('.meeting-agenda'))
+    const decisions = getComputedStyle(find('.meeting-decisions ol'))
+    check((rtl ? agenda.paddingRight : agenda.paddingLeft) === '12px' &&
+      (rtl ? decisions.paddingRight : decisions.paddingLeft) === '22px', 'agenda and minutes inset')
     checkRecord(code)
     check(find('.meeting-conclusion').textContent.includes(invited), 'summary content')
     check(find('.meeting-decisions li').textContent === concluded, 'decision content')

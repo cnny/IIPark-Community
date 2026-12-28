@@ -118,7 +118,7 @@ export const it: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "La cronologia della conversazione è stata condensata in un riepilogo conciso per continuare senza interruzioni.",
   "engine.emptyMessage": "Il messaggio non può essere vuoto",
   "engine.busySend": "La chat è attualmente in esecuzione; aggiungi alla coda o fai prima clic su Interrompi",
-  "engine.providerDisabled": "Il provider AI \"{{label}}\" è disabilitato nelle Preferenze. Abilitalo in Preferenze → Provider AI, oppure passa a un altro motore abilitato nel selettore in basso a sinistra.",
+  "engine.providerDisabled": "«{{label}}» è disattivato. Apri «Impostazioni», seleziona il motore in «Altri motori» e fai clic su «Attiva».",
   "engine.unsupportedAgent": "Tipo di agente non supportato: {{agentType}}",
   "engine.globalInstructionsHeader": "[Istruzioni personali globali]",
   "engine.projectInstructionsHeader": "[Istruzioni specifiche del progetto: {{name}}]",

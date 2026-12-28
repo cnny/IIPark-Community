@@ -20,12 +20,12 @@
 .agent-text ol { list-style: decimal; }
 .agent-text li::marker { color: #85bdd4; }
 .agent-text li + li { margin-top: .32em; }
-.agent-text .contains-task-list { padding-left: 0; }
+.agent-text .contains-task-list { padding-inline-start: 0; }
 .agent-text .task-list-item { list-style: none; }
-.agent-text .task-list-item input { width: 15px; height: 15px; opacity: 1; margin-right: 4px; vertical-align: -2px; }
+.agent-text .task-list-item input { width: 15px; height: 15px; opacity: 1; margin-inline-end: 4px; vertical-align: -2px; }
 .agent-text :is(h1,h2,h3,h4,h5,h6) {
   font-size: 1.06em; color: #f1f6ff; font-weight: 650; line-height: 1.5;
-  margin: 1.12em 0 .4em; text-align: left; padding: 0;
+  margin: 1.12em 0 .4em; text-align: start; padding: 0;
 }
 .agent-text h1 { font-size: 1.28em; }
 .agent-text h2 { font-size: 1.17em; }
@@ -42,7 +42,7 @@ button.agent-open-file {
   background: none; border-radius: 2px; text-decoration: underline; text-underline-offset: 3px;
 }
 button.agent-open-file:hover { color: var(--teal); background: #79efd511; }
-button.agent-open-file > svg { display: inline-block; vertical-align: -1px; margin-right: 4px; }
+button.agent-open-file > svg { display: inline-block; vertical-align: -1px; margin-inline-end: 4px; }
 button.agent-open-file > code { color: inherit; white-space: normal; overflow-wrap: anywhere; }
 .agent-text .katex { font-size: 1.08em; color: #e5efff; }
 .agent-text .katex-display { overflow-x: auto; overflow-y: hidden; padding: .35em 0; margin: .6em 0; }
@@ -62,6 +62,10 @@ button.agent-open-file > code { color: inherit; white-space: normal; overflow-wr
   list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; color: #9acff2; font-size: 13px;
 }
 .response-visual > summary svg { flex: none; }
+.response-load, .agent-code .agent-expand { height: auto; white-space: normal; text-align: start; }
+.response-resource > span { max-inline-size: 15ch; }
+.response-resource > span svg { flex: none; }
+:dir(rtl) :is(.response-visual, .response-resources details, .agent-data details):not([open]) > summary > svg:first-child { transform: scaleX(-1); }
 .response-visual[open] > summary > svg:first-child, .response-resources details[open] > summary > svg:first-child { transform: rotate(90deg); }
 .response-resources { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; color: #d0dfef; }
 .response-resource { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; margin: 7px 0; align-items: baseline; }
@@ -70,7 +74,7 @@ button.agent-open-file > code { color: inherit; white-space: normal; overflow-wr
 .response-resource > div > a:hover { color: var(--teal); text-decoration: underline; }
 .response-resource > div > :is(small, code) { display: block; color: #99b1c8; margin-top: 2px; font-size: 12px; }
 .response-resource > div > :is(.agent-text,.agent-code) { margin-top: 6px; }
-.agent-text blockquote { margin-inline: 0; border-left: 2px solid #6292b7; padding: 3px 0 3px 14px; color: #b0c6e2; }
+.agent-text blockquote { margin-inline: 0; border-inline-start: 2px solid #6292b7; padding: 3px 0; padding-inline-start: 14px; color: #b0c6e2; }
 .agent-text hr { margin: 16px 0; border-color: var(--border); }
 .agent-text :not(pre, .agent-diff > div) > code, .agent-inline code {
   background: #20344b; color: #98e9d7; border-radius: 4px; padding: .1em .32em; font-size: .9em;
@@ -88,10 +92,15 @@ button.agent-open-file > code { color: inherit; white-space: normal; overflow-wr
   font-size: 12px; line-height: 1.65;
 }
 .agent-code-bar {
-  display: flex; gap: 12px; align-items: center; padding: 6px 12px; background: #15263a;
+  display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 6px 12px; background: #15263a;
   font-weight: 500; font-size: 12px; color: #acc0d9;
 }
-.agent-code-bar > span { margin-right: auto; }
+.agent-code-bar > span { overflow-wrap: anywhere; margin-inline-end: auto; }
+/* The raw source and diff keep their LTR order. Their controls follow the UI. */
+:root[dir="rtl"] .agent-code :is(.agent-code-bar, .agent-data, .agent-expand) {
+  direction: rtl;
+  text-align: start;
+}
 .agent-code .agent-code-bar button, .agent-code .agent-expand, .agent-file .agent-copy {
   height: auto; min-height: 0; width: auto; border: 0; padding: 1px; display: inline-flex; align-items: center;
   background: none; font: inherit; color: #a2c3de; gap: 4px;
@@ -117,12 +126,12 @@ button.agent-open-file > code { color: inherit; white-space: normal; overflow-wr
 .agent-data dt { color: #92c7f4; font-family: ui-monospace, Menlo, monospace; }
 .agent-data dd { margin: 0; white-space: pre-wrap; }
 .agent-data .agent-literal { color: #ffc583; }
-.agent-data .agent-data { border-left: 1px solid #2d495c; padding-right: 0; }
+.agent-data .agent-data { border-inline-start: 1px solid #2d495c; padding-inline-end: 0; }
 .agent-data details { margin: 0; }
 .agent-data details > summary { list-style: none; display: flex; gap: 4px; align-items: center; padding: 0; }
 
 .markdown-mode {
-  display: inline-flex; flex: none; margin-left: auto; gap: 2px;
+  display: inline-flex; flex: none; margin-inline-start: auto; gap: 2px;
   padding: 3px; border-radius: 8px; border: 1px solid var(--border); background: #0b192a;
 }
 .markdown-mode button {

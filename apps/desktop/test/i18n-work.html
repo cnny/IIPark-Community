@@ -1,0 +1,712 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Work UI checks</title>
+<div id="root"></div>
+<output style="position:fixed;inset:0 0 auto;z-index:99999;background:#142;color:white"></output>
+<script type="module">
+// Open /test/i18n-work.html in a local desktop Vite server, with no Electron bridge.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/office-chats.css'
+import '../src/renderer/styles/language.css'
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { SUPPORTED_LOCALES } from '@iipark/protocol'
+import { IIParkStore, IIParkProvider } from '../src/renderer/state/store.js'
+import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
+import { buildTaskDetail } from '../src/main/company/task-detail.js'
+import { CompanyRuntimeProjectionBase } from '../src/main/company/projection-base.js'
+import { readRobotTrace } from '../src/main/company/robot-trace.js'
+import { tMain } from '../src/main/i18n.js'
+import { noteTurnError, toolHeading, uiFailure, withNativeErrorNotice } from '../src/main/ui-error.js'
+import { IIPARK_IPC } from '../src/shared/iipark-api.js'
+import { WorkBlocks, WorkPrompt, WorkMessage, useWorkError } from '../src/renderer/components/WorkTrace.js'
+import { useWorkError as sharedWorkError } from '../src/renderer/state/useLocalizedError.js'
+import { OfficeQueue } from '../src/renderer/components/OfficeQueue.js'
+import { TaskProgress } from '../src/renderer/components/TaskProgress.js'
+import { SessionModal } from '../src/renderer/components/SessionModal.js'
+
+const $ = selector => document.querySelector(selector)
+const report = message => { document.title = $('output').textContent = message }
+window.onerror = message => report('FAIL ' + message)
+window.onunhandledrejection = event => report('FAIL ' + event.reason)
+if (window.iipark) throw Error('This synthetic test requires a standalone browser')
+const noop = () => {}
+const assert = (ok, message) => { if (!ok) throw Error(getLanguage().locale + ' ' + message) }
+const wait = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+const click = async selector => { assert($(selector), selector); $(selector).click(); await wait() }
+const input = async (node, value) => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value').set.call(node, value)
+  node.dispatchEvent(new Event('input', { bubbles: true }))
+  await wait()
+}
+const root = createRoot($('#root'))
+const store = new IIParkStore('fixture')
+const t = key => getLanguage().t(key)
+const render = async (...children) => {
+  root.render(h(IIParkProvider, { store }, ...children))
+  await wait()
+  await wait()
+}
+let revision = 0
+languageClient.connect({
+  onChange: () => noop,
+  set: async preference => ({ preference, locale: preference === 'system' ? 'zh-TW' : preference, revision: ++revision })
+}, document.documentElement)
+const change = async locale => { await languageClient.setLanguage(locale); await wait() }
+const original = '工作记录 {{n}} العربية'
+const now = new Date().toISOString()
+const avatar = { v: 1, skin: 1, hair: { style: 'bob', color: 'teal' }, outfit: { style: 'hoodie', color: 'teal' } }
+const member = { botId: 'bot', name: '员工', avatar }
+const summary = { title: original, taskId: 'task', sessionId: 'chat', botId: 'bot', state: 'delivered',
+  updatedAt: now, progress: { met: 2, total: 10 } }
+const item = { ...summary, status: 'done', id: 'item', version: 42, createdAt: now, lastActiveAt: now,
+  questions: [], links: [], workerIds: [], comments: [], doneMeans: original, note: original, preview: original }
+const error = mainNoticeText('en', 'deliveryChanged')
+const mainNotice = mainErrorName('deliveryChanged', 'en') + ': ' + error
+const ipcMessage = channel => "Error invoking remote method '" + channel + "': " + mainNotice
+const fail = channel => { throw Error(ipcMessage(channel)) }
+const expected = () => mainNoticeText(getLanguage().locale, 'deliveryChanged')
+const listeners = new Set()
+let subscriptions = 0
+const emit = event => listeners.forEach(fn => fn({ sessionId: 'chat', ...event }))
+const message = { id: 'reply', role: 'assistant', createdAt: now, blocks: [
+  { id: 'update', type: 'text', commentary: true, text: original },
+  { id: 'tool', type: 'tool_call', kind: 'execute', status: 'failed', durationMs: 1520, exitCode: 12,
+    title: original, input: 'echo ' + original, output: original }
+], planSteps: [{ id: 'step', status: 'in_progress', priority: 'high', content: original }] }
+let session = { id: 'chat', spaceKey: 'fixture', employeeChatBotId: 'bot', agentType: 'codex',
+  status: 'error', messages: [message], lastError: error, lastErrorNotice: mainNotice,
+  goal: { objective: original, status: 'active', tokensUsed: 12345, timeUsedSeconds: 20 } }
+let lists = 0, reads = 0, revisionInput, deliveryInput
+window.iipark = {
+  company: {},
+  sessions: {
+    onEvent: fn => { subscriptions++; listeners.add(fn); return () => listeners.delete(fn) },
+    listWorkItems: async () => ++lists === 1 ? fail(IIPARK_IPC.SESSIONS_LIST_WORK_ITEMS) : [item],
+    get: async id => id === 'worker' ? {
+      ...session, id, sessionRole: 'subagent', subagentMeta: { parentSessionId: 'chat', subagentId: 'child' }
+    } : ++reads === 1 ? fail(IIPARK_IPC.SESSIONS_GET) : session,
+    updateDelivery: async (...args) => { deliveryInput = args; fail(IIPARK_IPC.SESSIONS_UPDATE_DELIVERY) },
+    send: async request => { revisionInput = request; return { ok: false, error, mainNotice } }
+  }
+}
+store.connect = () => noop
+store.hud = { tasks: [summary], recentCompleted: [], roster: [member], queue: [] }
+store.taskDetail = async () => ({ summary, workItems: [item], robots: [], timeline: [{ text: original, at: now }] })
+store.robotTrace = async () => ({ robotId: 's:child', source: 'subagent', sessionId: 'worker' })
+const prompt = { type: 'approval', title: original, summary: original, status: 'pending', options: [
+  { optionId: 'ok', kind: 'allow_once', label: 'Allow once' },
+  { optionId: 'no', kind: 'reject_once', label: 'Deny', labelNotice: mainErrorName('deny', 'en') + ': Deny' }
+], form: { fields: [
+  { name: 'flag', label: original, type: 'boolean' },
+  { name: 'items', label: original, type: 'array', min: 1, required: true, options: [{ label: original, value: '原文' }] }
+] } }
+const question = { type: 'ask_question', title: original, question: original, status: 'pending',
+  allowMultiple: true, allowFreeText: true, options: [{ optionId: 'raw', label: 'Deny' }] }
+let answer
+const receive = (...values) => { answer = values }
+const chat = { ...message, subagents: [{ id: 'child', title: original, status: 'failed', source: 'iipark', childSessionId: 'worker' }] }
+
+await change('zh-CN')
+await render(h('main', { style: { display: 'flex', width: 900 } },
+  h(OfficeQueue, { queue: [], roster: [member], onClose: noop, onOpenTask: noop }),
+  h('div', { style: { maxWidth: 500 } },
+    h(TaskProgress, { taskId: 'task', onUpdate: noop }),
+    h(WorkPrompt, { prompt, answer: receive }),
+    h(WorkPrompt, { prompt: question, answer: receive }),
+    h(WorkMessage, { message: chat, chatId: 'chat', sessionId: 'chat' }))))
+await input($('.office-queue-search input'), original)
+await input($('.work-prompt .composer input'), original)
+await click('.work-prompt input[type=checkbox]:not(.work-form input)')
+await click('.work-form button')
+await click('.work-child-toggle')
+await click('.work-tool summary')
+for (const { code, intlLocale, dir } of SUPPORTED_LOCALES) {
+  await change(code)
+  assert(getComputedStyle($('.office-queue')).direction === dir, 'direction')
+  assert($('.office-queue-title').scrollWidth <= $('.office-queue-title').clientWidth + 1, 'tab overflow')
+  assert($('.office-queue [role=alert]').textContent === expected(), 'queue error')
+  assert($('.work-child-body .work-warning').textContent === expected(), 'child error')
+  assert($('.work-form [role=alert]').textContent.includes(getLanguage().t('work.min', { n: (1).toLocaleString(intlLocale) })), 'validation')
+  assert($('.work-form select option[value=true]').textContent === t('work.yes'), 'boolean')
+  assert($('.work-form button[data-kind=reject_once]').textContent === t('main.deny'), 'standard permission')
+  assert($('.office-queue-search input').value === original && $('.work-prompt .composer input').value === original, 'draft')
+  assert($('.work-prompt input[type=checkbox]:not(.work-form input)').checked, 'selected')
+  assert($('.office-task-progress span[title]').textContent === original, 'task title')
+  assert($('.work-child-title').textContent === original && $('.work-command').textContent.includes('echo ' + original), 'worker or tool content')
+  assert($('.work-prompt input[type=checkbox]:not(.work-form input)').parentElement.textContent === 'Deny', 'same-text question option')
+  assert($('.work-step small').textContent === t('work.high'), 'priority')
+  assert($('.work-tool summary').textContent.includes((1.5).toLocaleString(intlLocale, { style: 'unit', unit: 'second' })), 'duration')
+  assert($('.work-prompt .composer input').placeholder === t('work.enter'), 'placeholder')
+}
+assert(!answer && lists === 1, 'switch must not cause actions')
+$('.work-form select').value = 'false'
+await click('.work-form input[type=checkbox]')
+await click('.work-form button')
+assert(answer[0] === prompt && answer[1] === 'ok' && answer[4].flag === false && answer[4].items[0] === '原文', 'form values')
+await click('.work-prompt > button.primary')
+assert(answer[0] === question && answer[3][0] === 'raw', 'question IDs')
+emit({ type: 'work_items_updated' })
+await wait()
+assert(!$('.office-queue [role=alert]'), 'queue retry')
+await click('[data-action=accept]')
+await click('[data-action=revise]')
+await input($('.delivery-revision textarea'), original)
+await click('.delivery-revision button[type=submit]')
+for (const code of ['de', 'ar', 'he', 'en', 'fa']) {
+  await change(code)
+  assert($('.delivery-revision textarea').value === original && $('.delivery-revision h2').textContent === t('work.revise'), 'revision')
+  assert($('.delivery-revision [role=alert]').textContent === expected() && $('.office-task-row [role=alert]').textContent === expected(), 'delivery')
+}
+assert(JSON.stringify(deliveryInput) === JSON.stringify(['chat', 'item', 42, 'accept']), 'action values')
+assert(revisionInput.text === original && revisionInput.deliveryReply.version === 42 && revisionInput.deliveryReply.revise, 'revision values')
+window.iipark.sessions.send = async () => fail(IIPARK_IPC.SESSIONS_SEND)
+await click('.delivery-revision button[type=submit]')
+for (const code of ['ur', 'de']) {
+  await change(code)
+  assert($('.delivery-revision [role=alert]').textContent === expected(), 'rejected send IPC')
+}
+for (const diagnostic of [mainNotice, ipcMessage(IIPARK_IPC.SESSIONS_SEND), error, mainNotice + ' extra']) {
+  window.iipark.sessions.send = async () => ({ ok: false, error: diagnostic })
+  await click('.delivery-revision button[type=submit]')
+  for (const code of ['ur', 'de']) {
+    await change(code)
+    assert($('.delivery-revision [role=alert]').textContent === diagnostic, 'unmarked send diagnostic')
+    assert($('.delivery-revision textarea').value === original, 'retry draft')
+  }
+}
+await render(h(SessionModal, { sessionId: 'chat', taskId: 'task', fromAudience: false, onClose: noop, onOpenAudience: noop }))
+assert($('.work-criteria').textContent.includes(original), 'original criteria')
+await click('.work-nav button:nth-child(2)')
+assert($('.work-event').textContent.includes(original), 'timeline')
+await click('.work-nav button:nth-child(3)')
+await change('fr')
+assert(listeners.size === 1, 'detail and session diagnostics need one IPC listener')
+assert($('.work-warning').textContent.includes(expected()), 'session IPC error')
+const readSession = window.iipark.sessions.get
+let completeRead
+const pendingRead = new Promise(resolve => { completeRead = resolve })
+window.iipark.sessions.get = () => pendingRead
+await click('.work-warning button')
+const queued = uiFailure('listRead', original)
+emit({ type: 'queue_updated', ...queued })
+await change('he')
+assert(!$('.work-warning').textContent.includes(original), 'event hidden before ownership check')
+completeRead(session)
+window.iipark.sessions.get = readSession
+await change('ur')
+assert(!$('.work-warning button') && $('.work-warning').textContent === mainNoticeText('ur', 'listRead', original), 'late snapshot lost queue notice')
+emit({ type: 'turn_failed', error, mainNotice })
+await change('fr')
+assert($('.work-warning').textContent === expected(), 'turn replaces queue error')
+session = { ...session, status: 'idle', lastError: null, lastErrorNotice: undefined }
+emit({ type: 'turn_completed' })
+await wait()
+assert(!$('.work-warning'), 'clear stale snapshot immediately')
+await new Promise(resolve => setTimeout(resolve, 360))
+assert(!$('.work-warning'), 'turn success')
+const sessionSubscriptions = subscriptions
+for (const type of ['turn_failed', 'queue_updated']) {
+  emit({ type, error, mainNotice })
+  await change('de')
+  assert($('.work-warning').textContent === expected(), type)
+  await change('ar')
+  assert($('.work-warning').textContent === expected(), type + ' RTL')
+  emit({ type, error: mainNotice })
+  await change('ja')
+  assert($('.work-warning').textContent === mainNotice, 'external')
+  emit({ type: type === 'queue_updated' ? 'queue_updated' : 'turn_started' })
+  await wait()
+  assert(!$('.work-warning'), 'retry ' + type)
+}
+assert(subscriptions === sessionSubscriptions, 'work record resubscribed on language change')
+await change('system')
+assert(document.documentElement.lang === 'zh-TW', 'system')
+await change('ar')
+assert($('.work-identity h2').textContent === original, 'verbatim')
+assert($('.work-nav').getBoundingClientRect().left >= $('.work-panel').getBoundingClientRect().right - 1, 'RTL grid')
+
+// Switch the open execution tab while A is in flight. Its late response and
+// events must never appear in B, even if B's initial snapshot is stale too.
+const previousDetail = store.taskDetail
+let recordDetails = 0
+const taskSummary = id => ({ ...summary, taskId: id, sessionId: id })
+store.taskDetail = async id => {
+  recordDetails++
+  return { summary: taskSummary(id), robots: [], timeline: [] }
+}
+const pending = new Map()
+const requests = []
+window.iipark.sessions.get = id => {
+  requests.push(id)
+  const value = { ...session, id, lastError: 'snapshot ' + id }
+  if (pending.has(id)) return Promise.resolve(value)
+  return new Promise(resolve => pending.set(id, changes => resolve({ ...value, ...changes })))
+}
+const switchRecord = async id => {
+  store.hud = { ...store.hud, tasks: [taskSummary(id)] }
+  await render(h(SessionModal, { sessionId: id, taskId: id, onClose: noop, onOpenAudience: noop }))
+  assert(listeners.size === 1 && subscriptions === sessionSubscriptions, 'duplicate record subscription on switch')
+  assert(pending.has(id) && !$('.work-content .work-message'), 'first read did not isolate ' + id)
+}
+await switchRecord('record-A')
+emit({ type: 'queue_updated', sessionId: 'record-A', ...queued })
+await switchRecord('record-B')
+assert(requests.join() === 'record-A,record-B', 'duplicate initial record read')
+emit({ type: 'turn_failed', sessionId: 'record-B', error, mainNotice })
+await wait()
+assert(!$('.work-content .work-warning'), 'unverified record displayed an event')
+pending.get('record-B')()
+await change('fr')
+assert($('.work-content .work-warning')?.textContent === expected(), 'B snapshot overrode its failure')
+pending.get('record-A')({ lastError: original })
+emit({ type: 'turn_failed', sessionId: 'record-A', error: original })
+await change('ar')
+assert($('.work-content .work-warning')?.textContent === expected(), 'late A replaced B')
+emit({ type: 'turn_started', sessionId: 'record-B' })
+await wait()
+assert(!$('.work-content .work-warning'), 'stale B error on retry')
+await new Promise(resolve => setTimeout(resolve, 360))
+const beforeRefresh = recordDetails
+const beforeRead = requests.length
+emit({ type: 'text_delta', sessionId: 'record-A' })
+await change('ja')
+await new Promise(resolve => setTimeout(resolve, 360))
+assert(recordDetails === beforeRefresh && requests.length === beforeRead, 'old record triggered a refresh')
+emit({ type: 'text_delta', sessionId: 'record-B' })
+emit({ type: 'text_delta', sessionId: 'record-B' })
+await new Promise(resolve => setTimeout(resolve, 360))
+assert(recordDetails === beforeRefresh + 1 && requests.length === beforeRead + 1, 'record refresh not coalesced')
+await switchRecord('wrong-owner')
+emit({ type: 'queue_updated', sessionId: 'wrong-owner', ...queued })
+pending.get('wrong-owner')({ employeeChatBotId: 'unrelated' })
+await wait()
+assert($('.work-warning button') && !$('.work-content .work-message') &&
+  !$('.work-warning').textContent.includes(original), 'foreign owner exposed record or event')
+store.taskDetail = previousDetail
+
+// A worker's transcript and error listener share one event subscription.
+await render(null)
+assert(useWorkError === sharedWorkError && !listeners.size, 'shared hook identity and record cleanup')
+let workerId = 'worker'
+let workerReads = 0
+let diagnostic = null
+let finishWorker
+const firstWorker = new Promise(resolve => { finishWorker = resolve })
+store.robotTrace = async () => ({ robotId: 's:child', source: 'subagent', sessionId: workerId })
+window.iipark.sessions.get = async id => {
+  workerReads++
+  if (workerReads === 1) await firstWorker
+  return { ...session, id, sessionRole: 'subagent', lastError: diagnostic,
+    subagentMeta: { parentSessionId: 'chat', subagentId: 'child' } }
+}
+const openWorker = async () => {
+  const before = subscriptions
+  await render(h(WorkMessage, { chatId: 'chat', sessionId: 'chat',
+    message: { ...chat, subagents: [{ ...chat.subagents[0], childSessionId: workerId }] } }))
+  await click('.work-child-toggle')
+  assert(listeners.size === 1 && subscriptions === before + 1, 'duplicate worker IPC subscription')
+}
+const childWarning = () => $('.work-child-body .work-warning')?.textContent
+const workerEvent = async event => {
+  const prior = workerReads
+  emit({ sessionId: workerId, rootSessionId: 'chat', parentSessionId: 'chat', ...event })
+  await new Promise(resolve => requestAnimationFrame(resolve))
+  await wait()
+  assert(workerReads === prior + 1, 'worker event must read one snapshot')
+}
+await openWorker()
+emit({ type: 'queue_updated', sessionId: workerId, rootSessionId: 'chat', parentSessionId: 'chat', error, mainNotice })
+await new Promise(resolve => requestAnimationFrame(resolve))
+assert(workerReads === 1 && !childWarning(), 'pending worker read duplicated or exposed error')
+finishWorker()
+await wait()
+assert(workerReads === 2 && childWarning() === expected(), 'lost initial worker event or duplicate refresh')
+const initialSubscriptions = subscriptions
+const initialReads = workerReads
+for (const code of ['zh-TW', 'ar', 'fr', 'he', 'en', 'ar']) {
+  await change(code)
+  assert(childWarning() === expected(), 'worker queue translation')
+}
+assert(subscriptions === initialSubscriptions && workerReads === initialReads, 'worker reconnected on switch')
+diagnostic = mainNotice
+await workerEvent({ type: 'text_delta' })
+await change('de')
+assert(childWarning() === mainNotice, 'unmarked provider snapshot supersedes queue error')
+diagnostic = null
+await workerEvent({ type: 'text_delta' })
+assert(!childWarning(), 'cleared snapshot retained an old diagnostic')
+await workerEvent({ type: 'queue_updated', error, mainNotice })
+assert(childWarning() === expected(), 'queue error before switching sessions')
+const currentWorker = window.iipark.sessions.get
+let releaseOldWorker
+window.iipark.sessions.get = async id => {
+  const value = await currentWorker(id)
+  if (id !== 'worker') return value
+  return new Promise(resolve => { releaseOldWorker = () => resolve({ ...value, lastError: original }) })
+}
+await workerEvent({ type: 'text_delta' })
+assert(releaseOldWorker, 'old worker read was not in flight')
+workerId = 'other-worker'
+await openWorker()
+emit({ type: 'queue_updated', sessionId: 'worker', error, mainNotice })
+await change('ur')
+assert(!childWarning(), 'previous session error leaked')
+await workerEvent({ type: 'turn_failed', ...queued })
+releaseOldWorker()
+await change('zh-TW')
+assert(childWarning() === mainNoticeText('zh-TW', 'listRead', original), 'late worker read replaced the current error')
+await workerEvent({ type: 'turn_completed' })
+assert(!childWarning(), 'completed worker retained a failure')
+await render(null)
+assert(!listeners.size, 'worker listener leaked on unmount')
+window.iipark.sessions.get = readSession
+
+// The bridge and sessions are synthetic. Use the actual main-process
+// projections to supply the overview, progress card and assignment.
+const failure = uiFailure('deliveryChanged')
+const workerFailure = uiFailure('listRead', original)
+const parent = {
+  ...session, status: 'error', lastError: failure.error, title: original, createdAt: now, updatedAt: now, queuedMessages: [],
+  messages: [{ id: 'goal', role: 'user', text: failure.error, blocks: [], createdAt: now }]
+}
+const child = {
+  id: 'worker', status: 'error', title: original, lastError: workerFailure.error, queuedMessages: [],
+  subagentMeta: { parentSessionId: 'chat', subagentId: 'child', assignmentTitle: original },
+  messages: [{ id: 'instruction', role: 'user', text: workerFailure.error, blocks: [], createdAt: now }]
+}
+const branch = [parent, child]
+noteTurnError(parent, failure)
+noteTurnError(child, workerFailure)
+let detailReads = 0, traceReads = 0, updates = 0
+store.taskDetail = async () => { detailReads++; return buildTaskDetail(branch, []) }
+store.robotTrace = async (_, id) => { traceReads++; return readRobotTrace(branch, id) }
+store.hud = { ...store.hud, tasks: [buildTaskDetail(branch, []).summary] }
+await render(h(TaskProgress, { taskId: 'chat', onUpdate: () => { updates++ } }),
+  h(SessionModal, { sessionId: 'chat', taskId: 'chat', onClose: noop, onOpenAudience: noop }))
+const progressText = () => $('.office-task-progress > .agent-text')?.textContent
+const warning = () => $('.work-content .work-warning')?.textContent
+const calls = () => [detailReads, traceReads, updates].join()
+const languages = ['de', 'ar', 'zh-TW', 'he', 'fr', 'en', 'ar']
+const before = calls()
+for (const code of languages) {
+  await change(code)
+  assert(progressText() === expected() && warning() === expected(), 'marked task status')
+  assert($('.work-goal .agent-text').textContent === failure.error, 'same-text goal')
+}
+assert(before === calls(), 'switch reloaded task or signalled progress')
+await click('.work-nav-robot')
+const opened = calls()
+for (const code of languages) {
+  await change(code)
+  assert(warning() === mainNoticeText(code, 'listRead', original), 'marked assignment')
+  assert($('.work-instruction .agent-text').textContent === workerFailure.error, 'same-text instruction')
+}
+assert(opened === calls(), 'switch reloaded trace')
+const refresh = async () => {
+  const prior = detailReads
+  emit({ type: 'turn_completed' })
+  for (let i = 0; i < 50 && detailReads < prior + 2; i++) await new Promise(resolve => setTimeout(resolve, 20))
+  await wait()
+  assert(detailReads >= prior + 2, 'both readers refreshed')
+}
+for (const record of branch) {
+  noteTurnError(record)
+  record.status = 'idle'
+  record.lastError = null
+}
+parent.messages.push({ id: 'done', role: 'assistant', text: 'Result', blocks: [], createdAt: now })
+await refresh()
+await change('ja')
+assert(!warning() && progressText() === 'Result', 'clear both projections after retry')
+parent.lastError = mainNotice
+child.lastError = 'External · ' + original
+parent.status = child.status = 'error'
+await refresh()
+for (const code of ['en', 'fa', 'zh-CN']) {
+  await change(code)
+  assert(progressText() === mainNotice && warning() === child.lastError, 'unmarked diagnostic')
+}
+await click('.work-nav button:first-child')
+assert(warning() === mainNotice, 'unmarked task overview')
+
+// Live native mirrors also supply a notice through the verified trace.
+// Keep their original blocks and controls independent of trace hydration.
+const mirror = withNativeErrorNotice({
+  id: 'inline', title: original, source: 'native', status: 'errored', error: failure.error,
+  blocks: [{ type: 'text', id: 'raw', text: failure.error }, question]
+}, failure.mainNotice)
+parent.messages.push({ ...message, subagents: [mirror] })
+let unknown = false
+store.robotTrace = async (_, id) => {
+  traceReads++
+  const trace = await readRobotTrace(branch, id)
+  return unknown ? { ...trace, errorNotice: 'IIPark_unknown_enError: ignored' } : trace
+}
+const inline = () => render(h(WorkMessage, { sessionId: 'chat', chatId: 'chat', answer: receive, message: {
+  ...message, subagents: [structuredClone(mirror)]
+} }))
+await inline()
+await click('.work-child-toggle')
+const nativeReads = traceReads
+for (const code of languages) {
+  await change(code)
+  assert($('.work-child-body .danger').textContent === expected(), 'inline notice')
+  assert($('.work-child-body .work-narration').textContent === failure.error, 'native model text')
+  assert($('.work-child-body .composer input'), 'original question controls')
+}
+assert(traceReads === nativeReads, 'switch reloaded native trace')
+// Simulate a future companion unknown to this renderer.
+unknown = true
+mirror.error = original
+mirror.blocks = []
+await inline()
+await change('ur')
+assert($('.work-child-body .danger').textContent === original, 'unknown companion')
+unknown = false
+mirror.error = null
+mirror.status = 'completed'
+await inline()
+await change('ar')
+assert(!$('.work-child-body .danger'), 'inline retry')
+
+// A plug-in and a model can reuse application text, including a complete IPC
+// marker. Only app-owned titles change, even in an already expanded group.
+const hook = { type: 'tool_call', id: 'hook', name: 'hookPrompt', kind: 'hookPrompt',
+  status: 'completed', ...toolHeading({ label: 'hook' }) }
+const plugin = { type: 'tool_call', id: 'plugin', name: 'fixture', kind: 'mcp', status: 'completed',
+  title: hook.title, input: original, output: mainNotice, structuredOutput: JSON.stringify({ value: original }) }
+const search = { type: 'tool_call', id: 'web', name: 'webSearch', kind: 'webSearch', status: 'completed',
+  ...toolHeading({ template: 'adapter.tool.webSearch', detail: original }) }
+const tools = [hook, { ...hook, id: 'hook2' }, plugin, { ...plugin, id: 'plugin2', title: mainNotice },
+  search, { ...hook, id: 'changed', title: original }, { type: 'text', id: 'model', text: mainNotice }]
+const beforeTools = JSON.stringify(tools)
+await render(h(WorkBlocks, { blocks: tools }))
+for (const el of document.querySelectorAll('.work-tools > summary')) el.click()
+await click('.work-tool > summary')
+const titles = () => [...document.querySelectorAll('.work-tool-line > span, .work-tool > summary > span')].map(el => el.textContent)
+for (const { code } of SUPPORTED_LOCALES) {
+  await change(code)
+  const label = mainNoticeText(code, 'hook')
+  assert(JSON.stringify(titles()) === JSON.stringify([label, label, plugin.title, mainNotice,
+    tMain('adapter.tool.webSearch', { detail: original }, code), original]), 'tool titles')
+  assert($('.work-tool-line > span').title === label && $('.work-tool-line > svg').getAttribute('aria-label') === t('work.extension'), 'localized tooltip and icon')
+  assert($('.work-tools[open] > summary').textContent.includes(t('work.extension')), 'tool group')
+  const panels = document.querySelectorAll('.work-tool[open] .agent-code')
+  assert(panels.length === 3 && panels[0].textContent.includes(original) && panels[1].textContent.includes(mainNotice)
+    && panels[2].textContent.includes(original), 'expanded tool input and output')
+  assert($('.work-narration').textContent === mainNotice, 'model text containing a marker')
+}
+assert(JSON.stringify(tools) === beforeTools, 'original tool blocks')
+
+const payload = JSON.stringify({ request: mainNotice })
+await render(h(WorkBlocks, { blocks: [{ ...plugin, title: payload, input: undefined, output: undefined, structuredOutput: undefined }] }))
+await click('.work-tool > summary')
+for (const code of ['he', 'it']) {
+  await change(code)
+  assert($('.work-tool > summary > span').textContent === t('work.mcp') && $('.work-command').textContent.includes(mainNotice), 'JSON title as input')
+}
+
+// Office media failures carry a separate notice on an ordinary text block.
+async function checkMediaPreviewFailure() {
+  const { mainNotice: errorNotice } = uiFailure('mediaPreview')
+  const fallback = 'Media preview unavailable.'
+  const blocks = [
+    { id: 'media', type: 'text', text: fallback, errorNotice },
+    { id: 'model', type: 'text', text: fallback },
+    { id: 'literal', type: 'text', text: errorNotice },
+    { id: 'unknown', type: 'text', text: '无法预览此媒体。', errorNotice: 'IIPark_unknown_enError: ignored' },
+    { id: 'invalid', type: 'text', text: original, errorNotice: errorNotice + ' extra' },
+    { id: 'thought', type: 'thinking', text: fallback, done: true, summary: true }
+  ]
+  const before = JSON.stringify(blocks)
+  await render(h(WorkBlocks, { blocks }))
+  for (const { code } of SUPPORTED_LOCALES) {
+    await change(code)
+    const rows = document.querySelectorAll('.work-narration .agent-text')
+    assert(rows.length === blocks.length && rows[0].textContent === mainNoticeText(code, 'mediaPreview'), 'media failure notice')
+    assert(blocks.slice(1).every((block, i) => rows[i + 1].textContent === block.text), 'media fallback and original text')
+  }
+  assert(JSON.stringify(blocks) === before, 'media text records changed')
+}
+await checkMediaPreviewFailure()
+
+// Simulate the same failed images in compact and full work histories. The
+// prompt and provider diagnostics may contain the exact system wording.
+const images = ['imageLimit', 'imageMissing'].map(key => {
+  const { error, mainNotice } = uiFailure(key)
+  return { id: key, type: 'generated_image', status: 'failed', description: error, error, errorNotice: mainNotice }
+})
+const external = [images[0].error, images[1].errorNotice, original].map((error, i) => ({
+  id: 'external' + i, type: 'generated_image', status: 'failed', purpose: 'view', error,
+  errorNotice: i === 2 ? 'IIPark_unknown_enError: ignored' : undefined
+}))
+const errors = () => [...document.querySelectorAll('.work-blocks small.danger')].map(el => el.textContent)
+const history = [...images, ...external]
+const snapshot = JSON.stringify(history)
+await render(h(WorkBlocks, { blocks: history, compactImages: true }))
+for (const { code, dir } of SUPPORTED_LOCALES) {
+  await change(code)
+  assert(getComputedStyle($('.work-blocks')).direction === dir, 'history direction')
+  const expectedErrors = [...images.map(image => mainNoticeText(code, image.id)), ...external.map(image => image.error)]
+  assert(JSON.stringify(errors()) === JSON.stringify(expectedErrors), 'image errors')
+  assert(images.every((image, i) => document.querySelectorAll('.work-blocks .agent-text')[i].textContent === image.description), 'image prompt')
+  assert($('.work-blocks .work-byline').textContent.includes(t('common.failed')), 'image status')
+}
+assert(JSON.stringify(history) === snapshot, 'original media blocks')
+for (const status of ['running', 'completed']) {
+  await render(h(WorkBlocks, { blocks: images.map(image => ({ ...image, status })) }))
+  await change(status === 'running' ? 'ar' : 'zh-TW')
+  assert(!errors().length, 'stale image error on retry')
+}
+// Hold the detail request open to exercise the HUD fallback, then restore
+// detail with an identical user-authored status that must take precedence.
+const projection = new CompanyRuntimeProjectionBase({ spaceKey: 'fixture', emit: noop })
+const row = { id: 'fallback', employeeChatBotId: 'bot', spaceKey: 'fixture', title: original,
+  messages: [], queuedMessages: [], status: 'running', updatedAt: now }
+const sync = () => projection.syncBotSessions([row], ['bot'], false)
+sync()
+let finishDetail, fallbackUpdates = 0
+store.taskDetail = () => new Promise(resolve => { finishDetail = resolve })
+const showSummary = async (heading, kind = 'hookPrompt') => {
+  projection.onAgentEvent({ type: 'tool_call_started', sessionId: row.id, messageId: 'reply',
+    blockId: 'tool', name: kind, kind, ...heading })
+  const immediate = projection.getTasks()[0]
+  sync()
+  const tasks = projection.getTasks()
+  assert(JSON.stringify(immediate.labelNotice) === JSON.stringify(tasks[0].labelNotice), 'tool marker after sync')
+  store.hud = { ...store.hud, tasks }
+  await render(h(TaskProgress, { taskId: row.id, onUpdate: () => { fallbackUpdates++ } }))
+  return tasks[0]
+}
+try {
+  const heading = toolHeading({ label: 'hook' })
+  await showSummary(heading)
+  const baseline = fallbackUpdates
+  for (const code of languages) {
+    await change(code)
+    assert(progressText() === mainNoticeText(code, 'hook'), 'tool fallback while detail pending')
+  }
+  assert(fallbackUpdates === baseline, 'language signalled new tool activity')
+  for (const detail of ['Bearer fictional0123456789012345', 'x'.repeat(48)]) {
+    const source = toolHeading({ template: 'adapter.tool.webSearch', detail })
+    const safe = await showSummary(source, 'webSearch')
+    assert(!safe.labelNotice && !safe.label.includes(detail) && !JSON.stringify(safe).includes(detail), 'unsafe title metadata')
+    if (detail.startsWith('Bearer')) assert(safe.label.includes('[REDACTED'), 'redacted label')
+    for (const code of ['de', 'ar']) {
+      await change(code)
+      assert(progressText() === safe.label, 'redacted or truncated label')
+    }
+  }
+  await showSummary(heading)
+  const replacement = await showSummary({ title: heading.title }, 'dynamicToolCall')
+  await change('fr')
+  assert(!replacement.labelNotice && progressText() === heading.title, 'stale tool marker')
+  const summary = await showSummary(heading)
+  finishDetail({ summary, robots: [], timeline: [], statusText: heading.title })
+  await change('he')
+  assert(progressText() === heading.title, 'detail retains same-text status')
+} finally {
+  projection.dispose()
+}
+// No approval bridge. Only display synthetic records, including a resolved
+// copy of the same card and unmarked options with identical text and IDs.
+async function checkApprovalCards() {
+  const en = (key, value) => mainNoticeText('en', key, value)
+  const notice = (key, value) => mainErrorName(key, 'en') + ': ' + en(key, value)
+  const raw = { type: 'approval', id: 'card', approvalId: 'opaque:approval', status: 'pending',
+    title: en('agyApprove'), summary: en('approveSummary'), options: [
+      { optionId: 'allow_once', kind: 'allow_once', label: en('allowOnce'), description: en('approveSummary') },
+      { optionId: 'session-id', kind: 'allow_always', label: en('allowSession') },
+      { optionId: 'deny-id', kind: 'reject_once', label: en('deny') }
+    ] }
+  const marked = { ...raw, titleNotice: notice('agyApprove'), summaryNotice: notice('approveSummary'),
+    options: raw.options.map((o, i) => ({ ...o, labelNotice: notice(['allowOnce', 'allowSession', 'deny'][i]),
+      ...(i === 0 && { descriptionNotice: notice('approveSummary') }) })) }
+  const command = 'echo ' + original
+  const filePath = '/fixture/plan.md'
+  const form = { ...raw, command, filePath, form: { fields: [
+    { name: 'draft', type: 'string', label: raw.title, description: raw.summary },
+    { name: 'selected', type: 'array', label: original, options: [{ label: en('deny'), value: 'opaque' }] }
+  ] }, options: [{ ...raw.options[0], label: '今回のみ許可' }, marked.options[2]] }
+  const ask = { ...question, title: raw.title, question: raw.summary, options: [raw.options[2]].map(({ label }) => ({
+    label, optionId: 'deny-id', description: raw.summary })) }
+  const option = { optionId: 'opt-1', label: en('numberedOption', 1), description: en('codexPreference') }
+  const supplied = { ...question, id: 'raw', questionId: 'external', allowMultiple: false,
+    title: en('codexConfirm'), question: en('codexPreference'), options: [option] }
+  const generated = { ...supplied, id: 'default', questionId: 'builtin', titleNotice: notice('codexConfirm'),
+    summaryNotice: notice('codexPreference'), options: [{ ...option, labelNotice: notice('numberedOption', 1) }] }
+  const cards = { pending: marked, approved: { ...marked, status: 'approved' }, denied: { ...marked, status: 'denied' },
+    external: raw, form, ask, supplied, generated, plan: { ...raw, summary: original, options: [{ ...raw.options[0], label: original }] },
+    answered: { ...ask, status: 'answered', chosenOptionId: 'deny-id', options: [{ ...ask.options[0], labelNotice: notice('deny') }] },
+    literal: { ...ask, status: 'answered', answerText: notice('deny') } }
+  const snapshot = JSON.stringify(cards)
+  const projection = new CompanyRuntimeProjectionBase({ spaceKey: 'fixture', emit: noop })
+  projection.syncBotSessions([{ ...session, status: 'waiting_approval', title: original, queuedMessages: [], updatedAt: now,
+    messages: [{ ...message, blocks: [marked, generated, supplied] }] }], ['bot'], false)
+  const queue = projection.getQueue()
+  projection.dispose()
+  const request = queue.find(entry => entry.promptId === generated.questionId)
+  assert(request?.titleNotice === generated.titleNotice && request.summaryNotice === generated.summaryNotice &&
+    request.prompt.options[0].labelNotice === generated.options[0].labelNotice, 'projected question notices')
+  // A standalone queue entry has no nested prompt to supply its heading or body.
+  const standalone = { ...request, id: 'standalone', prompt: undefined, promptId: undefined }
+  let submissions = 0
+  await change('en')
+  await render(h('main', null, h(OfficeQueue, { queue: [...queue, standalone], roster: [member], onSelect: noop, onClose: noop, onOpenTask: noop }),
+    ...Object.entries(cards).map(([id, prompt]) => h('div', { id, key: id },
+      h(WorkPrompt, { prompt, answer: () => { submissions++ } })))))
+  const draft = $('#form .work-form input[type=text]')
+  await input(draft, original)
+  await click('#form .work-form input[type=checkbox]')
+  await input($('#ask .composer input'), original)
+  const heading = id => $('#' + id + ' .work-byline strong').textContent
+  const summaryText = id => $('#' + id + ' .work-prompt > .agent-text').textContent
+  const choices = id => [...document.querySelectorAll('#' + id + ' .work-options button')].map(el => el.textContent)
+  const queueRow = (topic, context) => [...document.querySelectorAll('.office-request')].some(row =>
+    row.querySelector('.office-request-topic').textContent === topic && row.title.includes(topic) &&
+    row.querySelector('.office-request-info > small')?.textContent === context)
+  for (const code of ['ja', 'ar', ...SUPPORTED_LOCALES.map(l => l.code), 'en']) {
+    await change(code)
+    const title = mainNoticeText(code, 'agyApprove')
+    const body = mainNoticeText(code, 'approveSummary')
+    const labels = ['allowOnce', 'allowSession', 'deny'].map(key => mainNoticeText(code, key))
+    for (const id of ['pending', 'approved', 'denied']) {
+      assert(heading(id) === title && summaryText(id) === body, 'marked approval ' + id)
+    }
+    assert($('#approved .resolved').textContent.endsWith(t('chat.approved')) &&
+      $('#denied .resolved').textContent.endsWith(t('chat.rejected')), 'approval outcomes')
+    assert(choices('pending').join('|') === [labels[0] + body, ...labels.slice(1)].join('|'), 'marked choices')
+    const confirm = mainNoticeText(code, 'codexConfirm')
+    const preference = mainNoticeText(code, 'codexPreference')
+    assert(queueRow(body, title) && queueRow(preference, confirm) && queueRow(confirm, preference) &&
+      queueRow(supplied.question, supplied.title), 'queue title, topic and tooltip')
+    assert(heading('generated') === confirm && summaryText('generated') === preference &&
+      choices('generated')[0] === mainNoticeText(code, 'numberedOption', 1) + option.description, 'question with literal description')
+    assert(heading('supplied') === supplied.title && summaryText('supplied') === supplied.question &&
+      choices('supplied')[0] === option.label + option.description, 'same-text external question')
+    assert(['external', 'form', 'ask'].every(id => heading(id) === raw.title && summaryText(id) === raw.summary), 'external same-text card')
+    assert(choices('external').every((text, i) => text === raw.options[i].label + (raw.options[i].description || '')), 'unmarked choices')
+    assert(choices('form')[0] === '今回のみ許可' + raw.summary && choices('form')[1] === labels[2], 'mixed form choices')
+    assert(draft === $('#form .work-form input[type=text]') && draft.value === original && $('#form input[type=checkbox]').checked &&
+      $('#ask .composer input').value === original, 'open approval drafts')
+    assert($('#form .agent-code').textContent.includes(command) && $('#form code').closest('.work-prompt').textContent.includes(filePath), 'command and path')
+    assert(summaryText('plan') === original && choices('plan')[0].startsWith(original), 'plan content')
+    assert($('#answered .resolved').textContent.endsWith(labels[2]) && $('#literal .resolved').textContent.endsWith(notice('deny')), 'chosen label vs typed response')
+  }
+  const workItem = { ...item, status: 'needs_you', questions: [generated, supplied] }
+  store.taskDetail = async () => ({ summary, workItems: [workItem], robots: [], timeline: [] })
+  await render(h(SessionModal, { sessionId: 'chat', taskId: 'task', fromAudience: false, onClose: noop, onOpenAudience: noop }))
+  for (const code of ['ja', 'ar', 'en']) {
+    await change(code)
+    const rows = document.querySelectorAll('.work-question')
+    assert(rows.length === 2 && rows[0].textContent === mainNoticeText(code, 'codexPreference') &&
+      rows[1].textContent === supplied.question, 'work item question provenance')
+  }
+  assert(JSON.stringify(cards) === snapshot && !submissions, 'approval data, action IDs or behavior changed')
+}
+await checkApprovalCards()
+report('PASS · 26 locales · queue, task, approval, draft, worker, tool, delivery, session, events, RTL, projections, retry, media, HUD')
+</script>

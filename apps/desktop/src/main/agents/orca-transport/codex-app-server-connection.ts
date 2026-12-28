@@ -1,6 +1,6 @@
 import { uiError } from '../../ui-error.js'
 import { isAbsolute } from 'node:path'
-import { agentExecutable, childEnvironment } from '../agent-environment.js'
+import { agentExecutable, childEnvironment, localCodexLogin } from '../agent-environment.js'
 // Orca 1.4.321 · src/main/codex/app-server/codex-app-server-connection.ts · MIT (ORCA-LICENSE)
 // Direct local connection. The campus owns the child, without Orca's desktop daemon or relay.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -30,10 +30,12 @@ export class OrcaCodexConnection {
   private nextRequestId = 1
   private terminalError?: Error
   private closing = false
+  private readonly readLocalLogin: ReturnType<typeof localCodexLogin>
 
   constructor(launch: Launch) {
     const { command, args, cwd } = launch
     const env = childEnvironment(launch.env, 'codex', true)
+    this.readLocalLogin = localCodexLogin(env)
     if (!env.HOME || !env.CODEX_HOME) throw uiError('codexHome', new Error('缺少园区独立账号目录'))
     if (!isAbsolute(cwd)) throw new Error('代理工作目录必须为绝对路径')
     const child = this.child = spawn(agentExecutable(command, env), args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
@@ -52,6 +54,14 @@ export class OrcaCodexConnection {
       handlers: {
         onNotification: (method, params) => launch.onNotification({ method, params }),
         onServerRequest: request => {
+          if (request.method === 'account/chatgptAuthTokens/refresh' && this.readLocalLogin) {
+            try {
+              respond({ id: request.id, result: this.readLocalLogin() })
+            } catch {
+              respond({ id: request.id, error: { code: -32603, message: 'Local Codex sign-in unavailable' } })
+            }
+            return
+          }
           if (!launch.onRequest) {
             respond({ id: request.id, error: { code: -32601, message: 'Unsupported request' } })
             return
@@ -91,6 +101,12 @@ export class OrcaCodexConnection {
 
   get isAlive(): boolean {
     return !this.closing && !this.terminalError && this.child.stdin.writable
+  }
+
+  async useLocalLogin(timeoutMs: number): Promise<void> {
+    if (this.readLocalLogin) {
+      await this.request('account/login/start', { type: 'chatgptAuthTokens', ...this.readLocalLogin() }, timeoutMs)
+    }
   }
 
   private sendLine(payload: Record<string, unknown>): void {

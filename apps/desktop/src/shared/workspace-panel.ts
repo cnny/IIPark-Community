@@ -35,7 +35,6 @@ export interface WorkspaceHistory {
 }
 
 export interface WorkspacePreview extends FilePreviewResult {
-  mainNotice?: string
   /** Local media stream, or base URL for document assets. Never use as a top-level navigation. */
   url?: string
   mimeType?: string

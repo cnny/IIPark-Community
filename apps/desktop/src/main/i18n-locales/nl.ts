@@ -134,7 +134,7 @@ export const nl: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "De chat is samengevat zodat je verder kunt gaan.",
   "engine.emptyMessage": "Een bericht mag niet leeg zijn",
   "engine.busySend": "Chat bezig. Zet het bericht in de wachtrij of klik eerst op Stoppen.",
-  "engine.providerDisabled": "AI-provider ‘{{label}}’ is uitgeschakeld. Schakel deze in bij Voorkeuren → AI-providers of kies linksonder een actieve engine.",
+  "engine.providerDisabled": "‘{{label}}’ is uitgeschakeld. Open ‘Instellingen’, selecteer deze motor onder ‘Andere motoren’ en klik op ‘Inschakelen’.",
   "engine.unsupportedAgent": "Niet-ondersteund agenttype: {{agentType}}",
   "engine.globalInstructionsHeader": "[Algemene persoonlijke instructies]",
   "engine.projectInstructionsHeader": "[Projectinstructies: {{name}}]",

@@ -29,6 +29,7 @@ import {
 import {
   createMockCommands, checkMockSpace, mockCandidateAvatar, mockMeetingFields, mockHireFields, mockHireResult, applyMockPreferences
 } from './edition-mock.js'
+import { meetingLastText } from '../../shared/main-display.js'
 import { recruitmentSummary, type InterviewInput } from './recruitment.js'
 import { interviewInput, interviewPlan } from './edition-secretary.js'
 import { dismissPendingDispatchPlans, dismissSecretaryCard } from './secretary-proposal.js'
@@ -61,6 +62,7 @@ function summarizeMockMeeting(m: Meeting): MeetingSummary {
     messageCount: m.messages.length,
     ...(last ? { lastSpeakerId: last.senderId } : {}),
     ...(last?.mentions.length ? { lastMentions: [...last.mentions] } : {}),
+    ...meetingLastText(last),
     lastText: last ? last.text.slice(0, 120) : '',
     hasConclusion: Boolean(m.conclusion),
     undispatchedActionCount: (m.conclusion?.actionItems ?? []).filter(i => !i.dispatchedTaskId).length,
@@ -73,6 +75,7 @@ function summarizeMockThread(thread: SecretaryThread): SecretaryThreadSummary {
   return {
     id: thread.id,
     title: thread.title,
+    ...(thread.titleKind && { titleKind: thread.titleKind }),
     isEmpty: isEmptySecretaryThread(thread),
     ...(thread.config !== undefined ? { config: thread.config } : {}),
     updatedAt: thread.updatedAt,
@@ -620,7 +623,10 @@ export function createMockCompanyService(
           const thread: SecretaryThread = {
             schemaVersion: COMPANY_SCHEMA,
             id,
-            ...((cmd.action === 'recruit' || !cmd.title?.trim()) && { awaitingFirstReply: true }),
+            ...((cmd.action === 'recruit' || !cmd.title?.trim()) && {
+              awaitingFirstReply: true,
+              titleKind: cmd.action === 'recruit' ? 'interview' : 'new'
+            }),
             title: cmd.action === 'recruit' ? '招聘面试' : cmd.title?.trim() || '新对话',
             ...(config !== undefined ? { config } : {}),
             createdAt: now,

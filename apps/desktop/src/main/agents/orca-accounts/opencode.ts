@@ -1,3 +1,4 @@
+import { uiError } from '../../ui-error.js'
 // Orca 1.4.321 managed-data-accounts/credential-capture.ts (MIT).
 // Validate only the newly created profile. No source user database is imported.
 import type { DatabaseSync } from 'node:sqlite'
@@ -27,14 +28,14 @@ function managedDatabase(file: string) {
   const home = dirname(dirname(dirname(dirname(file))))
   assertProfile(basename(home))
   if (basename(dirname(home)) !== 'opencode' || basename(dirname(dirname(home))) !== 'managed-accounts' ||
-      file !== join(home, '.local', 'share', 'opencode', 'opencode.db')) throw new Error(unsafeAccount)
+      file !== join(home, '.local', 'share', 'opencode', 'opencode.db')) throw uiError('accountOwnership', new Error(unsafeAccount))
   return checkDatabase(file)
 }
 
 function requireRegularFile(path: string): void {
   const stat = managedDatabase(path)
   if (!stat || stat.size > 16 * 1024 * 1024) {
-    throw new Error('Credential capture requires a regular file smaller than 16 MiB.')
+    throw uiError('loginFileLimit', new Error('Credential capture requires a regular file smaller than 16 MiB.'))
   }
 }
 
@@ -42,7 +43,7 @@ function auditOpenCodeCredentials(database: DatabaseSync): string[] {
   database.exec('PRAGMA query_only = ON')
   const sessionTables = ['session', 'session_v2'].filter((name) => tableExists(database, name))
   if (sessionTables.length === 0) {
-    throw new Error('Unsupported OpenCode credential database.')
+    throw uiError('openDatabase', new Error('Unsupported OpenCode credential database.'))
   }
   // Deleted sessions may leave orphan content outside the session tables.
   const conversationTables = [
@@ -65,27 +66,27 @@ function auditOpenCodeCredentials(database: DatabaseSync): string[] {
       continue
     }
     if (database.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) {
-      throw new Error(
+      throw uiError('openIsolated', new Error(
         'Use an isolated OpenCode login directory; importing conversation databases is not supported.'
-      )
+      ))
     }
   }
   const rows = database.prepare('SELECT integration_id, value FROM credential LIMIT 65').all()
   if (rows.length !== 1) {
-    throw new Error('OpenCode login did not save a supported credential.')
+    throw uiError('openUnsupported', new Error('OpenCode login did not save a supported credential.'))
   }
   return rows.map((row) => {
     if (typeof row.integration_id !== 'string' || typeof row.value !== 'string') {
-      throw new Error('Unsupported OpenCode credential database.')
+      throw uiError('openDatabase', new Error('Unsupported OpenCode credential database.'))
     }
     let value: unknown
     try {
       value = JSON.parse(row.value)
     } catch {
-      throw new Error('Unsupported OpenCode credential format.')
+      throw uiError('openFormat', new Error('Unsupported OpenCode credential format.'))
     }
     if (!credential.safeParse(value).success) {
-      throw new Error('Unsupported OpenCode credential format.')
+      throw uiError('openFormat', new Error('Unsupported OpenCode credential format.'))
     }
     return row.integration_id
   })
@@ -113,21 +114,21 @@ export async function editOpenCodeLogin(file: string, integration: string, stage
     requireRegularFile(stagedFile)
     const staging = new DatabaseSync(stagedFile, { readOnly: true })
     try {
-      if (auditOpenCodeCredentials(staging)[0] !== integration) throw new Error('OpenCode 登录服务不匹配。')
+      if (auditOpenCodeCredentials(staging)[0] !== integration) throw uiError('openMismatch', new Error('OpenCode 登录服务不匹配。'))
       const row = staging.prepare('SELECT value FROM credential WHERE integration_id = ?').get(integration)
-      if (typeof row?.value !== 'string') throw new Error('OpenCode 未保存授权。')
+      if (typeof row?.value !== 'string') throw uiError('openMissing', new Error('OpenCode 未保存授权。'))
       value = row.value
     } finally {
       staging.close()
     }
   }
   // An existing profile can be larger than a new, empty sign-in database.
-  if (!managedDatabase(file)) throw new Error('无法确认 OpenCode 账号目录。')
+  if (!managedDatabase(file)) throw uiError('openDirectory', new Error('无法确认 OpenCode 账号目录。'))
   const database = new DatabaseSync(file)
   try {
     if (value !== undefined) {
       const changed = database.prepare('UPDATE credential SET value = ? WHERE integration_id = ?').run(value, integration)
-      if (changed.changes !== 1) throw new Error('未找到原 OpenCode 账号授权。')
+      if (changed.changes !== 1) throw uiError('openOriginal', new Error('未找到原 OpenCode 账号授权。'))
     } else {
       database.prepare('DELETE FROM credential WHERE integration_id = ?').run(integration)
     }

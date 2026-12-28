@@ -1,4 +1,5 @@
 import { getLanguage, t as tr, useLanguage } from '../state/i18n.js'
+import { displayMeetingLastText } from '../../shared/main-display.js'
 import { ChevronRight, Crown, Footprints, Map as MapIcon, MessageCircle, Minus, Monitor } from 'lucide-react'
 import {
   useCallback,
@@ -1310,6 +1311,8 @@ function CampusView({
         return x > margin && x < cam.w - margin && y > 39 * cam.scale + 90 && y < cam.h - 65 &&
           !(surface && coveredAt(surface, w, w.x, w.y - 31))
       }), park, chat, design?.landmarks)
+      const strollTurn = encounter?.turn
+      const strollLine = strollTurn?.line
       speakers.length = 0
       const facing = new Map<string, number>()
       if (briefing) facing.set(SECRETARY_ID, homeRoutes.get(briefing.botId)!.points.at(-1)!.x)
@@ -1318,7 +1321,7 @@ function CampusView({
         speakers.push(a, b)
         facing.set(a.botId, b.x)
         facing.set(b.botId, a.x)
-        a.label = b.label = encounter.turn?.line ? tr('campus.talking') : tr('campus.stopped')
+        a.label = b.label = strollLine ? tr('campus.talking') : tr('campus.stopped')
       }
       if (talkingToBoss && boss && walkers.some(w => w.botId === talkingToBoss)) {
         facing.set(talkingToBoss, boss.x)
@@ -1401,7 +1404,7 @@ function CampusView({
         const side = officeSite.facing === 'right' ? -1 : 1
         if (visitor && (seated || (reporting && !receiving))) visitorHits.current.push({ x, y, taskId: visitor.taskId })
         const peerX = facing.get(person.botId)
-        const turn = encounter?.turn?.speaker === person.botId ? encounter.turn : undefined
+        const turn = strollTurn?.speaker === person.botId ? strollTurn : undefined
         const pose = peerX !== undefined ? 'idle' :
           !arrived ? 'walk' : seated ? 'sit' : 'idle'
         const chat = visitBoss && person.botId === speakerId && atOffice && arrived ? invitation : undefined
@@ -1410,7 +1413,7 @@ function CampusView({
           idle(person.botId) ? parkGreeting(person.botId) : undefined
         const activity = chat?.thinking ? 'thinking'
           : delivering && briefing ? explaining ? 'speaking' : 'listening'
-          : turn?.line ? 'speaking'
+          : turn && strollLine ? 'speaking'
           : encounter?.pair.includes(person.botId) ? 'listening'
           : current ?? (arrived && visitor?.seat === 'boss' ? 'waiting' : undefined)
         drawPerson(ctx, x, y, avatar, beat, chat?.opened || chat?.thinking ? 'idle' : pose,
@@ -2154,15 +2157,15 @@ function CampusView({
       }
       const speech = speechRef.current
       if (speech) {
-        if (speech.hidden !== !encounter?.turn?.line) speech.hidden = !encounter?.turn?.line
-        if (encounter?.turn?.line) {
-          const actor = travelers.get(encounter.turn.speaker)!
+        if (speech.hidden !== !strollLine) speech.hidden = !strollLine
+        if (strollTurn && strollLine) {
+          const actor = travelers.get(strollTurn.speaker)!
           // Keep the tail over the speaker, but clear both faces on a diagonal path.
           const top = Math.min(speakers[0].y, speakers[1].y)
           positionAbove(speech, actor, 8 + (actor.y - top) * cam.scale)
           const name = participants.get(actor.botId)!.name
           if (speech.firstElementChild!.textContent !== name) speech.firstElementChild!.textContent = name
-          if (speech.lastElementChild!.textContent !== encounter.turn.line) speech.lastElementChild!.textContent = encounter.turn.line
+          if (speech.lastElementChild!.textContent !== strollLine) speech.lastElementChild!.textContent = strollLine
         }
       }
       for (const [id, button] of walkNames.current) {
@@ -2691,7 +2694,7 @@ function CampusView({
                 className={`plate${isSelected ? ' active' : ''}`}
                 data-kind="meeting"
                 data-status={m?.status ?? 'idle'}
-                title={m ? `${label} · ${m.title || m.topic}\n${m.lastText}` : label + ' · ' + tr('campus.meetingStart')}
+                title={m ? `${label} · ${m.title || m.topic}\n${displayMeetingLastText(locale, m)}` : label + ' · ' + tr('campus.meetingStart')}
                 onClick={() => onSelectRoom(isSelected ? undefined : pod.roomId)}
               >
                 <b>{label}</b>
@@ -2730,7 +2733,7 @@ function CampusView({
         </button>
       )}
 
-      <div ref={speechRef} className="walk-speech" role="status" hidden><b /><span /></div>
+      <div ref={speechRef} className="walk-speech" role="status" hidden><b dir="auto" /><span dir="auto" /></div>
       {walkingBoss && walkContacts.map(member => (
         <button key={member.botId} className="walk-person" type="button" hidden
           ref={el => {

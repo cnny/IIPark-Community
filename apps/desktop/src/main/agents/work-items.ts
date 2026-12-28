@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { redactSecretsInText } from '@iipark/protocol'
 import { OFFICE_TOOLS, type EmployeeWorkItem } from '../../shared/employees.js'
+import { uiFailure } from '../ui-error.js'
 import type { LocalSession } from '../../shared/types.js'
 
 const text = z.string().trim().min(1)
@@ -88,7 +89,12 @@ export function updateItem(item: EmployeeWorkItem, patch: Partial<EmployeeWorkIt
 export function describeItem(chat: LocalSession, item: EmployeeWorkItem) {
   return { chat_id: chat.id, item_id: item.id, version: item.version, title: item.title, done_means: item.doneMeans,
     status: item.status, accepted_at: item.acceptedAt, archived_at: item.archivedAt, note: item.note, wake_at: item.wakeAt, worker_ids: item.workerIds, links: item.links,
-    asks: item.questions.map(q => ({ id: q.questionId, question: q.question, options: q.options, allow_multiple: !!q.allowMultiple })) }
+    asks: item.questions.map(q => ({
+      id: q.questionId, question: q.question,
+      // Keep renderer-only metadata out of tool results and subsequent model context.
+      options: q.options.map(({ labelNotice, descriptionNotice, ...option }) => option),
+      allow_multiple: !!q.allowMultiple
+    })) }
 }
 
 export function parseItemCommand(input: Record<string, unknown>) {
@@ -178,12 +184,16 @@ export function editWorkItem(
     }
     if (!options.length && ask.recommendation_reason) throw new Error('请先提供选项再说明推荐理由。')
     const id = 'item-ask:' + randomUUID()
+    const reason = ask.recommended ? redactSecretsInText(ask.recommendation_reason!) : undefined
     return { id, questionId: id, type: 'ask_question', status: 'pending', allowFreeText: true,
       allowMultiple: ask.allow_multiple,
       title: item.title, question: redactSecretsInText(ask.question),
       options: options.map((choice, i) => ({
         optionId: String(i + 1), label: redactSecretsInText(choice),
-        ...(ask.recommended === i + 1 && { recommended: true, description: '推荐 · ' + redactSecretsInText(ask.recommendation_reason!) })
+        ...(ask.recommended === i + 1 && reason !== undefined && {
+          recommended: true, description: '推荐 · ' + reason,
+          descriptionNotice: uiFailure('recommendation', reason).mainNotice
+        })
       })) }
   })
   const notify = status === 'done' || (status === 'needs_you' && !questions.length)

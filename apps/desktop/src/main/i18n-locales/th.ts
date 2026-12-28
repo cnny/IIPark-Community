@@ -134,7 +134,7 @@ export const th: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "สรุปประวัติบทสนทนาเพื่อให้สนทนาต่อได้แล้ว",
   "engine.emptyMessage": "ข้อความห้ามว่าง",
   "engine.busySend": "แชตกำลังทำงาน เพิ่มเข้าคิวหรือคลิกหยุดก่อน",
-  "engine.providerDisabled": "ผู้ให้บริการ AI “{{label}}” ปิดอยู่ เปิดในการตั้งค่า → ผู้ให้บริการ AI หรือเลือกเอนจินที่เปิดไว้ด้านซ้ายล่าง",
+  "engine.providerDisabled": "ยังไม่ได้เปิดใช้ “{{label}}” ให้เปิด “การตั้งค่า” เลือกเอนจินนี้ในส่วน “เอนจินอื่น” แล้วคลิก “เปิดใช้”",
   "engine.unsupportedAgent": "ไม่รองรับเอเจนต์ประเภท: {{agentType}}",
   "engine.globalInstructionsHeader": "[คำแนะนำส่วนตัวทั่วไป]",
   "engine.projectInstructionsHeader": "[คำแนะนำเฉพาะโครงการ: {{name}}]",

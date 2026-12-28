@@ -1,5 +1,6 @@
 import type { Translate } from '../../shared/i18n.js'
 import { profileAction } from './editionPeople.js'
+import { workNoticeText } from './WorkTrace.js'
 import { renderFailure, type CommandFailure } from './peopleText.js'
 import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
 import { t, useLanguage } from '../state/i18n.js'
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import type { EscalationItem, RosterEntry } from '../../shared/company.js'
+import type { EscalationItem, RobotTraceEntry, RobotTraceResult, RosterEntry } from '../../shared/company.js'
 import { DEFAULT_CHAT_AUTO_ARCHIVE_DAYS } from '../../shared/employees.js'
 import type { EmployeeChatChange } from '../../shared/iipark-api.js'
 import type { LocalSessionSummary } from '../../shared/types.js'
@@ -360,7 +361,7 @@ export function StudioDrawer({
   onOpenSession,
   onNotify
 }: StudioDrawerProps) {
-  const { intlLocale } = useLanguage()
+  const { intlLocale, locale } = useLanguage()
   const store = useIIParkStore()
   const hud = useIIParkState((s) => s.hud)
   const activity = useSyncExternalStore(store.onEvent, () => employeeActivity(store.actors.get(member.botId)?.activity))
@@ -392,7 +393,33 @@ export function StudioDrawer({
   )
   const robot = detail?.robots.find(r => r.robotId === initialRobotId)
   const assignments = detail?.robots.filter(r => !r.workerRobotId) ?? []
-  const status = detail?.statusText || liveTask?.label || home?.preview
+  const detailStatus = workNoticeText(locale, detail?.statusNotice) ?? detail?.statusText
+  const status = detailStatus || liveTask?.label || home?.preview
+  // TaskDetail only carries a worker summary. Read the selected failure once per
+  // snapshot and discard stale responses when another worker opens or retries.
+  const [failure, setFailure] = useState<{
+    robot: RobotTraceEntry
+    trace: Pick<RobotTraceResult, 'error' | 'errorNotice'>
+  }>()
+  useEffect(() => {
+    if (!selectedTaskId || robot?.state !== 'failed') {
+      setFailure(undefined)
+      return
+    }
+    let active = true
+    void store.robotTrace(selectedTaskId, robot.robotId).then(trace => {
+      if (!active || trace.robotId !== robot.robotId) return
+      const { error, errorNotice } = trace
+      setFailure(error || errorNotice ? { robot, trace: { error, errorNotice } } : undefined)
+    }, () => {
+      // The existing report and task summary remain available when a trace expires.
+      if (active) setFailure(undefined)
+    })
+    return () => { active = false }
+  }, [store, selectedTaskId, robot])
+  const trace = failure && failure.robot === robot ? failure.trace : undefined
+  const robotError = workNoticeText(locale, trace?.errorNotice) ?? trace?.error
+  const robotText = robot?.report || robot?.latestProgress || (!robotError && (detailStatus || detail?.summary.label))
   const pending = home && pendingStatus(home, hud?.queue ?? [])
   const open = (entry: EmployeeConversation) =>
     onOpenChat(member.botId, entry.sessionId)
@@ -496,7 +523,8 @@ export function StudioDrawer({
               </div>
               {robot && <small>{[robot.agentType && engineLabel(robot.agentType), robot.modelId === null ? t('providers.defaultModel') : robot.modelId,
                 robot.readOnly ? t('people.read') : null, robot.branch].filter(Boolean).join(' · ')}</small>}
-              <AgentText text={robot?.report || robot?.latestProgress || detail.statusText || detail.summary.label} />
+              {robotText && <AgentText text={robotText} />}
+              {robotError && <p className="work-warning" dir="auto">{robotError}</p>}
               <button type="button" className="small" onClick={() => onOpenSession(
                 detail.summary.sessionId, detail.summary.taskId, member.name, detail.summary.title, initialRobotId
               )}>{t('people.record')} <ArrowUpRight size={14} /></button>

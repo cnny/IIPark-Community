@@ -174,7 +174,8 @@ export interface SubagentEngineBridge {
   markSubagentSpawnFailed?(
     childSessionId: string,
     error: string,
-    clearWorktree?: boolean
+    clearWorktree?: boolean,
+    mainNotice?: string
   ): Promise<void>
   getModelCatalog(options?: GetModelCatalogOptions): Promise<Record<AgentKind, AgentModelCatalog>>
   getActiveAssistantMessageId(sessionId: string): string | null
@@ -4101,7 +4102,7 @@ export class SubagentMcpServer {
         this.recordEngineFailure(binding.sessionId, engineKind)
         await cleanupUnusedWorktree()
         await this.engine
-          .markSubagentSpawnFailed?.(child.id, errMsg, Boolean(createdWorktree))
+          .markSubagentSpawnFailed?.(child.id, errMsg, Boolean(createdWorktree), sendResult.mainNotice)
           .catch(() => undefined)
         this.engine.mirrorChildSessionToParent(child.id, 'turn_failed', {
           statusOverride: 'errored',

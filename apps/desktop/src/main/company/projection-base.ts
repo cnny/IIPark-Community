@@ -1,3 +1,4 @@
+import { matchesToolPreview, renderToolTitle, type ToolTitleNotice } from '../../shared/main-display.js'
 import { isDeliveryState } from '../../shared/employees.js'
 import { redactSecretsInText } from '@iipark/protocol'
 import {
@@ -91,6 +92,7 @@ function cloneSummary(t: TaskSummary): TaskSummary {
   return {
     ...t,
     mounts: t.mounts.map(m => ({ ...m })),
+    ...(t.labelNotice && { labelNotice: structuredClone(t.labelNotice) }),
     ...(t.progress ? { progress: { ...t.progress } } : {})
   }
 }
@@ -104,7 +106,61 @@ interface SessionOwner {
 interface MicroOverride {
   activity: ActorActivity
   label?: string
+  tool?: {
+    sessionId: string
+    messageId: string
+    blockId: string
+    subagentId?: string
+    notice: ToolTitleNotice
+    seenInSnapshot?: boolean
+  }
   retryAt?: number
+}
+
+function projectedToolNotice(event: Extract<AgentStreamEvent, { type: 'tool_call_started' }>,
+  title: string): ToolTitleNotice | undefined {
+  const notice = event.titleNotice
+  if (!notice || Object.keys(notice).some(key => key !== 'source' && key !== 'parts')) return
+  try {
+    const { source, parts } = notice
+    // Compare the complete original before either projection. A matching
+    // prefix alone cannot establish the identity of a long built-in title.
+    if (renderToolTitle(source, parts) !== event.title) return
+    const preview = { source, parts: structuredClone([...parts]), limit: 80 as const }
+    return matchesToolPreview(title, preview) ? preview : undefined
+  } catch {
+    return
+  }
+}
+
+function applyMicro(summary: TaskSummary, micro: MicroOverride) {
+  summary.activity = micro.activity
+  delete summary.labelNotice
+  if (!micro.label) return
+  summary.label = truncate(micro.label, 40)
+  if (micro.tool && matchesToolPreview(summary.label, micro.tool.notice)) summary.labelNotice = micro.tool.notice
+  else delete micro.tool
+}
+
+// A refreshed session may already have advanced even if the terminal event
+// was missed. A snapshot can invalidate an event but never supply its marker.
+function supersededTool(branch: readonly LocalSession[], micro: MicroOverride): boolean {
+  const tool = micro.tool
+  if (!tool) return false
+  const session = branch.find(row => row.id === tool.sessionId)
+  if (!session) return true
+  const reply = session.messages.at(-1)
+  if (!reply) return !!tool.seenInSnapshot
+  if (reply.id !== tool.messageId || reply.role !== 'assistant') return true
+  const blocks = tool.subagentId && tool.subagentId !== session.subagentMeta?.subagentId
+    ? reply.subagents?.find(agent => agent.id === tool.subagentId)?.blocks : reply.blocks
+  const block = blocks?.find(item => item.id === tool.blockId)
+  if (block?.type !== 'tool_call' || block.status !== 'running' ||
+      block.title !== renderToolTitle(tool.notice.source, tool.notice.parts) ||
+      block.titleNotice?.source !== tool.notice.source || Object.keys(block.titleNotice).length !== 2 ||
+      !shallowEqualJson(block.titleNotice.parts, tool.notice.parts)) return true
+  tool.seenInSnapshot = true
+  return false
 }
 
 interface TurnActivity {
@@ -247,7 +303,9 @@ export class CompanyRuntimeProjectionBase {
         promptId, prompt: structuredClone(prompt),
         kind: 'approval', tone: prompt.type === 'approval' ? 'red' : 'gold',
         botIds: [botId], count: 1, title: prompt.title || session.title,
+        ...(prompt.title && prompt.titleNotice && { titleNotice: prompt.titleNotice }),
         summary: prompt.type === 'approval' ? prompt.summary : prompt.question,
+        ...(prompt.summaryNotice && { summaryNotice: prompt.summaryNotice }),
         since: message.createdAt, updatedAt: message.createdAt
       })
     }
@@ -283,7 +341,7 @@ export class CompanyRuntimeProjectionBase {
   }
 
   public getLiveEvents(taskId: string): TaskDetail['live'] {
-    return (this.liveRings.get(taskId) ?? []).map(item => ({ ...item }))
+    return structuredClone(this.liveRings.get(taskId) ?? [])
   }
 
   public setPresence(visible: boolean): void {
@@ -428,6 +486,11 @@ export class CompanyRuntimeProjectionBase {
         }, emitEvents)
       }
       const summary = chatSummary(branch, robots, this.syncChatPrompts(branch))
+      const prev = this.tasks.get(id)
+      const cached = this.microByTask.get(id)
+      if (prev?.botId !== botId || (cached?.tool && (summary.state !== 'running' || supersededTool(branch, cached)))) {
+        this.microByTask.delete(id)
+      }
       if (summary.state === 'idle' || summary.state === 'cancelled') continue
       if (isDeliveryState(summary.state)) {
         // Ordinary conversation is not a completed work item.
@@ -438,12 +501,8 @@ export class CompanyRuntimeProjectionBase {
         }
         continue
       }
-      const prev = this.tasks.get(id)
       const micro = summary.state === 'running' ? this.microByTask.get(id) : undefined
-      if (micro) {
-        summary.activity = micro.activity
-        if (micro.label) summary.label = truncate(micro.label, 40)
-      }
+      if (micro) applyMicro(summary, micro)
       if (prev && prev.activity === summary.activity && prev.state === summary.state) summary.since = prev.since
       ongoing.set(id, summary)
       if (!shallowEqualJson(prev, summary)) changed.push(cloneSummary(summary))
@@ -506,6 +565,7 @@ export class CompanyRuntimeProjectionBase {
 
   public onEmployeeActivity(botId: string, sessionId: string, event: AgentStreamEvent | null): void {
     if (this.disposed || (event && 'subagentId' in event && event.subagentId)) return
+    if (!event && this.tasks.get(sessionId)?.botId === botId) this.clearToolNotice(sessionId)
     const previous = this.employeeTurns.get(sessionId)
     let update: TurnActivity | undefined
     switch (event?.type) {
@@ -592,8 +652,16 @@ export class CompanyRuntimeProjectionBase {
     const robotId = subId ? `s:${subId}` : undefined
     const task = this.tasks.get(taskId)
     const canApplyMicro = task?.state === 'running'
+    const currentTool = this.microByTask.get(taskId)?.tool
 
     switch (event.type) {
+      case 'turn_preparing':
+      case 'turn_started':
+        if (currentTool && (!subId || currentTool.subagentId === subId)) {
+          this.clearToolNotice(taskId)
+          this.microByTask.delete(taskId)
+        }
+        break
       case 'thinking_delta': {
         if (canApplyMicro) this.setTaskMicro(taskId, botId, { activity: 'thinking' }, ts)
         const ring = this.liveRings.get(taskId)
@@ -608,16 +676,26 @@ export class CompanyRuntimeProjectionBase {
       }
       case 'tool_call_started': {
         const tool = classifyTool(event.name, event.kind)
-        const title = truncate(redactSecretsInText(event.title || event.name), 80)
-        if (canApplyMicro) this.setTaskMicro(taskId, botId, { activity: activityForTool(tool), label: title }, ts)
+        const safeTitle = redactSecretsInText(event.title || event.name)
+        const title = truncate(safeTitle, 80)
+        const titleNotice = projectedToolNotice(event, title)
+        const notice = titleNotice && { ...titleNotice, limit: 40 as const }
+        if (canApplyMicro) this.setTaskMicro(taskId, botId, {
+          activity: activityForTool(tool), label: title,
+          ...(notice && { tool: {
+            sessionId: event.sessionId, messageId: event.messageId, blockId: event.blockId, subagentId: subId, notice
+          } })
+        }, ts)
         if (robotId) {
           const robot = this.robots.get(robotId)
           if (robot && isLiveRobot(robot.state)) this.upsertRobot({ ...robot, tool }, true)
         }
-        this.pushLive(taskId, { at: ts, kind: tool, title, status: 'running', ...(robotId ? { robotId } : {}) })
+        this.pushLive(taskId, { at: ts, kind: tool, title, ...(titleNotice && { titleNotice }), status: 'running', ...(robotId ? { robotId } : {}) })
         break
       }
       case 'tool_call_completed': {
+        if (currentTool && currentTool.sessionId === event.sessionId && currentTool.messageId === event.messageId &&
+            currentTool.blockId === event.blockId && currentTool.subagentId === subId) this.clearToolNotice(taskId)
         const failed = event.status === 'failed' || (event.exitCode != null && event.exitCode !== 0)
         if (this.visible) {
           this.pendingPulses.push({ botId, ...(robotId ? { robotId } : {}), kind: failed ? 'tool_fail' : 'tool_ok', n: 1 })
@@ -652,6 +730,9 @@ export class CompanyRuntimeProjectionBase {
         const agent = event.agent
         const subRobotId = `s:${agent.id}`
         const mapped = subagentRobotState(agent.status)
+        if (currentTool?.subagentId === agent.id && (mapped === 'gone' || !isLiveRobot(mapped))) {
+          this.clearToolNotice(taskId)
+        }
         const existing = this.robots.get(subRobotId)
         if (mapped === 'gone') {
           if (agent.childSessionId) this.subagentSessionOwners.delete(agent.childSessionId)
@@ -723,8 +804,11 @@ export class CompanyRuntimeProjectionBase {
         break
       }
       case 'turn_completed': {
+        if (!currentTool || !subId || currentTool.subagentId === subId) {
+          this.clearToolNotice(taskId)
+          if (event.sessionStatus !== 'waiting_approval') this.microByTask.delete(taskId)
+        }
         if (event.sessionStatus === 'waiting_approval') break
-        this.microByTask.delete(taskId)
         if (robotId) {
           const robot = this.robots.get(robotId)
           if (robot && isLiveRobot(robot.state)) {
@@ -770,18 +854,29 @@ export class CompanyRuntimeProjectionBase {
     }
   }
 
+  private clearToolNotice(taskId: string): void {
+    const micro = this.microByTask.get(taskId)
+    if (micro) delete micro.tool
+    const task = this.tasks.get(taskId)
+    if (!task?.labelNotice) return
+    const next = { ...task }
+    delete next.labelNotice
+    this.upsertTaskLive(next)
+  }
+
   private setTaskMicro(taskId: string, botId: string, micro: MicroOverride, ts: number): void {
     this.microByTask.set(taskId, micro)
     const task = this.tasks.get(taskId)
-    if (task && (task.activity !== micro.activity || micro.label)) {
+    if (task && (task.activity !== micro.activity || micro.label || task.labelNotice)) {
       const nextTask: TaskSummary = {
         ...task,
-        activity: micro.activity,
-        ...(micro.label ? { label: truncate(micro.label, 40) } : {}),
         since: task.activity === micro.activity ? task.since : ts
       }
-      // Keep in-memory task summary live without emitting uncoalesced IPC storms on every delta.
-      this.tasks.set(taskId, nextTask)
+      applyMicro(nextTask, micro)
+      // Tool events do not trigger a session resync. Publish marker changes
+      // immediately while keeping ordinary streaming deltas in memory.
+      if (task.labelNotice || nextTask.labelNotice) this.upsertTaskLive(nextTask)
+      else this.tasks.set(taskId, nextTask)
     }
     // A failed task can surface a wait. Its workers' keystrokes and thoughts never drive the employee.
     if (micro.activity !== 'rate_limited' && micro.activity !== 'blocked') return
@@ -947,5 +1042,7 @@ export class CompanyRuntimeProjectionBase {
     }
     this.clearFrameBuffers()
     this.employeeTurns.clear()
+    this.microByTask.clear()
+    for (const task of this.tasks.values()) delete task.labelNotice
   }
 }

@@ -1,10 +1,12 @@
 import { useLanguage } from '../state/i18n.js'
+import { displayToolTitle } from '../../shared/main-display.js'
 import { ChevronRight } from 'lucide-react'
 import { useLayoutEffect, useState } from 'react'
 import { useIIParkState } from '../state/store.js'
 import { createTimeFormatter } from '../state/logic.js'
 import { STATE_TEXT, stateToneClass, useTaskDetail } from '../state/taskDetail.js'
 import { AgentText } from './AgentText.js'
+import { workNoticeText } from './WorkTrace.js'
 
 const time = createTimeFormatter({
   month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
@@ -16,7 +18,7 @@ export function TaskProgress({ taskId, onFollow, onUpdate }: {
   onFollow: (botId: string, taskId: string) => void
   onUpdate: () => void
 }) {
-  const { t, intlLocale } = useLanguage()
+  const { t, locale, intlLocale } = useLanguage()
   const [expanded, setExpanded] = useState(false)
   const active = useIIParkState(store => store.hud?.tasks.find(t => t.taskId === taskId))
   const recent = useIIParkState(store => store.hud?.recentCompleted.find(t => t.taskId === taskId))
@@ -26,12 +28,15 @@ export function TaskProgress({ taskId, onFollow, onUpdate }: {
   const employee = useIIParkState(store => store.hud?.roster.find(r => r.botId === task?.botId))
   const name = employee?.name ?? task?.botId
   const progress = detail?.robots.find(r => r.state === 'running' && r.latestProgress)?.latestProgress
-  const update = progress || detail?.statusText || task?.label
+  // Language changes redraw the status without signaling a new task update.
+  const notice = progress ? undefined : workNoticeText(locale, detail?.statusNotice)
+  const detailText = progress || detail?.statusText
+  const update = detailText || task?.label
   useLayoutEffect(() => {
     if (active && !expanded) onUpdate()
   }, [update, task?.updatedAt])
 
-  if (!task && !expanded) return <button className="ghost small" type="button" onClick={() => setExpanded(true)}>
+  if (!task && !expanded) return <button className="ghost small work-history" type="button" onClick={() => setExpanded(true)}>
     {t('chat.history')}<ChevronRight size={13} />
   </button>
   if (!task) return detailError
@@ -39,17 +44,21 @@ export function TaskProgress({ taskId, onFollow, onUpdate }: {
     : <small>{t('work.progress')} · {t('common.loading')}</small>
 
   const entries = detail?.timeline ?? []
+  // A notice on the HUD label never applies to a progress report or detail,
+  // even when those texts happen to match the original tool heading.
+  const text = !detailText && task.labelNotice && task.label
+    ? displayToolTitle(locale, { title: task.label, titleNotice: task.labelNotice }) : update
   return <article className="office-task-progress" aria-label={`${name ?? t('providers.employee')} · ${task.title}`}>
     <div className="office-task-heading">
       <strong>{name}</strong>
       <span className={stateToneClass(task.state)}>{STATE_TEXT[task.state]}</span>
       {task.progress && <small><bdi dir="ltr">{task.progress.met.toLocaleString(intlLocale)}/{task.progress.total.toLocaleString(intlLocale)}</bdi></small>}
-      <span title={task.title}>{task.title}</span>
+      <span dir="auto" title={task.title}>{task.title}</span>
       <time dateTime={task.updatedAt}>{time(task.updatedAt)}</time>
       {employee && !employee.retired && <button className="ghost small" type="button"
         onClick={() => onFollow(task.botId, taskId)}>{t('work.openChat')}<ChevronRight size={13} /></button>}
     </div>
-    {update && update !== task.title && <AgentText text={update} />}
+    {notice ? <AgentText text={notice} /> : text && update !== task.title && <AgentText text={text} />}
     {detailError && <div className="inline-error">{detailError}<button type="button" onClick={reloadDetail}>{t('common.retry')}</button></div>}
     {(!active || !!entries.length) && <details open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
       <summary>{t('work.progress')}</summary>

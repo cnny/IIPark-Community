@@ -134,7 +134,7 @@ export const vi: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Đã tóm tắt lịch sử hội thoại để tiếp tục liền mạch.",
   "engine.emptyMessage": "Tin nhắn không được trống",
   "engine.busySend": "Đang trò chuyện. Hãy thêm vào hàng đợi hoặc nhấn Dừng trước",
-  "engine.providerDisabled": "Nhà cung cấp AI “{{label}}” bị tắt. Bật trong Tùy chọn → Nhà cung cấp AI hoặc chọn bộ máy đang bật ở góc dưới bên trái.",
+  "engine.providerDisabled": "“{{label}}” đang tắt. Mở “Cài đặt”, chọn bộ máy này trong mục “Bộ máy khác”, rồi nhấp vào “Bật”.",
   "engine.unsupportedAgent": "Loại tác nhân không hỗ trợ: {{agentType}}",
   "engine.globalInstructionsHeader": "[Chỉ dẫn cá nhân chung]",
   "engine.projectInstructionsHeader": "[Chỉ dẫn riêng cho dự án: {{name}}]",

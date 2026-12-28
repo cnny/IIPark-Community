@@ -1,4 +1,4 @@
-import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { accountLabelText, ipcError, noticeText, useLocalizedError } from '../state/useLocalizedError.js'
 import { useLanguage } from '../state/i18n.js'
 import { Copy, ExternalLink, Settings2, KeyRound, LogIn, Pencil, Save, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -15,7 +15,7 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
   name: string
   enabled: boolean
 }) {
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
   const store = useIIParkStore()
   const api = window.iipark.providers
   const { provider, activeAccountId, accounts, pendingLogin: login } = snapshot
@@ -28,7 +28,8 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
   const [error, setError] = useLocalizedError()
   const [busy, setBusy] = useState(false)
   const [managing, setManaging] = useState(false)
-  const active = accounts.find(account => account.id === activeAccountId)
+  const active = accounts.find(account => account.id === activeAccountId && !account.local)
+  const loginError = noticeText(locale, login?.mainNotice) ?? login?.error
   const credential = usesProviderKey(provider) ? KEY_PROVIDERS[provider] : null
 
   const credentialLabel = provider === 'copilot' ? 'GitHub · ' + t('providers.github')
@@ -41,7 +42,14 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
     try {
       const result = await perform()
       store.updateAccounts(result.state)
-      if (!result.ok) return setError(result.error || (translate => translate('common.accounts') + ' · ' + translate('common.failed')))
+      if (!result.ok) {
+        const { mainNotice, error } = result
+        const pending = result.state.providers[provider]?.pendingLogin
+        // A pending failure can be replaced asynchronously. Don't retain a second copy.
+        if (pending && (mainNotice ? pending.mainNotice === mainNotice : error && pending.error === error)) return
+        return setError((tr, lang) => noticeText(lang, mainNotice) ??
+          (error || tr('common.accounts') + ' · ' + tr('common.failed')))
+      }
       setMode(undefined)
       setManaging(false)
       setCode('')
@@ -77,7 +85,7 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
           void run(() => api.selectAccount({ provider, accountId: accountId || null }))
         }}
         options={[
-          ...accounts.map(a => ({ value: a.id, disabled: a.needsSignIn && (!enabled || a.canReauthenticate === false), label: a.label + (a.planType ? ' · ' + a.planType : '') + (a.needsSignIn ? ' · ' + t('common.needsLogin') : '') })),
+          ...accounts.map(a => ({ value: a.id, disabled: a.needsSignIn && (!enabled || a.canReauthenticate === false), label: accountLabelText(locale, a) + (a.planType ? ' · ' + a.planType : '') + (a.needsSignIn ? ' · ' + t('common.needsLogin') : '') })),
           { value: '', label: t('providers.noAccount') }
         ]} /> : <small>{t('providers.noAccount')}</small>}
       {enabled && <button type="button" className="small accent" disabled={busy}
@@ -95,7 +103,7 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
         <button type="button" className="small ghost" disabled={busy} onClick={() => setMode('remove')}><Trash2 size={15} />{t('common.remove')}</button>
       </div>}
     </div>}
-    {enabled && !login && !mode && accounts.some(account => account.canReauthenticate === false) &&
+    {enabled && !login && !mode && accounts.some(account => !account.local && account.canReauthenticate === false) &&
       <small>{t('providers.reauth')}</small>}
     {login ? <div className="account-auth">
       <strong><KeyRound size={15} /> {login.kind === 'add' ? t('providers.addAccount') : t('providers.relogin')} · {name}</strong>
@@ -118,16 +126,16 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
           .catch(() => setError(translate => translate('providers.copyError')))}><Copy size={15} />{t('providers.copy')}</button>
       </>}
       {enabled && login.userCode && <div>{t('providers.device')} <code>{login.userCode}</code></div>}
-      {login.error ? <div className="inline-error" role="alert">{login.error}</div>
+      {loginError ? <div className="inline-error" role="alert">{loginError}</div>
         : login.acceptsInput && !login.ready ? <input type="password" autoComplete="off" aria-label={credential ? credentialLabel : t('providers.paste')}
             placeholder={credential ? t('providers.pasteKey') : t('providers.paste')} disabled={busy || !enabled} value={code} onChange={e => setCode(e.target.value)} />
         : <small role="status">{login.ready ? t('common.saving') : t('common.signIn') + ' · ' + t('common.waiting')}</small>}
       <div className="account-picker">
-        {login.acceptsInput && !login.ready && !login.error && <button type="button" className="small primary"
-          disabled={busy || !enabled || !code.trim()} onClick={finish}><ShieldCheck size={15} />{credential ? t('providers.verify') : t('common.signIn')}</button>}
+        {login.acceptsInput && !login.ready && !loginError && <button type="button" className="small primary"
+          disabled={busy || !enabled || !code.trim()} onClick={finish}><ShieldCheck size={15} />{credential ? t('providers.verify') : t('providers.finishLogin')}</button>}
         <button type="button" className="small" disabled={login.ready}
           onClick={() => void run(() => api.cancelLogin({ provider, loginSessionId: login.loginSessionId }))}>
-          <X size={15} />{login.error ? t('common.close') : t('common.cancel')}</button>
+          <X size={15} />{loginError ? t('common.close') : t('providers.cancelLogin')}</button>
       </div>
     </div> : mode && <form className="account-picker" onSubmit={e => {
       e.preventDefault()
@@ -140,12 +148,12 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
       if (mode === 'rename' && active) void run(() => api.renameAccount({ provider, accountId: active.id, displayName: label.trim() || null }))
       if (mode === 'remove' && active) void run(() => api.removeAccount({ provider, accountId: active.id }))
     }}>
-      {mode === 'remove' ? <span>{t('providers.deleteAccount', { value: '\u2068' + (active?.label ?? '') + '\u2069' })}</span>
-        : <input aria-label={t('providers.editLabel')} autoFocus value={label} maxLength={80} placeholder={t('providers.editLabel') + ' · ' + t('providers.optional')}
+      {mode === 'remove' ? <span>{t('providers.deleteAccount', { value: '\u2068' + (active ? accountLabelText(locale, active) : '') + '\u2069' })}</span>
+        : <input dir="auto" aria-label={t('providers.editLabel')} autoFocus value={label} maxLength={80} placeholder={t('providers.editLabel') + ' · ' + t('providers.optional')}
             onChange={e => setLabel(e.target.value)} />}
       {mode === 'add' && provider === 'opencode' && <>
-        <input required placeholder={t('providers.service') + ' · github-copilot'} aria-label={t('providers.service')} value={integration} onChange={e => setIntegration(e.target.value)} />
-        <input placeholder={t('providers.method') + ' · ' + t('providers.optional')} aria-label={t('providers.method')} value={method} onChange={e => setMethod(e.target.value)} />
+        <input dir="ltr" required placeholder={t('providers.service') + ' · github-copilot'} aria-label={t('providers.service')} value={integration} onChange={e => setIntegration(e.target.value)} />
+        <input dir="ltr" placeholder={t('providers.method') + ' · ' + t('providers.optional')} aria-label={t('providers.method')} value={method} onChange={e => setMethod(e.target.value)} />
       </>}
       {mode === 'add' && provider === 'workbuddy' && <IIParkSelect aria-label={'CodeBuddy · ' + t('providers.region')}
         value={region} onChange={setRegion} disabled={busy} placeholder={'CodeBuddy · ' + t('providers.region')} options={[

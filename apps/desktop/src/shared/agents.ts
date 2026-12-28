@@ -3,6 +3,7 @@ import type { AgentKind, AgentProvider, DedicatedProvider, EnabledAgents, ModelO
 
 export type ExternalAgent = Exclude<AgentKind, DedicatedProvider>
 export type CliAccountProvider = Exclude<AgentProvider, DedicatedProvider>
+export type LocalStatusProvider = 'claude' | 'copilot' | 'qoder' | 'cursor' | 'kiro'
 
 // These CLIs offer explicit provider credentials without sharing an interactive
 // terminal, system login, or a native credential store with the user's CLI.
@@ -46,6 +47,11 @@ export function hasManagedAccounts(kind: AgentKind): kind is AgentProvider {
 // Codex and Antigravity own distinct adapter, quota and native credential paths.
 export function isDedicatedProvider(kind: AgentKind): kind is DedicatedProvider {
   return kind === 'codex' || kind === 'antigravity'
+}
+
+// These CLIs expose a structured sign-in check without opening a login or a session.
+export function hasLocalAccountStatus(kind: AgentKind): kind is LocalStatusProvider {
+  return kind === 'claude' || kind === 'copilot' || kind === 'qoder' || kind === 'cursor' || kind === 'kiro'
 }
 
 export function agentRecord<T>(value: (kind: AgentKind) => T, enabled?: EnabledAgents): Record<AgentKind, T> {

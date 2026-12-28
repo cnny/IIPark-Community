@@ -1,6 +1,6 @@
 import { useLanguage } from '../state/i18n.js'
+import { approvalDescription, approvalLabel } from '../state/taskDetail.js'
 import type { Translate } from '../../shared/i18n.js'
-import { workMessages } from '../../shared/messages/work.js'
 import { Ban, Check, ShieldCheck, X } from 'lucide-react'
 import { useState } from 'react'
 import type { ApprovalFormField, ApprovalFormValues, ApprovalOption, LocalMessageBlock } from '../../shared/types.js'
@@ -8,16 +8,15 @@ import type { AnswerPrompt } from './WorkTrace.js'
 
 type Request = Extract<LocalMessageBlock, { type: 'approval' }>
 
-// Adapters can also pass descriptive options (e.g. a proposed plan)
-// under the same permission kind. Only localize built-in choices.
+// Permission kinds supply an accessible fallback for otherwise empty buttons.
+// They do not determine whether a provider-supplied label is application copy.
 const choiceKeys = {
   allow_once: 'work.allowOnce', allow_always: 'work.allowSession',
   reject_once: 'work.deny', reject_always: 'work.alwaysDeny'
 } as const
 
-export function approvalLabel(option: ApprovalOption, t: Translate) {
-  const key = choiceKeys[option.kind]
-  return key && Object.values(workMessages[key]).includes(option.label) ? t(key) : option.label
+export function approvalActionName(kind: ApprovalOption['kind'], t: Translate) {
+  return t(choiceKeys[kind])
 }
 
 export function ApprovalIcon({ kind }: Pick<ApprovalOption, 'kind'>) {
@@ -29,14 +28,14 @@ function Field({ field, name }: { field: ApprovalFormField; name: string }) {
   const { t } = useLanguage()
   const [preview, setPreview] = useState<string>()
   const { label, type, format, required, options, min, max } = field
-  const caption = <>{label}{required && <span className="gold"> *</span>}</>
+  const caption = <><bdi>{label}</bdi>{required && <span className="gold"> *</span>}</>
   const hint = field.description && <small>{field.description}</small>
   if (type === 'array') return <fieldset>
     <legend>{caption}</legend>
     {hint}
     <div className="work-options">{options?.map((o, i) => <label key={i}>
       <input name={name} type="checkbox" value={i} />
-      <span>{o.label}{o.preview && <pre>{o.preview}</pre>}</span>
+      <span><bdi>{o.label}</bdi>{o.preview && <pre>{o.preview}</pre>}</span>
     </label>)}</div>
   </fieldset>
   const numeric = type === 'integer' || type === 'number'
@@ -58,7 +57,7 @@ function Field({ field, name }: { field: ApprovalFormField; name: string }) {
 }
 
 export function ApprovalForm({ prompt, answer, busy }: { prompt: Request; answer: AnswerPrompt; busy?: boolean }) {
-  const { t, intlLocale } = useLanguage()
+  const { t, intlLocale, locale } = useLanguage()
   const [error, setError] = useState<{ label: string; key: 'work.min' | 'work.max'; count: number }>()
   const fields = prompt.form!.fields
   const accept = (form: HTMLFormElement, id: string) => {
@@ -70,8 +69,8 @@ export function ApprovalForm({ prompt, answer, busy }: { prompt: Request; answer
       const value = entries[0]
       if (field.type === 'array') {
         if (!entries.length && !field.required) continue
-        if (entries.length < (field.min ?? 0)) return setError({ label: field.label, key: 'work.min', count: field.min! })
-        if (entries.length > (field.max ?? Infinity)) return setError({ label: field.label, key: 'work.max', count: field.max! })
+        if (field.min != null && entries.length < field.min) return setError({ label: field.label, key: 'work.min', count: field.min })
+        if (field.max != null && entries.length > field.max) return setError({ label: field.label, key: 'work.max', count: field.max })
         values[field.name] = entries.map(index => field.options![Number(index)]!.value)
       } else if (value) {
         values[field.name] = field.type === 'boolean' ? value === 'true'
@@ -86,10 +85,15 @@ export function ApprovalForm({ prompt, answer, busy }: { prompt: Request; answer
   return <form className="work-form" autoComplete="off" onSubmit={e => e.preventDefault()} onChange={() => setError(undefined)}>
     {fields.map((field, i) => <Field key={field.name} field={field} name={'field' + i} />)}
     {error && <small className="danger" role="alert"><bdi>{error.label}</bdi> · {t(error.key, { n: error.count.toLocaleString(intlLocale) })}</small>}
-    <div className="work-options">{prompt.options.map(o => <button type="button" key={o.optionId}
-      data-kind={o.kind} className="small" disabled={busy} onClick={e => o.kind === 'allow_once'
-        ? accept(e.currentTarget.form!, o.optionId) : answer(prompt, o.optionId)}>
-      <ApprovalIcon kind={o.kind} />{o.kind === 'allow_once' ? t('work.submitAllow') : approvalLabel(o, t)}
-    </button>)}</div>
+    <div className="work-options">{prompt.options.map(o => {
+      const label = approvalLabel(o, locale)
+      const description = approvalDescription(o, locale)
+      return <button type="button" key={o.optionId}
+        aria-label={label ? undefined : o.kind === 'allow_once' ? t('work.submitAllow') : approvalActionName(o.kind, t)}
+        data-kind={o.kind} className="small" disabled={busy} onClick={e => o.kind === 'allow_once'
+          ? accept(e.currentTarget.form!, o.optionId) : answer(prompt, o.optionId)}>
+        <ApprovalIcon kind={o.kind} /><span>{label}{description && <small>{description}</small>}</span>
+      </button>
+    })}</div>
   </form>
 }

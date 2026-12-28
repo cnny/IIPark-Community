@@ -1,5 +1,5 @@
 import { displaySecretaryNotice } from '../../shared/main-display.js'
-import { commandError, commandErrors, personaLabel } from './peopleText.js'
+import { commandError, commandErrors, dispatchFailureText, personaLabel, secretaryTitle } from './peopleText.js'
 import { confirmation, InterviewActions, preview, proposalInfo, type SecretaryExtras } from './editionProposal.js'
 import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
 import { getLanguage, t as tr, useLanguage } from '../state/i18n.js'
@@ -71,8 +71,8 @@ export interface SecretaryModalProps extends SecretaryExtras {
 }
 
 const DEFAULT_SUGGESTIONS = [
-  { name: 'plan', icon: ListChecks, get label() { return tr('people.prioritize') }, prompt: '先梳理当前项目的待办与优先级，建议最合适的员工跟进' },
-  { name: 'hire', icon: UserRoundPlus, get label() { return tr('people.assess') }, prompt: '帮我评估下是否需要新招一位专职工程师来分担当前负载' }
+  { name: 'plan', icon: ListChecks, get label() { return tr('people.prioritize') }, makeDraft: () => tr('people.planDraft') },
+  { name: 'hire', icon: UserRoundPlus, get label() { return tr('people.assess') }, makeDraft: () => tr('people.hireDraft') }
 ]
 
 const greetings: Record<SecretaryPresetId, string> = {
@@ -457,7 +457,7 @@ export function SecretaryModal({
         const target = roster.find((r) => r.botId === parsed.botId)
         onNotify({ kind: 'dispatch', get text() { return tr('people.sent') + ' · ' + (target?.name ?? parsed.botId) } })
       } else if (sent.errors?.length) {
-        setError(commandErrors(sent.errors))
+        setError(commandErrors(sent.errors, sent.errorNotices))
       }
       return clearDraft
     } catch (err) {
@@ -608,7 +608,7 @@ export function SecretaryModal({
           return [card.action.kind === 'hire_proposal' && tr('people.hired'), tr('common.interrupted'),
             interrupted.toLocaleString(getLanguage().intlLocale), tr('app.chat')].filter(Boolean).join(' · ')
         } })
-        if (res.errors?.length) setError(commandErrors(res.errors))
+        if (res.errors?.length) setError(commandErrors(res.errors, res.errorNotices))
       } else if (res.card?.status === 'confirmed') {
         if (card.action.kind === 'meeting_proposal') {
           const action = card.action
@@ -623,7 +623,7 @@ export function SecretaryModal({
         )
         if (card.action.kind === 'hire_proposal' && !res.taskIds?.length) onClose()
       } else if (res.errors?.length) {
-        setError(commandErrors(res.errors))
+        setError(commandErrors(res.errors, res.errorNotices))
       }
     } catch (err) {
       if (card.action.kind === 'dispatch_plan') await loadThread(activeThreadId)
@@ -823,7 +823,7 @@ export function SecretaryModal({
             </h3>
             <AgentText text={directAction.goal} />
             {card.result?.errors?.[0] && (
-              <small className="danger">{tr('common.failed') + ' · ' + tr('people.reason')} · {commandError(locale, card.result.errors[0])}</small>
+              <small className="danger">{tr('common.failed') + ' · ' + tr('people.reason')} · {commandError(locale, card.result.errors[0], card.result.errorNotices?.[0])}</small>
             )}
             <div className="proposal-footer">
               <button
@@ -918,7 +918,7 @@ export function SecretaryModal({
                     {renderMountEditor(row.item.mounts, locked, mounts => update({ mounts }))}
                   </div>
                 )}
-                {row.error && <small className="session-error">{tr('campus.dispatch') + ' · ' + tr('common.failed')} · {commandError(locale, row.error)}</small>}
+                {row.error && <small className="session-error">{tr('campus.dispatch') + ' · ' + tr('common.failed')} · {commandError(locale, row.error, card.result?.items?.[idx]?.mainNotice)}</small>}
               </div>
             )
           })}
@@ -1134,7 +1134,7 @@ export function SecretaryModal({
               (nextMounts) => updateHireDraft(card, { thenMounts: nextMounts })
             )}
             {card.result?.errors?.[0] && (
-              <div style={{ fontSize: 12, color: '#ffa497' }}>{tr('people.firstTask') + ' · ' + tr('common.failed')} · {commandError(locale, card.result.errors[0])}</div>
+              <div style={{ fontSize: 12, color: '#ffa497' }}>{tr('people.firstTask') + ' · ' + tr('common.failed')} · {commandError(locale, card.result.errors[0], card.result.errorNotices?.[0])}</div>
             )}
           </div>
         )}
@@ -1252,8 +1252,7 @@ export function SecretaryModal({
               }}>
                 {threads.map((t, idx) => {
                   const isActive = t.id === activeThreadId
-                  const title = thread?.id === t.id && thread.awaitingFirstReply
-                    ? tr(thread.recruitment ? 'campus.interview' : 'people.newChat') : t.title
+                  const title = secretaryTitle(t, tr)
                   const hasUnread = !isActive && replies.get(t.id)?.unread
                   const lastBlank = threads.length === 1 && t.isEmpty
                   return (
@@ -1350,6 +1349,7 @@ export function SecretaryModal({
                 </div>
               ) : (
                 thread.messages.map((msg) => {
+                  const failure = dispatchFailureText(msg, tr, locale)
                   const shouldShowCard =
                     msg.cardId !== undefined && latestCardMsgMap.get(msg.cardId) === msg.id
                   const card = shouldShowCard && msg.cardId ? cardById.get(msg.cardId) : undefined
@@ -1369,7 +1369,7 @@ export function SecretaryModal({
                         <div className="speech">
                           <strong>{secretary?.name ?? '林汐'}</strong>
                           <div style={{ flex: 1, minWidth: 0 }}>
-                            {msg.text && <AgentText text={msg.text} />}
+                            {failure ? <div style={{ whiteSpace: 'pre-wrap' }}>{failure}</div> : msg.text && <AgentText text={msg.text} />}
                             {msg.response && <WorkBlocks blocks={msg.response.blocks} sessionId={msg.response.id} />}
                             {msg.questions && msg.questions.length > 0 && (
                               <div className="proposal-questions" role="group" aria-label={tr('common.pending')}>
@@ -1402,7 +1402,7 @@ export function SecretaryModal({
                             margin: '8px 0'
                           }}
                         >
-                          {msg.role === 'system' ? displaySecretaryNotice(locale, msg) : msg.text}
+                          {failure ?? (msg.role === 'system' ? displaySecretaryNotice(locale, msg) : msg.text)}
                         </div>
                       )}
                       {card && renderDispatch(card)}
@@ -1485,9 +1485,9 @@ export function SecretaryModal({
 
             {thread && !thread.messages.length && !thread.cards.length && !draft && (
               <div className="suggestions quick-prompts">
-                {DEFAULT_SUGGESTIONS.map(({ name, icon: Icon, label, prompt }) => (
+                {DEFAULT_SUGGESTIONS.map(({ name, icon: Icon, label, makeDraft }) => (
                   <button key={name} type="button" disabled={busy} title={label}
-                    onClick={() => fillPrompt(prompt)}>
+                    onClick={() => fillPrompt(makeDraft())}>
                     <Icon size={14} />{label}
                   </button>
                 ))}
@@ -1548,8 +1548,8 @@ export function SecretaryModal({
                 onAttachmentsChange={() => trackerRef.current.reset()}
                 disabled={busy || !thread}
                 placeholder={tr('people.ask', { name: secretary?.name ?? '林汐' }) + ' · ' + directFormat + '…'}
-                commands={DEFAULT_SUGGESTIONS.map(({ name, label, prompt }) => ({
-                  name, label, run: () => fillPrompt(prompt)
+                commands={DEFAULT_SUGGESTIONS.map(({ name, label, makeDraft }) => ({
+                  name, label, run: () => fillPrompt(makeDraft())
                 }))}
               />
             </div>

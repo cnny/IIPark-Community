@@ -79,9 +79,7 @@
   padding: 7px 10px 7px 34px;
 }
 .meeting-search:dir(rtl) input { padding: 7px 34px 7px 10px; }
-.meeting-new .meeting-people svg { margin-left: 0; margin-inline-start: auto; }
 .meeting-new .iipark-dialog-foot { flex-wrap: wrap; }
-.meeting-new .iipark-dialog-foot:dir(rtl) :is(.danger, .iipark-select) { margin-right: 0; margin-left: auto; }
 .meeting-new:is(.meeting-create,.meeting-invite) .meeting-people {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   overflow-y: auto;

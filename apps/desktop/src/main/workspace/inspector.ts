@@ -19,6 +19,7 @@ import type {
 import { isFileLinkPath, type FileLinkAction } from '../../shared/file-link.js'
 import type { SpacePaths } from '../spaces/manager.js'
 import { getMainIntlLocale, tMain } from '../i18n.js'
+import { turnFailure, uiException, uiFailure } from '../ui-error.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -90,13 +91,13 @@ function assertInsideRoot(rootPath: string, relPath = ''): string {
     typeof relPath !== 'string' ||
     relPath.includes('\0')
   ) {
-    throw new Error(tMain('workspace.outsideRoot'))
+    throw uiException('outsideRoot')
   }
   const resolvedRoot = path.resolve(rootPath)
   const resolvedTarget = relPath ? path.resolve(resolvedRoot, relPath) : resolvedRoot
   const relative = path.relative(resolvedRoot, resolvedTarget)
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    throw new Error(tMain('workspace.outsideRoot'))
+    throw uiException('outsideRoot')
   }
   return resolvedTarget
 }
@@ -345,7 +346,7 @@ async function readFilePreview(
     if (workspace) assertInsideRoot(await realpath(workspace.rootPath), actual)
     const name = path.basename(targetPath)
     const s = await stat(actual)
-    if (s.isFile() && s.nlink !== 1) throw new Error(tMain('workspace.outsideRoot'))
+    if (s.isFile() && s.nlink !== 1) throw uiException('outsideRoot')
     if (!s.isFile()) {
       return {
         ok: false,
@@ -353,7 +354,7 @@ async function readFilePreview(
         name,
         kind: 'binary',
         size: 0,
-        error: tMain('workspace.pathIsDirectory')
+        ...uiFailure('pathIsDirectory')
       }
     }
 
@@ -433,7 +434,7 @@ async function readFilePreview(
       name: path.basename(filePath),
       kind: 'binary',
       size: 0,
-      error: err instanceof Error ? err.message : String(err)
+      ...turnFailure(err)
     }
   }
 }

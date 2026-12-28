@@ -274,7 +274,7 @@ async function readUsageApi(provider: 'kimi' | 'cursor', command: string, env: N
     const root = path.resolve(home, env.KIMI_CODE_HOME || '.kimi-code')
     const key = asString(managed?.oauth?.key)
     const token = managed?.oauth?.storage === 'file' && key && /^oauth\/kimi-code(?:-env-[a-f0-9]{16})?$/.test(key)
-      ? await readLogin(home, path.join(root, 'credentials', path.basename(key) + '.json'), 'access_token')
+      ? await readLogin(root, path.join(root, 'credentials', path.basename(key) + '.json'), 'access_token')
       : asString(managed?.apiKey)
     if (!token) return unavailable(provider, 'missing-credentials')
     url = base + '/usages'

@@ -1,5 +1,5 @@
-import { uiError, uiText, subagentLabel, uiFailure, uiException, turnFailure } from '../ui-error.js'
-import { browserActionLabel } from '../../shared/main-display.js'
+import { uiError, promptLabel, promptHeading, subagentTitleParts, toolHeading, type ToolHeading, uiFailure, uiException, turnFailure } from '../ui-error.js'
+import type { ToolTitlePart } from '../../shared/main-display.js'
 import { isolatedSession, prepareSessionOverlay, providerSession, threadContinuation, type SessionOptions } from './edition-session.js'
 import { textDelta } from '../workspace/checkpoints.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -38,7 +38,6 @@ import type {
 } from '../../shared/types.js'
 import { isVisionImageAttachment, resolveVisionImageMime } from '../../shared/attachments.js'
 import {
-  formatComputerToolTitle,
   isComputerServerName,
   parsePrefixedComputerMcpTool,
   resolveCanonicalComputerToolName
@@ -54,7 +53,7 @@ import {
   isSafeAutoApproveIIParkKnowledgeToolCall,
   isSubagentMcpToolName
 } from '../../shared/knowledge-extraction.js'
-import { t, getMainLocale, promptText, tMain, type MainTranslationKey } from '../i18n.js'
+import { t, promptText, tMain, type MainTranslationKey } from '../i18n.js'
 import { AGENT_BINARIES, defaultModelEffort, EFFORT_ORDER } from '../../shared/agents.js'
 import { acpArguments } from './external-agents.js'
 import { acpModelCatalog, applyAcpModel, applyAcpOptions, checkAcpAccess, cursorModelCatalog, isAcpPlanMode, type AcpSessionOptions } from './acp-options.js'
@@ -68,6 +67,7 @@ import { resolveContextWindow3Tier } from './context-window.js'
 import { AcpRpcError } from './orca-acp/acp-errors.js'
 import { AcpAgentConnection } from './orca-acp/acp-agent-connection.js'
 import { acpProcessEnvironment } from './orca-acp/acp-launch.js'
+import { accountWorkingHome, isLocalAccount } from './agent-environment.js'
 import { acpCommandName, acpSessionSlashCommand, escapeAgyContextCommands, isAcpWithheldCommand } from './orca-acp/acp-session-slash-command.js'
 import { fileInside } from './orca-acp/acp-file-mention-links.js'
 import { checkAgyAccount, checkAgyDirectory, checkAgyFile, createAgyOverlay } from './agy-session-storage.js'
@@ -358,6 +358,8 @@ function isQuietChecklistOrFocusTool(nameOrTitle: string | undefined): boolean {
   )
 }
 
+// Only used to route interactive questions. A permission name is always
+// provider text, even when it matches a built-in action in some language.
 function isGenericPermissionOptionLabel(name: string | undefined): boolean {
   if (!name?.trim()) return true
   const normalized = name.trim().toLowerCase().replace(/[\s_-]+/g, ' ')
@@ -1078,7 +1080,7 @@ function formatAgyBrowserToolTitle(
   rawTitle: string | undefined,
   kind: string | undefined,
   rawInput?: Record<string, unknown>
-): string | null {
+): ToolHeading | null {
   const combined = `${rawTitle ?? ''} ${kind ?? ''}`.trim()
   if (!combined) return null
   const lower = combined.toLowerCase()
@@ -1086,16 +1088,13 @@ function formatAgyBrowserToolTitle(
   const toolMatch = /(?:^|[:./\s]|__)browser_([a-z0-9_]+)/i.exec(combined)
   if (!isBrowserServer && !toolMatch) return null
 
-  const locale = getMainLocale()
-  const prefix = uiText('browser')
+  const prefix = { label: 'browser' } as const
   let actionKey = toolMatch?.[1]?.toLowerCase() ?? ''
   if (!actionKey && rawTitle) {
     const afterServer = rawTitle.replace(/^.*iipark[-_]browser(?:__|[.:/\s-]+)?/i, '').trim()
     actionKey = afterServer.replace(/^browser_/i, '').toLowerCase()
   }
-  if (!actionKey) return prefix
-
-  const actionLabel = browserActionLabel(locale, actionKey)
+  if (!actionKey) return toolHeading(prefix)
 
   const url = readFirstString(rawInput, ['url', 'URL'])
   const target = readFirstString(rawInput, ['ref', 'selector'])
@@ -1107,18 +1106,19 @@ function formatAgyBrowserToolTitle(
         : undefined
   if (detail) {
     const shortDetail = detail.length > 48 ? `${detail.slice(0, 48)}…` : detail
-    return `${prefix} · ${actionLabel} (${shortDetail})`
+    return toolHeading(prefix, ' · ', { browser: actionKey }, ' (' + shortDetail + ')')
   }
-  return `${prefix} · ${actionLabel}`
+  return toolHeading(prefix, ' · ', { browser: actionKey })
 }
 
 function formatAgyComputerToolTitleFromIdentity(
   identity: AgyMcpToolIdentity,
   rawInput?: Record<string, unknown>
-): string {
+): ToolHeading {
   const canonical = resolveCanonicalComputerToolName(identity.toolName)
   const appTarget = readFirstString(identity.args ?? rawInput, ['app'])
-  return formatComputerToolTitle(canonical, appTarget, uiText)
+  const app = canonical && appTarget?.trim()
+  return toolHeading({ computer: canonical, ...(app && { app: app.length > 48 ? app.slice(0, 48) + '…' : app }) })
 }
 
 /**
@@ -1566,7 +1566,7 @@ export function extractAgyMcpToolIdentity(
 
 function formatAgyKnowledgeMcpTitle(
   identity: AgyMcpToolIdentity
-): string | null {
+): ToolHeading | null {
   const args = identity.args
   const shorten = (s?: string) => (s ? (s.length > 52 ? `${s.slice(0, 52)}…` : s) : '')
   const queriesFirst = Array.isArray(args?.queries)
@@ -1588,7 +1588,7 @@ function formatAgyKnowledgeMcpTitle(
       ? [scopeVal, tagsPreview].filter(Boolean).join(': ') || undefined
       : identity.serverName === 'iipark-memory' && identity.toolName === 'get_memories'
         ? idsCount > 1
-          ? uiText('count', idsCount)
+          ? { label: 'count' as const, value: idsCount }
           : (Array.isArray(args?.ids) && typeof args.ids[0] === 'string' && args.ids[0].trim()) ||
             readFirstString(args, ['id'])
         : undefined
@@ -1597,25 +1597,24 @@ function formatAgyKnowledgeMcpTitle(
     readFirstString(args, ['title', 'name', 'slug', 'query', 'id', 'action', 'subagent_id']) ??
     queriesFirst
 
-  const formatLabel = (label: string) => {
-    return detail ? `${label} · ${shorten(detail)}` : label
-  }
+  const formatLabel = (...parts: ToolTitlePart[]) =>
+    detail ? toolHeading(...parts, ' · ', typeof detail === 'string' ? shorten(detail) : detail) : toolHeading(...parts)
 
   if (identity.serverName === 'iipark-memory') {
-    if (identity.toolName === 'search_memory') return formatLabel(uiText('searchMemory'))
-    if (identity.toolName === 'list_memory_summaries') return formatLabel(uiText('listMemory'))
-    if (identity.toolName === 'get_memories') return formatLabel(uiText('readMemory'))
-    if (identity.toolName === 'save_memory') return formatLabel(uiText('saveMemory'))
-    if (identity.toolName === 'update_memory') return formatLabel(uiText('updateMemory'))
+    if (identity.toolName === 'search_memory') return formatLabel({ label: 'searchMemory' })
+    if (identity.toolName === 'list_memory_summaries') return formatLabel({ label: 'listMemory' })
+    if (identity.toolName === 'get_memories') return formatLabel({ label: 'readMemory' })
+    if (identity.toolName === 'save_memory') return formatLabel({ label: 'saveMemory' })
+    if (identity.toolName === 'update_memory') return formatLabel({ label: 'updateMemory' })
   }
   if (identity.serverName === 'iipark-skill') {
-    if (identity.toolName === 'search_skill') return formatLabel(uiText('searchSkill'))
-    if (identity.toolName === 'read_skill') return formatLabel(uiText('readSkill'))
-    if (identity.toolName === 'save_skill') return formatLabel(uiText('saveSkill'))
-    if (identity.toolName === 'update_skill') return formatLabel(uiText('updateSkill'))
+    if (identity.toolName === 'search_skill') return formatLabel({ label: 'searchSkill' })
+    if (identity.toolName === 'read_skill') return formatLabel({ label: 'readSkill' })
+    if (identity.toolName === 'save_skill') return formatLabel({ label: 'saveSkill' })
+    if (identity.toolName === 'update_skill') return formatLabel({ label: 'updateSkill' })
   }
   if (identity.serverName === 'iipark-subagent' && isSubagentMcpToolName(identity.toolName)) {
-    return formatLabel(subagentLabel(identity.toolName) ?? identity.toolName)
+    return formatLabel(...subagentTitleParts(identity.toolName) ?? [identity.toolName])
   }
   return null
 }
@@ -1634,6 +1633,14 @@ export function friendlyAgyToolTitle(
   kind: string | undefined,
   rawInput?: Record<string, unknown>
 ): string {
+  return agyToolHeading(rawTitle, kind, rawInput).title
+}
+
+function agyToolHeading(
+  rawTitle: string | undefined,
+  kind: string | undefined,
+  rawInput?: Record<string, unknown>
+): ToolHeading {
   const browserTitle = formatAgyBrowserToolTitle(rawTitle, kind, rawInput)
   if (browserTitle) return browserTitle
 
@@ -1649,9 +1656,7 @@ export function friendlyAgyToolTitle(
     }
     const knowledgeTitle = formatAgyKnowledgeMcpTitle(mcpIdentity)
     if (knowledgeTitle) return knowledgeTitle
-    return tMain('adapter.tool.teamSkill', {
-      detail: shorten(`${mcpIdentity.serverName}:${mcpIdentity.toolName}`)
-    })
+    return toolHeading({ template: 'adapter.tool.teamSkill', detail: shorten(`${mcpIdentity.serverName}:${mcpIdentity.toolName}`) })
   }
 
   const command = readFirstString(rawInput, ['CommandLine', 'command_line', 'command', 'cmd'])
@@ -1662,44 +1667,44 @@ export function friendlyAgyToolTitle(
 
   if (lower.includes('mcp') || lower.includes('skill')) {
     return rawTitle
-      ? tMain('adapter.tool.teamSkill', { detail: shorten(rawTitle) })
-      : tMain('adapter.tool.teamSkillPlain')
+      ? toolHeading({ template: 'adapter.tool.teamSkill', detail: shorten(rawTitle) })
+      : toolHeading({ template: 'adapter.tool.teamSkillPlain' })
   }
   if (command || lower.includes('command') || lower.includes('shell') || lower.includes('execute')) {
     return command
-      ? tMain('adapter.tool.runCommand', { detail: shorten(command) })
-      : rawTitle || tMain('adapter.tool.runCommandPlain')
+      ? toolHeading({ template: 'adapter.tool.runCommand', detail: shorten(command) })
+      : rawTitle ? { title: rawTitle } : toolHeading({ template: 'adapter.tool.runCommandPlain' })
   }
   if (lower.includes('read') || lower.includes('view')) {
     return filePath
-      ? tMain('adapter.tool.readFile', { detail: shorten(filePath) })
-      : rawTitle || tMain('adapter.tool.readFilePlain')
+      ? toolHeading({ template: 'adapter.tool.readFile', detail: shorten(filePath) })
+      : rawTitle ? { title: rawTitle } : toolHeading({ template: 'adapter.tool.readFilePlain' })
   }
   if (lower.includes('edit') || lower.includes('write') || lower.includes('replace')) {
     return filePath
-      ? tMain('adapter.tool.editFile', { detail: shorten(filePath) })
-      : rawTitle || tMain('adapter.tool.editFilePlain')
+      ? toolHeading({ template: 'adapter.tool.editFile', detail: shorten(filePath) })
+      : rawTitle ? { title: rawTitle } : toolHeading({ template: 'adapter.tool.editFilePlain' })
   }
   if (lower.includes('search') || lower.includes('grep') || lower.includes('find')) {
     return query
-      ? tMain('adapter.tool.search', { detail: shorten(query) })
-      : rawTitle || tMain('adapter.tool.searchPlain')
+      ? toolHeading({ template: 'adapter.tool.search', detail: shorten(query) })
+      : rawTitle ? { title: rawTitle } : toolHeading({ template: 'adapter.tool.searchPlain' })
   }
   const toolKey = normalizeAcpToolKey(rawTitle)
   if (toolKey === 'askquestion' || toolKey === 'askuserquestion' || toolKey === 'askuser') {
-    return uiText('question')
+    return toolHeading({ label: 'question' })
   }
   if (toolKey === 'updatesteps' || toolKey === 'todowrite' || toolKey === 'settodolist' || toolKey === 'updatetodos') {
-    return uiText('steps')
+    return toolHeading({ label: 'steps' })
   }
   if (toolKey === 'updatefocus') {
     const focus = readFirstString(rawInput, ['focus'])
     return focus
-      ? uiText('focus', shorten(focus))
-      : uiText('status')
+      ? toolHeading({ label: 'focus', value: shorten(focus) })
+      : toolHeading({ label: 'status' })
   }
 
-  return rawTitle || kind || tMain('adapter.tool.genericPlain')
+  return rawTitle || kind ? { title: rawTitle || kind! } : toolHeading({ template: 'adapter.tool.genericPlain' })
 }
 
 function countDiffLines(diff?: string): { additions: number; deletions: number } {
@@ -2362,7 +2367,7 @@ export class AcpAgentAdapter implements AgentAdapter {
     const env = await acpProcessEnvironment(this.resolveExtraEnv())
     if (fingerprint !== this.currentEnvFingerprint()) throw new Error('ACP account changed before quota')
     const cwd = env.TMPDIR
-    if (!cwd || cwd !== path.join(env.HOME!, '.tmp')) throw new Error('Invalid ACP temporary directory')
+    if (!cwd || cwd !== path.join(accountWorkingHome(env)!, '.tmp')) throw new Error('Invalid ACP temporary directory')
     checkAgyDirectory(cwd)
     const args = acpArguments(this.kind, this.getSettings?.())
     if (isolation) args.push('--gemini-dir', isolation.baseGeminiDir, '--app-data-dir', isolation.agyAppDataDirName)
@@ -2457,7 +2462,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       const initialized = await probe.request<{
         agentInfo?: { version?: string }
         agentCapabilities?: { auth?: { status?: object }; sessionCapabilities?: { delete?: object } }
-        authMethods?: { id: string }[]
+        authMethods?: { id: string; type?: string }[]
       }>(
         'initialize',
         this.initializeParams(),
@@ -2467,10 +2472,11 @@ export class AcpAgentAdapter implements AgentAdapter {
       const auth = this.kind !== 'antigravity' && initialized?.agentCapabilities?.auth?.status
         ? await probe.request<{ state: string }>('auth/status', {}, 5_000).catch(() => ({ state: 'unknown' }))
         : null
-      // Hermes also advertises terminal setup when signed out. Only the
-      // managed runtime provider indicates that its credentials resolved.
+      // Hermes resolves the local profile's configured provider itself. The
+      // independently added profile still requires its selected backend.
       if (this.kind === 'hermes' && !auth &&
-          !initialized.authMethods?.some(method => method.id === env.HERMES_INFERENCE_PROVIDER)) {
+          !initialized.authMethods?.some(method => (!method.type || method.type === 'agent') &&
+            (isLocalAccount(env) && !env.HERMES_INFERENCE_PROVIDER ? !!method.id : method.id === env.HERMES_INFERENCE_PROVIDER))) {
         this.cachedCatalog = null
         return {
           catalog: { ...acpModelCatalog('hermes', {}), authStatus: 'unauthenticated', agentVersion },
@@ -2931,7 +2937,7 @@ export class AcpAgentAdapter implements AgentAdapter {
     const rt = await this.ensureRuntime(params)
 
     if (rt.activeTurn) {
-      throw new Error(tMain('adapter.error.turnInProgress'))
+      throw uiException('turnInProgress')
     }
     if (rt.employeeLocalOnly && this.kind !== 'antigravity' && params.additionalDirectories?.length &&
         !rt.supportsAdditionalDirectories) {
@@ -3254,7 +3260,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       turn.knowledgeExtractionOnly ||
       turn.acpSessionId !== rt.acpSessionId
     ) {
-      throw new Error(tMain('adapter.error.processNotRunning'))
+      throw uiException('processNotRunning')
     }
     const acpSessionId = turn.acpSessionId
     const prompt = await buildAcpPromptBlocks({
@@ -3273,7 +3279,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       tracker.isAborted() ||
       tracker.inFlight.size === 0
     ) {
-      throw new Error(tMain('adapter.error.processNotRunning'))
+      throw uiException('processNotRunning')
     }
 
     const predecessor = tracker.latest
@@ -3299,7 +3305,7 @@ export class AcpAgentAdapter implements AgentAdapter {
             allowResourceLinks: false
           })
           if (!rt.client.isAlive || rt.activeTurn !== turn || tracker.isAborted()) {
-            throw new Error(tMain('adapter.error.processNotRunning'))
+            throw uiException('processNotRunning')
           }
           return (await rt.client.request(
             'session/prompt',
@@ -3332,13 +3338,13 @@ export class AcpAgentAdapter implements AgentAdapter {
           resolve(result)
         }
 
-        abortListener = () => finish({ rejected: new Error(tMain('adapter.error.processNotRunning')) })
+        abortListener = () => finish({ rejected: uiException('processNotRunning') })
         tracker.abortWaiters.add(abortListener)
 
         void entry.promise.then((res) => {
           if (res.ok) {
             if (tracker.isAborted() || res.res?.stopReason === 'cancelled') {
-              finish({ rejected: new Error(tMain('adapter.error.processNotRunning')) })
+              finish({ rejected: uiException('processNotRunning') })
             } else {
               finish('accepted')
             }
@@ -3796,7 +3802,7 @@ export class AcpAgentAdapter implements AgentAdapter {
     }
 
     if (existing) {
-      if (existing.activeTurn || existing.initializing) throw new Error(tMain('adapter.error.turnInProgress'))
+      if (existing.activeTurn || existing.initializing) throw uiException('turnInProgress')
       await this.closeSession(params.sessionId)
     }
 
@@ -4138,7 +4144,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       'session/new', sessionParams, 20_000
     )
     if (!created?.sessionId) {
-      if (this.kind === 'antigravity') throw new Error(tMain('adapter.error.agyNoSessionId'))
+      if (this.kind === 'antigravity') throw uiException('agyNoSessionId')
       const name = agentName(this.kind)
       throw uiError('acpSession', new Error(`${name}: missing ACP sessionId`), name)
     }
@@ -4607,11 +4613,12 @@ export class AcpAgentAdapter implements AgentAdapter {
         if (tool) (tool.mediaIds ??= new Set()).add(id)
         return
       }
+      const failure = uiFailure('imageMissing')
       turn.callbacks.onEvent({
         type: 'image_generation', sessionId: rt.sessionId, messageId: owner?.messageId ?? turn.messageId,
         subagentId: owner?.id,
         block: { type: 'generated_image', id, description, status: 'failed',
-          error: uiText('imageMissing') }
+          error: failure.error, errorNotice: failure.mainNotice }
       })
     }
   }
@@ -5320,6 +5327,7 @@ export class AcpAgentAdapter implements AgentAdapter {
                   asyncItemId: toolCallId,
                   questionId,
                   title: q.header || defaultTitle,
+                  ...(!q.header && this.kind === 'antigravity' && { titleNotice: uiFailure('agyConfirm').mainNotice }),
                   question: q.question,
                   options: q.options,
                   allowFreeText: true,
@@ -5374,12 +5382,12 @@ export class AcpAgentAdapter implements AgentAdapter {
           ? extractAgyMcpToolIdentity(rawTitle, rawInput)
           : null)
       const kiroTool = this.kind === 'kiro' ? kiroMcpTitle(updateMeta) : undefined
-      const title = kiroTool ||
+      const { title, titleNotice } = (kiroTool && { title: kiroTool, titleNotice: undefined }) ||
         (mcpIdentity && formatAgyKnowledgeMcpTitle(mcpIdentity)) ||
         (mcpIdentity && isComputerServerName(mcpIdentity.serverName)
           ? formatAgyComputerToolTitleFromIdentity(mcpIdentity, rawInput)
           : null) ||
-        friendlyAgyToolTitle(rawTitle ?? rawToolName, rawKind, rawInput)
+        agyToolHeading(rawTitle ?? rawToolName, rawKind, rawInput)
       const resolvedToolName =
         mcpIdentity?.canonicalName ||
         rawToolName ||
@@ -5404,6 +5412,7 @@ export class AcpAgentAdapter implements AgentAdapter {
           blockId: toolCallId,
           name: resolvedToolName,
           title,
+          ...(titleNotice && { titleNotice }),
           kind: resolvedKind,
           input: inputText
         })
@@ -5732,7 +5741,7 @@ export class AcpAgentAdapter implements AgentAdapter {
     question: string,
     options: AskQuestionOption[],
     childTarget?: AcpSubagentState | null,
-    config?: { allowMultiple?: boolean; allowFreeText?: boolean }
+    config?: { allowMultiple?: boolean; allowFreeText?: boolean; titleNotice?: string; summaryNotice?: string }
   ): Promise<AcpQuestionResponse> {
     if (childTarget?.status.toLowerCase() === 'cancelled') {
       return Promise.resolve({ outcome: { outcome: 'cancelled' } })
@@ -5774,7 +5783,9 @@ export class AcpAgentAdapter implements AgentAdapter {
           questionId,
           ...subagentFields,
           title,
+          ...(config?.titleNotice && { titleNotice: config.titleNotice }),
           question,
+          ...(config?.summaryNotice && { summaryNotice: config.summaryNotice }),
           options,
           allowFreeText,
           ...(allowMultiple ? { allowMultiple: true } : {}),
@@ -5984,8 +5995,8 @@ export class AcpAgentAdapter implements AgentAdapter {
       if (!fields || !messageId) return { action: 'decline' }
       const approvalId = randomUUID()
       const options: ApprovalOption[] = [
-        { optionId: 'allow_once', kind: 'allow_once', label: uiText('submit') },
-        { optionId: 'reject_once', kind: 'reject_once', label: tMain('adapter.approval.deny') }
+        { optionId: 'allow_once', kind: 'allow_once', ...promptLabel('submit') },
+        { optionId: 'reject_once', kind: 'reject_once', ...promptLabel('deny') }
       ]
       const subagentId = childTarget?.id
       if (childTarget) this.closeSubagentActiveThinking(rt, childTarget)
@@ -6090,35 +6101,30 @@ export class AcpAgentAdapter implements AgentAdapter {
       if (hasCustomAnswerOptions && rawOptions.length > 0) {
         const qOptions: AskQuestionOption[] = rawOptions.map((o, idx) => ({
           optionId: String(o.optionId ?? `opt-${idx + 1}`),
-          label: o.name?.trim() || tMain('adapter.optionLabel', { index: idx + 1 }),
+          ...(o.name?.trim() ? { label: o.name } : promptLabel('numberedOption', idx + 1)),
           description: o.description?.trim()
         }))
         const parsedQs = parseStructuredAskQuestions(permRawInput)
-        const title =
+        const providedTitle =
           (parsedQs.length === 1 && parsedQs[0]?.header) ||
           (typeof toolCall.title === 'string' && toolCall.title.trim()
             ? toolCall.title.trim()
-            : this.kind === 'antigravity'
-              ? tMain('adapter.agy.confirmTitle')
-              : agentName(this.kind))
+            : undefined)
+        const fallback = !providedTitle && this.kind === 'antigravity' ? uiFailure('agyConfirm') : undefined
+        const title = providedTitle || fallback?.error || agentName(this.kind)
         // request_permission returns one optionId for the entire prompt.
         // Native multi-field answers travel over elicitation/create instead.
         const questionText =
           parsedQs.map(q => q.question).join('\n\n') ||
           readFirstString(permRawInput, ['question', 'Question', 'prompt', 'message']) ||
-          (Array.isArray(toolCall.content) ? extractTextFromMcpContentArray(toolCall.content) : undefined) ||
-          title
-        const response = await this.askQuestion(rt, title, questionText, qOptions, childTarget)
+          (Array.isArray(toolCall.content) ? extractTextFromMcpContentArray(toolCall.content) : undefined)
+        const response = await this.askQuestion(rt, title, questionText || title, qOptions, childTarget,
+          fallback ? { titleNotice: fallback.mainNotice, ...(!questionText && { summaryNotice: fallback.mainNotice }) } : undefined)
         return response.outcome.outcome === 'selected'
           ? { outcome: { outcome: 'selected', optionId: response.outcome.optionId } }
           : { outcome: { outcome: 'cancelled' } }
       }
     }
-
-    const preserveDescriptiveOptionNames =
-      isPlanExitPermission ||
-      isAskQuestionPermission ||
-      rawOptions.some((o) => !isGenericPermissionOptionLabel(o.name))
 
     const options: ApprovalOption[] =
       rawOptions.length > 0
@@ -6130,32 +6136,19 @@ export class AcpAgentAdapter implements AgentAdapter {
                 : idx === 0
                   ? 'allow_once'
                   : 'reject_once'
-            const defaultLabel =
-              kind === 'allow_once'
-                ? tMain('adapter.approval.allowOnce')
-                : kind === 'allow_always'
-                  ? tMain('adapter.approval.allowAlways')
-                  : kind === 'reject_always'
-                    ? tMain('adapter.approval.rejectAlways')
-                    : tMain('adapter.approval.deny')
-            const label =
-              preserveDescriptiveOptionNames && o.name?.trim() && !isGenericPermissionOptionLabel(o.name)
-                ? o.name.trim()
-                : defaultLabel
-            return {
-              optionId: String(o.optionId ?? kind),
-              label,
-              kind
-            }
+            const copy = o.name?.trim() ? { label: o.name }
+              : promptLabel(kind === 'allow_once' ? 'allowOnce' : kind === 'allow_always'
+                ? 'allowSession' : kind === 'reject_always' ? 'denyAlways' : 'deny')
+            return { optionId: String(o.optionId ?? kind), kind, ...copy }
           })
         : [
-            { optionId: 'allow_once', label: tMain('adapter.approval.allowOnce'), kind: 'allow_once' },
+            { optionId: 'allow_once', ...promptLabel('allowOnce'), kind: 'allow_once' },
             {
               optionId: 'allow_always',
-              label: tMain('adapter.approval.allowAlways'),
+              ...promptLabel('allowSession'),
               kind: 'allow_always'
             },
-            { optionId: 'reject_once', label: tMain('adapter.approval.deny'), kind: 'reject_once' }
+            { optionId: 'reject_once', ...promptLabel('deny'), kind: 'reject_once' }
           ]
 
     // Destructive Option A knowledge calls (action='remove'|'delete') MUST ALWAYS ask the user,
@@ -6219,22 +6212,20 @@ export class AcpAgentAdapter implements AgentAdapter {
           return parts.length > 0 ? parts.join(' · ') : undefined
         })()
       : undefined
-    const title = kiroTool ?? friendlyAgyToolTitle(
-      typeof toolCall.name === 'string' &&
-        extractAgyMcpToolIdentity(toolCall.name, rawInput)
-        ? toolCall.name
-        : typeof toolCall.title === 'string' && toolCall.title.trim()
-          ? toolCall.title
-          : typeof toolCall.name === 'string' && toolCall.name.trim()
-            ? toolCall.name
-            : this.kind === 'antigravity'
-              ? tMain('adapter.agy.approvalTitle')
-              : agentName(this.kind),
-      typeof toolCall.kind === 'string' ? toolCall.kind : undefined,
-      rawInput
-    )
-    const summary = plan || readFirstString(kiroConsent, ['triggeringResource', 'resource']) ||
-      command || filePath || computerTargetSummary || tMain('adapter.approval.defaultSummary')
+    const providedTitle = typeof toolCall.name === 'string' && extractAgyMcpToolIdentity(toolCall.name, rawInput)
+      ? toolCall.name
+      : typeof toolCall.title === 'string' && toolCall.title.trim() ? toolCall.title
+        : typeof toolCall.name === 'string' && toolCall.name.trim() ? toolCall.name : undefined
+    const fallback = !providedTitle && this.kind === 'antigravity' ? uiFailure('agyApprove') : undefined
+    const heading = kiroTool != null ? { title: kiroTool } : promptHeading(agyToolHeading(
+      providedTitle ?? fallback?.error ?? agentName(this.kind),
+      typeof toolCall.kind === 'string' ? toolCall.kind : undefined, rawInput
+    ))
+    const titleNotice = heading.titleNotice ?? (kiroTool == null && fallback && heading.title === fallback.error
+      ? fallback.mainNotice : undefined)
+    const detail = plan || readFirstString(kiroConsent, ['triggeringResource', 'resource']) ||
+      command || filePath || computerTargetSummary
+    const summary = detail || tMain('adapter.approval.defaultSummary')
 
     const messageId = childTarget ? childTarget.messageId : rt.activeTurn?.messageId
     const emit = rt.activeTurn?.callbacks.onEvent ?? rt.onEvent
@@ -6268,8 +6259,10 @@ export class AcpAgentAdapter implements AgentAdapter {
             id: `approval-${approvalId}`,
             approvalId,
             ...subagentFields,
-            title,
+            title: heading.title,
+            ...(titleNotice && { titleNotice }),
             summary,
+            ...(!detail && { summaryNotice: uiFailure('approveSummary').mainNotice }),
             command,
             filePath,
             options,

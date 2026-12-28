@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Secretary draft language test</title>
+<div id="root"></div>
+<output style="position:fixed;top:0;z-index:99999;background:white;color:black"></output>
+<script type="module">
+// Serve through the desktop renderer's development server. No live IPC or provider.
+import { createElement as h } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkProvider, IIParkStore } from '../src/renderer/state/store.js'
+import { getLanguage, languageClient, setLanguage, t } from '../src/renderer/state/i18n.js'
+import { SecretaryModal } from '../src/renderer/components/SecretaryModal.js'
+import { SecretaryReminders } from '../src/renderer/components/SoulToast.js'
+import { SECRETARY_PRESETS } from '../src/shared/company.js'
+
+window.fetch = async () => { throw Error('offline') }
+window.iipark = { company: {} }
+let revision = 0
+languageClient.connect({
+  set: async locale => ({ preference: locale, locale, revision: ++revision }),
+  onChange: () => () => {}
+}, document.documentElement)
+const threads = [
+  { id: 'a', title: '新对话', titleKind: 'new' },
+  { id: 'b', title: 'Interview', titleKind: 'interview' },
+  { id: 'c', title: '新对话', awaitingFirstReply: true },
+  { id: 'd', title: 'Custom 张', titleKind: 'new' }
+].map(thread => ({ ...thread, updatedAt: '2026-01-01T00:00:00Z', openCards: 0, isEmpty: true }))
+const store = new IIParkStore('fixture')
+store.connect = () => () => {}
+store.hud = {
+  threads, secretary: { ...SECRETARY_PRESETS[0], name: '林汐' },
+  roster: [], projects: [], tasks: [], config: { ui: { soundEnabled: false } }
+}
+let reads = 0, sends = 0
+store.command = async ({ action, threadId }) => {
+  if (action !== 'secretary_thread') { sends++; throw Error(action) }
+  reads++
+  return { thread: { ...threads.find(row => row.id === threadId), cards: [], messages: [], linkedTaskIds: [] } }
+}
+const query = selector => document.querySelector(selector)
+const all = selector => [...document.querySelectorAll(selector)]
+const output = query('output')
+const tabs = () => all('#tabs .thread-tab button:first-child')
+const input = () => query('.prompt-wrap textarea')
+// The test may run in a background window where animation frames are suspended.
+const settle = () => new Promise(resolve => setTimeout(resolve, 25))
+const change = async code => { await setLanguage(code); await settle() }
+async function type(value) {
+  const area = input()
+  area.focus()
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, value)
+  area.dispatchEvent(new Event('input', { bubbles: true }))
+  await settle()
+}
+function check(ok, label) {
+  if (!ok) throw Error(getLanguage().locale + ' ' + label)
+}
+async function run() {
+  createRoot(query('#root')).render(h(IIParkProvider, { store },
+    h(SecretaryModal, { onClose() {}, onNotify() {} }),
+    h(SecretaryReminders, { pending: threads.slice(1), reply: { kind: 'reply', threadId: 'a', text: '新对话' }, onDismiss() {} })
+  ))
+  for (let i = 0; i < 80 && !query('.quick-prompts button'); i++) await settle()
+  check(query('.quick-prompts button'), 'initial thread')
+  for (const { code, dir } of getLanguage().languages) {
+    await change(code)
+    output.textContent = code
+    const titles = [t('people.newChat'), t('campus.interview'), '新对话', 'Custom 张']
+    check(document.documentElement.dir === dir, 'direction')
+    const replies = all('.reply-subject')
+    titles.forEach((title, i) => {
+      check(tabs()[i].title === title && tabs()[i].querySelector('span').textContent === title, 'tab ' + i)
+      check(replies[i].textContent === title, 'reminder ' + i)
+    })
+    for (const [i, command] of ['plan', 'hire'].entries()) {
+      await type('')
+      const expected = t('people.' + command + 'Draft')
+      all('.quick-prompts button')[i].click()
+      await settle()
+      check(input().value === expected, command + ' button')
+      await type('/' + command)
+      all('.chat-commands button').find(el => el.querySelector('code').textContent === '/' + command).click()
+      await settle()
+      check(input().value === expected, '/' + command)
+      const edited = expected + '\nملاحظة 用户 {{name}}  '
+      await type(edited)
+      await change(code === 'ar' ? 'en' : 'ar')
+      check(input().value === edited && reads === 1 && sends === 0, 'edited draft')
+      await change(code)
+    }
+  }
+  const original = input().value
+  tabs()[1].click()
+  await settle()
+  await change('he')
+  check(tabs()[0].title === t('people.newChat') && input().value === '', 'inactive tab')
+  await type('Other thread 王')
+  tabs()[0].click()
+  await settle()
+  check(input().value === original && !sends, 'restored draft')
+  output.textContent = 'PASS ' + getLanguage().languages.length
+}
+run().catch(error => { output.textContent = 'FAIL ' + error; throw error })
+</script>

@@ -118,7 +118,7 @@ export const zhTW: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "已將歷史對話濃縮為精簡摘要，以便在全新上下文中無縫接續。",
   "engine.emptyMessage": "訊息內容不能為空",
   "engine.busySend": "對話正在執行中，請加入佇列或先點擊停止",
-  "engine.providerDisabled": "AI 提供者「{{label}}」已在偏好設定中停用。請至「偏好設定 → AI 提供者」啟用，或在左下角選擇器切換至其他已啟用的引擎。",
+  "engine.providerDisabled": "「{{label}}」尚未啟用。請開啟「設定」，在「其他引擎」中選取該引擎，再按一下「啟用」。",
   "engine.unsupportedAgent": "不支援的 Agent 類型：{{agentType}}",
   "engine.globalInstructionsHeader": "[全域個人指令]",
   "engine.projectInstructionsHeader": "[專案專屬指令：{{name}}]",

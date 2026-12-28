@@ -134,7 +134,7 @@ export const fil: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Binuod ang kasaysayan ng usapan para maipagpatuloy ito.",
   "engine.emptyMessage": "Hindi puwedeng walang laman ang mensahe",
   "engine.busySend": "Abala ang chat. Ipila ang mensahe o i-click muna ang Ihinto",
-  "engine.providerDisabled": "Hindi aktibo ang AI provider na “{{label}}”. I-enable sa Mga Kagustuhan → Mga AI provider o pumili ng aktibong makina sa kaliwang ibaba.",
+  "engine.providerDisabled": "Hindi aktibo ang “{{label}}”. Buksan ang “Mga setting”, piliin ang makinang ito sa “Ibang makina”, at i-click ang “Paganahin”.",
   "engine.unsupportedAgent": "Hindi suportadong uri ng ahente: {{agentType}}",
   "engine.globalInstructionsHeader": "[Pangkalahatang personal na tagubilin]",
   "engine.projectInstructionsHeader": "[Mga tagubilin para sa proyekto: {{name}}]",

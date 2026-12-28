@@ -513,7 +513,9 @@ export interface EscalationItem {
   count: number
   blockKey?: string
   title: string
+  titleNotice?: string
   summary: string
+  summaryNotice?: string
   since: string
   updatedAt: string
 }
@@ -625,6 +627,7 @@ export interface TaskSummary {
   state: EmployeeState
   activity: ActorActivity
   label: string
+  labelNotice?: import('./main-display.js').ToolTitleNotice
   tone?: EscalationTone
   progress?: { met: number; total: number }
   robotCount: number
@@ -670,6 +673,8 @@ export interface RobotTraceResult {
   planExplanation?: string
   report?: string
   error?: string
+  /** Only a live application error. Native provider diagnostics are opaque. */
+  errorNotice?: string
 }
 
 export interface TaskDetail {
@@ -679,6 +684,8 @@ export interface TaskDetail {
   summary: TaskSummary
   attachments?: LocalAttachment[]
   statusText: string
+  /** Present only when statusText is the complete, unmodified application error. */
+  statusNotice?: string
   goal: string
   workDir?: string
   mounts: DispatchMountSpec[]
@@ -687,6 +694,7 @@ export interface TaskDetail {
     at: number
     kind: ToolClass | 'thinking' | 'talking' | 'error'
     title: string
+    titleNotice?: import('./main-display.js').ToolTitleNotice
     status?: 'running' | 'completed' | 'failed'
     robotId?: string
   }[]
@@ -806,6 +814,13 @@ export interface SecretaryCardItemReceipt {
   taskId?: string
   status: 'pending' | 'dispatched' | 'failed'
   error?: string
+  mainNotice?: string
+}
+
+export interface SecretaryDispatchErrors {
+  errors?: string[]
+  /** Same positions as errors, not item indexes. Omitted when no error has a display marker. */
+  errorNotices?: (string | null)[]
 }
 
 export interface SecretaryCard {
@@ -814,11 +829,10 @@ export interface SecretaryCard {
   /** Only the owner messages that generated this proposal. Retained across edits and retries. */
   materials?: PromptSelection & { attachments?: LocalAttachment[] }
   status: 'pending' | 'confirmed' | 'dismissed' | 'invalid'
-  result?: {
+  result?: SecretaryDispatchErrors & {
     taskIds: string[]
     botId?: string
     failedIndexes?: number[]
-    errors?: string[]
     items?: SecretaryCardItemReceipt[]
     requestMessageId?: string
     meetingId?: string
@@ -837,6 +851,8 @@ export interface OfficeResponse {
 }
 
 export interface SecretaryMessage extends PromptSelection {
+  /** Display metadata for an app-generated interview failure only. */
+  reasonNotice?: string
   response?: OfficeResponse
   attachments?: LocalAttachment[]
   id: string
@@ -844,6 +860,8 @@ export interface SecretaryMessage extends PromptSelection {
   text: string
   at: string
   cardId?: string
+  /** Snapshot for a built-in direct-dispatch receipt. The card can change on retry. */
+  dispatchFailure?: { targetName: string; error?: string; mainNotice?: string }
   questions?: string[]
 }
 
@@ -868,6 +886,8 @@ export type Recruitment = EditionFields['Recruitment'] & {
 export interface SecretaryThread {
   /** Last explicit pick in this thread. Reusing a blank may change config without changing this choice. */
   modelChoice?: { order: number; config: AgentModelSelection | null }
+  /** Only an explicitly generated placeholder, independent of first-reply scheduling. */
+  titleKind?: 'new' | 'interview'
   awaitingFirstReply?: boolean
   recruitment?: Recruitment
   context?: OfficeConversation
@@ -884,6 +904,7 @@ export interface SecretaryThread {
 }
 
 export interface SecretaryThreadSummary {
+  titleKind?: SecretaryThread['titleKind']
   recruitment?: Pick<Recruitment, 'stage' | 'cardId'> & { name?: string; avatar?: AvatarSpec }
   id: string
   title: string
@@ -934,6 +955,8 @@ export interface MeetingScene extends MeetingSceneFields {
 
 type MeetingMessageFields = EditionFields['MeetingMessage']
 export interface MeetingMessage extends MeetingMessageFields {
+  /** Display metadata for an app-generated pause reason only. */
+  reasonNotice?: string
   /** System entry preserving a concluded round when the meeting reopens. */
   previousConclusion?: true
   body?: MeetingBody
@@ -1022,6 +1045,7 @@ export interface MeetingSummary extends MeetingSummaryFields {
   lastSpeakerId?: string
   lastMentions?: string[]
   lastText: string
+  lastNotice?: import('./main-display.js').MeetingNoticePart[]
   hasConclusion: boolean
   undispatchedActionCount: number
   updatedAt: string
@@ -1246,6 +1270,8 @@ export interface CompanyCommandResult extends CompanyCommandResultFields {
   meeting?: Meeting
   meetings?: MeetingSummary[]
   errors?: string[]
+  /** Secretary dispatch only, aligned with errors. */
+  errorNotices?: SecretaryDispatchErrors['errorNotices']
 }
 
 export interface CompanyDesktopApi {

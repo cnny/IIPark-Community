@@ -34,7 +34,7 @@ function followingRequests(queue: EscalationItem[], selected: EscalationItem) {
 export function AudienceModal({
   selected, onClose, onSelect, onOpenSession, onOpenChat, onNotify
 }: AudienceModalProps) {
-  const { t, intlLocale, dir } = useLanguage()
+  const { t, locale, intlLocale, dir } = useLanguage()
   const store = useIIParkStore()
   const hud = useIIParkState(s => s.hud)
   const queue = hud?.queue ?? []
@@ -158,7 +158,7 @@ export function AudienceModal({
   const subtitle = reportTitle ? name + ' · ' + heading : entry?.sessionTitle
   const options = queue.filter(q => !answered || q.id !== selected.id).map(q => {
     const who = roster.find(r => r.botId === q.botIds[0])
-    const topic = audienceTopic(q)
+    const topic = audienceTopic(q, locale)
     const status = audienceLabel(q)
     const label = [status, who?.name, topic, topic !== q.sessionTitle && q.sessionTitle].filter(Boolean).join(' · ')
     return { value: q.id, label, content: <><span className="session-attention">{status}</span>{label.slice(status.length)}</> }
@@ -198,7 +198,7 @@ export function AudienceModal({
         <div className="audience-following">
           {following ? <>
             <strong><bdi>{name}</bdi> · {t('common.pending')} · {sameEmployee.length.toLocaleString(intlLocale)}</strong>
-            <span>{audienceTopic(following)}</span>
+            <span>{audienceTopic(following, locale)}</span>
           </> : <span>{current?.deliveryItemVersion !== undefined ? t('chat.received') + ' → ' + t('common.done') : t('chat.read') + ' → ' + t('campus.following')}</span>}
           {pendingReport && chatId && current.workItemId && current.deliveryItemVersion !== undefined &&
             <ReviseDeliveryButton sessionId={chatId} disabled={submitting} onSent={finishReport}

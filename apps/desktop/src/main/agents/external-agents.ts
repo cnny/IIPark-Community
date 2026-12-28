@@ -24,7 +24,7 @@ export const EXTERNAL_PROVIDERS = {
     vendor: 'Nous Research',
     docsUrl: 'https://github.com/NousResearch/hermes-agent',
     install: 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash',
-    description: ['通过 Hermes Agent 使用园区独立授权的 OpenAI Codex 账号。', 'Use Hermes Agent with an OpenAI Codex account authorized separately for IIPark.'],
+    description: ['使用 Hermes Agent 的本机账号或在园区添加的账号。', 'Use your local Hermes Agent profile or an account added in IIPark.'],
     hint: ['打开授权链接并输入设备码，完成 Hermes 登录。', 'Open the authorization link and enter the device code to sign in to Hermes.']
   },
   workbuddy: {
@@ -38,14 +38,14 @@ export const EXTERNAL_PROVIDERS = {
     vendor: 'Qoder',
     docsUrl: 'https://docs.qoder.com/cli/acp',
     install: 'npm install -g @qoder-ai/qodercli',
-    description: ['使用在园区登录的 Qoder 账号和模型。', 'Use the Qoder account and models you sign in to through IIPark.'],
+    description: ['使用 Qoder 账号和已授权的模型。', 'Use your Qoder account and its available models.'],
     hint: ['在园区输入 Qoder 个人访问令牌。', 'Enter your Qoder personal access token in IIPark.']
   },
   cursor: {
     vendor: 'Anysphere',
     docsUrl: 'https://cursor.com/blog/cli',
     install: 'curl -fsSL https://cursor.com/install | bash',
-    description: ['通过 Cursor Agent CLI 使用在园区登录的账号和模型。', 'Use Cursor Agent CLI with the account you sign in to through IIPark.'],
+    description: ['通过 Cursor Agent CLI 使用账号和已授权的模型。', 'Use Cursor Agent CLI with your account and its available models.'],
     hint: ['在浏览器中完成 Cursor 登录。', 'Sign in to Cursor in your browser.']
   },
   opencode: {
@@ -66,7 +66,7 @@ export const EXTERNAL_PROVIDERS = {
     vendor: 'Moonshot AI',
     docsUrl: 'https://www.kimi.com/code/docs/kimi-code-cli/reference/kimi-acp',
     install: 'curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash',
-    description: ['通过 Kimi Code CLI 使用园区独立登录的账号、模型和工具。', 'Use Kimi Code CLI with your separate IIPark sign-in.'],
+    description: ['使用 Kimi Code CLI 的本机账号或在园区添加的账号。', 'Use your local Kimi Code CLI profile or an account added in IIPark.'],
     hint: ['在浏览器中选择 Kimi 账号并授权，完成后自动保存到园区。', 'Choose a Kimi account in the browser. IIPark saves it after authorization.']
   },
   kiro: {

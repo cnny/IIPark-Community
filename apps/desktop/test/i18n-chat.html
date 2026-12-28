@@ -13,12 +13,17 @@ import { createElement as h } from 'react'
 import { createRoot } from 'react-dom/client'
 import { IIParkStore, IIParkProvider, ipcMessage } from '../src/renderer/state/store.js'
 import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
+import { useChatSession } from '../src/renderer/state/employeeSession.js'
 import { App } from '../src/renderer/App.js'
 import { SettingsModal } from '../src/renderer/components/SettingsModal.js'
 import { OfficeQueue } from '../src/renderer/components/OfficeQueue.js'
 import { TaskBrowser } from '../src/renderer/components/TaskBrowser.js'
 import { AudienceModal } from '../src/renderer/components/AudienceModal.js'
+import { CampusEnvironmentProvider } from '../src/renderer/campus/environment.js'
+import { MeetingDrawer } from '../src/renderer/components/MeetingDrawer.js'
 import { BossChatModal } from '../src/renderer/components/BossChatModal.js'
+import { ChatImages, contextUsageLabel } from '../src/renderer/components/ChatComposer.js'
+import { MediaPreview } from '../src/renderer/components/ResponsePreview.js'
 import { EmployeeChatModal } from '../src/renderer/components/EmployeeChatModal.js'
 import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
 import { IIPARK_IPC } from '../src/shared/iipark-api.js'
@@ -28,7 +33,8 @@ const notice = source => mainErrorName('listRead', source) + ': ' + mainNoticeTe
 const raw = Error("Error invoking remote method '" + IIPARK_IPC.COMPANY_COMMAND + "': " + notice('zh-CN'))
 const text = notice('pt-BR') // Deliberately identical to an application marker, but from a user.
 const date = '2026-01-01T01:00:00Z'
-const member = { name: value, botId: 'staff', title: 'Demo' }
+const avatar = { v: 1, skin: 1, hair: { style: 'bob', color: 'teal' }, outfit: { style: 'hoodie', color: 'teal' }, accessory: null, hat: null }
+const member = { name: value, botId: 'staff', title: 'Demo', avatar }
 const entry = { id: 'report', sessionId: 'person', botIds: ['staff'], title: value, summary: text, workItemId: 'task', updatedAt: date }
 const session = {
   status: 'idle', title: value, titleSource: 'user', spaceKey: 'mock', agentType: 'codex', updatedAt: date,
@@ -37,8 +43,12 @@ const session = {
   messages: [{ id: 'm1', role: 'user', createdAt: date, blocks: [], text }]
 }
 const boss = { ...session, id: 'boss', bossChat: true }
-const person = { ...session, id: 'person', employeeChatBotId: member.botId, employeeHomeChat: true }
-let reads = 0, sends = 0, revision = 0
+const summary = { ...boss, id: 'background', titleSource: 'default', status: 'error', bossUnread: true }
+let person = { ...session, id: 'person', employeeChatBotId: member.botId, employeeHomeChat: true }
+const side = { ...person, id: 'side', employeeHomeChat: false, titleSource: 'default', messages: [] }
+const listeners = new Set()
+let reads = 0, sends = 0, revision = 0, compactions = 0, focuses = 0, finishSend
+let searches = 0, sentMentions
 const captions = { goal: 'main.goalDescription', review: 'chat.review', plan: 'chat.plan', compact: 'chat.compact', fork: 'chat.fork', mcp: 'chat.mcp' }
 const commands = Object.keys(captions).map(name => ({
   name, agentType: 'codex', kind: name === 'plan' ? 'workflow' : 'rpc', description: 'old caption', inputHint: value
@@ -49,16 +59,28 @@ const skills = [{ slug: 'orchestration', name: 'original', path: 'iipark://skill
 window.fetch = async () => { throw Error('offline') }
 window.iipark = {
   company: {},
+  workspace: { searchFiles: async () => { searches++; return [] } },
   providers: { capabilities: async () => ({ codex: { commands, skills, plugins: [], apps: [], mcpServers: [] } }) },
   sessions: {
-    get: async id => { reads++; return id === 'boss' ? boss : person },
-    list: async () => [boss, person],
+    get: async id => { reads++; return id === 'boss' ? boss : id === 'side' ? side : person },
+    list: async () => [boss, person, side],
+    manageEmployeeChat: async (space, bot, id, change) => {
+      check(id === 'side' && change.action === 'focus', 'side chat action')
+      focuses++
+    },
     listWorkItems: async () => { throw raw },
-    onEvent: () => () => {},
+    onEvent: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    compact: async id => {
+      check(id === 'boss', 'compact session')
+      compactions++
+      return { ok: false, error: notice('pt-BR') }
+    },
     send: async input => {
       sends++
+      sentMentions = input.mentions
       check(input.text === value, 'outgoing text')
-      return sends === 1 ? { ok: false, error: 'legacy', mainNotice: notice('zh-CN') } : { ok: false, error: value }
+      if (sends === 1) return new Promise(resolve => { finishSend = resolve })
+      return { ok: false, error: value }
     }
   }
 }
@@ -98,31 +120,376 @@ async function cycle(run, codes = getLanguage().languages.map(row => row.code)) 
     run(lang, mainNoticeText(code, 'listRead', value))
   }
 }
+async function checkApprovalHeadings() {
+  const en = key => mainNoticeText('en', key)
+  const notice = key => mainErrorName(key, 'en') + ': ' + en(key)
+  const option = { optionId: 'allow', label: en('allowOnce'), description: en('approveSummary') }
+  const pending = { ...entry, kind: 'approval', title: en('agyApprove'), summary: en('approveSummary'),
+    promptId: 'native', prompt: { type: 'approval', approvalId: 'native', status: 'pending',
+      title: en('agyApprove'), titleNotice: notice('agyApprove'), summary: en('approveSummary'),
+      summaryNotice: notice('approveSummary'), options: [{ ...option, kind: 'allow_once',
+        labelNotice: notice('allowOnce'), descriptionNotice: notice('approveSummary') }] } }
+  const external = { ...entry, id: 'external', title: value, summary: text, promptId: 'ask',
+    prompt: { type: 'ask_question', questionId: 'ask', status: 'pending', title: pending.title,
+      question: pending.summary, allowFreeText: true, options: [option] } }
+  const queue = [pending, external]
+  const before = JSON.stringify(queue)
+  store.hud = { config: { ui: {} }, roster: [member], queue, tasks: [] }
+  await render(h(EmployeeChatModal, { member, sessionId: person.id, onClose() {} }), '#chat-request-external input')
+  const field = find('#chat-request-external input')
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value)
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+  const verify = (node, locale) => {
+    const translated = key => mainNoticeText(locale, key)
+    check(node.querySelector('.work-byline strong').textContent === translated('agyApprove'), 'marked title survives same task title')
+    check(node.querySelector('.work-prompt > .agent-text').textContent === translated('approveSummary'), 'marked summary')
+    check(node.querySelector('.work-options button').textContent === translated('allowOnce') + translated('approveSummary'), 'marked option')
+    check(node.textContent.includes(pending.title) && node.textContent.includes(pending.summary), 'unchanged task and plan')
+  }
+  const languages = ['en', 'ja', 'ar', 'zh-CN', 'pt-BR', 'en']
+  await cycle(({ locale }) => {
+    verify(find('#chat-request-report'), locale)
+    const request = find('#chat-request-external')
+    check(request.querySelector('.work-byline strong').textContent === pending.title &&
+      request.querySelector('.work-prompt > .agent-text').textContent === pending.summary &&
+      request.querySelector('.work-options button').textContent === option.label + option.description, 'opaque question and option')
+    check(field.isConnected && field.value === value && request.textContent.includes(text), 'draft and plan preserved')
+  }, languages)
+  let selections = 0
+  const audience = selected => h(AudienceModal, { selected, onSelect() { selections++ }, onClose() {} })
+  await render(audience(pending), '.audience-report .work-prompt')
+  const picker = find('.audience-queue')
+  picker.click()
+  await wait()
+  const list = document.getElementById(picker.getAttribute('aria-controls'))
+  const options = list.querySelectorAll('[role=option]')
+  await cycle(({ locale }) => {
+    verify(find('.audience-report'), locale)
+    check(list.isConnected && options[0].textContent.endsWith(mainNoticeText(locale, 'approveSummary')) &&
+      options[1].textContent.endsWith(pending.summary), 'open queue and identical external question')
+  }, languages)
+  picker.click()
+  const report = { ...entry, id: 'next', title: text }
+  let decisions = 0
+  window.iipark.sessions.respondApproval = async input => {
+    decisions++
+    check(input.approvalId === 'native' && input.decision === 'allow', 'original decision and prompt IDs')
+    store.hud = { ...store.hud, queue: [report] }
+    return { ok: true }
+  }
+  find('.audience-report .work-options button').click()
+  await wait()
+  await cycle(({ locale }) => {
+    check(find('.audience-receipt') && find('.audience-report > .agent-text:last-child')?.textContent ===
+      mainNoticeText(locale, 'approveSummary'), 'answered approval')
+    check(find('.audience-following > span').textContent === text, 'unchanged external report title')
+  }, languages)
+  store.hud = { ...store.hud, queue: [report, pending] }
+  await render(audience(report), '.audience-compose textarea')
+  const draft = input(value)
+  await cycle(({ locale }) => {
+    check(find('.audience-following > span').textContent === mainNoticeText(locale, 'approveSummary'), 'following approval')
+    check(draft.isConnected && draft.value === value, 'open report reply')
+  }, languages)
+  check(!sends && !selections && decisions === 1 && JSON.stringify(queue) === before, 'no repeated decisions or changed requests')
+}
+async function checkMeetingComposer() {
+  const meeting = {
+    id: 'meeting', hostId: member.botId, participantIds: [member.botId], status: 'active', topic: value,
+    projectIds: [], linkedTaskIds: [], activeSpeakerIds: [], queuedSpeakerIds: [], messages: [],
+    speakerContexts: { [member.botId]: { usage: session.usage } }, hopCount: 1, maxAutoHops: 10
+  }
+  let requests = 0
+  store.hud = { config: {}, roster: [member], layout: { rooms: [] }, tasks: [], projects: [], meetings: [meeting],
+    secretary: { id: 'secretary', name: 'S', title: 'Staff', avatar } }
+  store.meetingGet = async () => { requests++; return meeting }
+  store.meetingSend = async () => { requests++; throw Error('unexpected send') }
+  await languageClient.setLanguage('ar')
+  await render(h(CampusEnvironmentProvider, null, h(MeetingDrawer, { meetingId: meeting.id })), '.meeting-controls textarea')
+  const textarea = input('/')
+  const controls = selector => find('.meeting-controls ' + selector)
+  function verify({ t, locale, intlLocale, dir }) {
+    check(controls('textarea') === textarea && textarea.ariaLabel === t('meetings.message') &&
+      textarea.placeholder === t(meeting.status === 'paused' ? 'meetings.continue' : 'meetings.join'), 'meeting labels from caller')
+    const attach = controls('.chat-attach')
+    const send = controls('.chat-tools button.primary')
+    const shortcut = controls('.chat-tools > small')
+    check(attach.ariaLabel === t('chat.add') && attach.title === t('chat.add') &&
+      attach.textContent === t('chat.attachment'), 'meeting attachment label and title')
+    check(send.textContent === t('chat.sendNow') && send.title.includes(t('chat.sendNow')) &&
+      send.title.includes('Enter'), 'meeting send and shortcut')
+    check(shortcut.textContent === 'Shift + Enter ' + t('settings.newline') &&
+      textarea.getAttribute('aria-description').includes(t('settings.newline')), 'meeting newline')
+    const usage = controls('.chat-capacity')
+    const description = contextUsageLabel(session.usage)
+    check(usage.ariaLabel.includes(value) && usage.ariaLabel.includes(description) &&
+      usage.querySelector('span').textContent === usage.ariaLabel, 'speaker and usage tooltip')
+    check(description.includes(t('chat.context')) && description.includes(t('chat.tokens')) &&
+      description.includes((1250).toLocaleString(intlLocale)) && description.includes(t('providers.credits')) &&
+      description.includes((12.5).toLocaleString(intlLocale)), 'context numbers and credits')
+    check(getComputedStyle(send).direction === dir && getComputedStyle(shortcut.querySelector('bdi')).direction === 'ltr', 'meeting bidi')
+    if (locale === 'ar') {
+      check(send.textContent === 'إرسال' && attach.textContent === 'المرفقات' &&
+        shortcut.textContent === 'Shift + Enter سطر جديد' && description.includes('استخدام السياق'), 'Arabic controls')
+      check(!/\p{Script=Han}/u.test([textarea.ariaLabel, textarea.placeholder, attach.title, description].join(' ')), 'Arabic fallback')
+    }
+    check(requests === 1, 'meeting did not reload or submit')
+  }
+  await cycle(lang => {
+    verify(lang)
+    check(find('.round-person').ariaLabel.includes(contextUsageLabel(session.usage)), 'stage usage')
+    const commands = [...document.querySelectorAll('.meeting-controls .chat-commands button')]
+    check(['meetings.pause', 'meetings.summarize'].every(key => commands.some(item => item.title === lang.t(key))),
+      'meeting action labels from caller')
+  }, ['ar', 'zh-CN', 'ar'])
+  const draft = text + '\n' + value
+  input(draft)
+  await wait()
+  find('.meeting-actions button:first-child').click()
+  await wait()
+  await cycle(lang => {
+    verify(lang)
+    check(textarea.value === draft && controls('.chat-tools > small').getClientRects().length, 'record draft and visible shortcut')
+    check(find('.meeting-member').title.includes(contextUsageLabel(session.usage)), 'record member usage')
+  })
+  meeting.status = 'paused'
+  input('/')
+  await cycle(lang => {
+    verify(lang)
+    check([...document.querySelectorAll('.meeting-controls .chat-commands button')].some(item =>
+      item.title === lang.t('meetings.resume')), 'meeting resume label from caller')
+  }, ['ar', 'pt-BR', 'ar'])
+  input(draft)
+  await wait()
+  verify(getLanguage())
+}
+async function checkEventOrder() {
+  const pending = []
+  const api = window.iipark.sessions
+  const get = api.get
+  api.get = id => new Promise((resolve, reject) => pending.push({ id, resolve, reject }))
+  function Active({ id }) {
+    const { native, sessionError, readError } = useChatSession(id, 'boss')
+    return h('div', { id: 'active' }, readError || (native ? sessionError || '' : 'loading'))
+  }
+  const displayed = () => find('#active').textContent
+  const emit = async (type, data = {}) => {
+    for (const receive of listeners) receive({ sessionId: boss.id, type, ...data })
+    await new Promise(requestAnimationFrame)
+    await wait()
+  }
+  const finish = async (diagnostic, id = boss.id) => {
+    check(pending.length === 1 && pending[0].id === id, 'one pending read for ' + id)
+    pending.shift().resolve({ ...boss, id, ...diagnostic })
+    await wait()
+  }
+  const empty = { lastError: null, lastErrorNotice: undefined }
+  const failed = { error: 'fallback', mainNotice: notice('pt-BR') }
+  await render(h(Active, { id: boss.id }), '#active')
+  check(listeners.size === 1 && pending.length === 1, 'single subscription before first read')
+  await emit('queue_updated', failed)
+  check(displayed() === 'loading', 'no unverified failure')
+  await finish({ lastError: 'old', lastErrorNotice: undefined })
+  await cycle((lang, expected) => check(displayed() === expected && pending.length === 1 &&
+    listeners.size === 1, 'event during slow initial read'))
+  await finish({ lastError: 'old', lastErrorNotice: undefined })
+  check(displayed() === mainNoticeText(getLanguage().locale, 'listRead', value), 'event-only queue failure')
+  await emit('usage_updated')
+  await finish({ lastError: text, lastErrorNotice: undefined })
+  check(displayed() === text, 'external snapshot replaces queue notice')
+  await emit('queue_updated', failed)
+  await finish(empty)
+  check(!displayed(), 'cleared snapshot replaces queue notice')
+  await emit('usage_updated')
+  pending.shift().reject(raw)
+  await cycle((lang, expected) => check(displayed() === expected, 'read error'), ['pt-BR', 'ar'])
+  await emit('turn_started')
+  await finish(empty)
+  check(!displayed(), 'successful read clears the previous failure')
+  for (const retry of ['queue_updated', 'turn_preparing', 'turn_started', 'turn_completed']) {
+    await emit('queue_updated', failed)
+    await finish(empty)
+    check(displayed() === mainNoticeText(getLanguage().locale, 'listRead', value), 'queued before ' + retry)
+    await emit(retry)
+    check(!displayed(), 'clear immediately on ' + retry)
+    await finish(empty)
+    check(!displayed(), 'clear after ' + retry)
+  }
+  await emit('turn_failed', failed)
+  await emit('queue_updated', { error: text })
+  await finish({})
+  check(displayed() === text, 'delayed marked snapshot cannot override external event')
+  await finish({})
+  check(displayed() === text, 'unchanged snapshot cannot revive marked error')
+  await emit('queue_updated', failed)
+  await render(h(Active, { id: 'other' }), '#active')
+  check(pending.length === 2 && displayed() === 'loading', 'new session hides old event')
+  pending.shift().resolve(boss)
+  await finish(empty, 'other')
+  await emit('turn_failed', failed)
+  check(!displayed() && !pending.length && listeners.size === 1, 'late result and old session ignored')
+  api.get = get
+}
+// The renderer re-reads a verified snapshot on stream events. The event
+// itself must never be used as a replacement for the conversation body.
+async function checkLiveBlocks() {
+  const title = mainNoticeText('zh-CN', 'hook')
+  const titleNotice = { source: 'zh-CN', parts: [{ label: 'hook' }] }
+  const error = mainNoticeText('pt-BR', 'imageLimit')
+  const errorNotice = mainErrorName('imageLimit', 'pt-BR') + ': ' + error
+  const resource = { kind: 'resource', title: mainNoticeText('zh-CN', 'responseImage') }
+  const imageNotice = mainErrorName('responseImage', 'zh-CN') + ': ' + resource.title
+  const tool = { id: 't', type: 'tool_call', name: 'native', kind: 'mcp', status: 'completed', title }
+  const image = { type: 'generated_image', id: 'image', status: 'failed', error, description: title }
+  const reply = { id: 'reply', createdAt: date, role: 'assistant', text: '', blocks: [
+    { ...tool, titleNotice, resources: [{ ...resource, titleNotice: imageNotice }, resource] },
+    { ...tool, id: 'plugin', name: 'plugin' },
+    { ...image, errorNotice },
+    { ...image, id: 'external' },
+    { ...image, id: 'literal', error: errorNotice },
+    { type: 'text', id: 'model', text: errorNotice }
+  ] }
+  const original = JSON.stringify(reply)
+  const api = window.iipark.sessions
+  const get = api.get
+  const draft = input(value)
+  let current = reply, snapshots = 0
+  api.get = async id => {
+    check(id === boss.id, 'event routed to wrong session')
+    snapshots++
+    return { ...boss, messages: [...boss.messages, current] }
+  }
+  const emit = (type, data) => {
+    for (const receive of listeners) receive({ sessionId: boss.id, messageId: reply.id, type, ...data })
+  }
+  const list = selector => [...document.querySelectorAll('.boss-chat .work-blocks ' + selector)].map(node => node.textContent)
+  try {
+    emit('tool_call_started', { blockId: tool.id, name: tool.name, title, titleNotice })
+    emit('image_generation', { block: reply.blocks[2] })
+    await new Promise(requestAnimationFrame)
+    await wait()
+    await cycle(({ locale }) => {
+      const titles = list('.work-tool-line > span')
+      const failures = list('small.danger')
+      const resources = list('.response-resource > div')
+      check(titles[0] === mainNoticeText(locale, 'hook') && titles[1] === title, 'marked and external tool titles')
+      check(resources[0] === mainNoticeText(locale, 'responseImage') && resources[1] === resource.title, 'resource title provenance')
+      check(failures[0] === mainNoticeText(locale, 'imageLimit') && failures[1] === error &&
+        failures[2] === errorNotice, 'image errors and literal marker')
+      check(list('.work-narration')[0] === errorNotice && list('.agent-text p').includes(title), 'model text and image description')
+      check(JSON.stringify(reply) === original && draft.isConnected && draft.value === value &&
+        snapshots === 1 && sends === 2, 'stable source, draft and request count')
+    })
+    current = { ...reply, blocks: [tool, image] }
+    emit('image_generation', { block: image })
+    await new Promise(requestAnimationFrame)
+    await wait()
+    await cycle(() => {
+      check(list('small.danger')[0] === error && list('.work-tool-line > span')[0] === title,
+        'replaced blocks do not inherit old notices')
+      check(snapshots === 2 && draft.isConnected && draft.value === value, 'one read per event burst')
+    }, ['en', 'ja', 'ar'])
+  } finally {
+    api.get = get
+  }
+}
+async function checkActionOrigins() {
+  const languages = ['fr', 'ja', 'ar', 'zh-CN', 'pt-BR', 'fr']
+  store.hud = { config: { ui: {} }, roster: [member], queue: [], tasks: [] }
+  await render(h(BossChatModal, { sessions: [boss], refresh: async () => {}, onClose() {} }), '.boss-chat textarea')
+  for (const [method, channel, key] of [
+    ['send', IIPARK_IPC.SESSIONS_SEND, 'signIn'],
+    ['compact', IIPARK_IPC.SESSIONS_COMPACT, 'switchBack']
+  ]) {
+    const message = locale => mainNoticeText(locale, key, value)
+    const marker = mainErrorName(key, 'pt-BR') + ': ' + message('pt-BR')
+    const wire = "Error invoking remote method '" + channel + "': " + marker
+    for (const mode of ['marked', 'literal', 'wire text', 'rejected']) {
+      let calls = 0
+      window.iipark.sessions[method] = async () => {
+        calls++
+        if (mode === 'rejected') throw Error(wire)
+        if (mode === 'marked') return { ok: false, error: message('pt-BR'), mainNotice: marker }
+        return { ok: false, error: mode === 'literal' ? marker : wire }
+      }
+      const draft = input(method === 'send' ? value : '/')
+      await wait()
+      const button = method === 'send' ? find('.chat-tools button.primary')
+        : find('.chat-commands button[title="' + getLanguage().t('chat.compact') + '"]')
+      button.click()
+      await wait()
+      await cycle(({ locale }) => {
+        const expected = mode === 'literal' ? marker : mode === 'wire text' ? wire : message(locale)
+        check(find('.chat-input [role=alert]')?.textContent === expected, method + ' ' + mode)
+        check(calls === 1 && draft.isConnected && (method !== 'send' || draft.value === value), 'one action and unchanged draft')
+      }, languages)
+    }
+  }
+  const file = { id: 'image', name: text, kind: 'image',
+    previewDataUrl: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' }
+  await render(h('main', null,
+    h(MediaPreview, { remote: true, path: 'https://example.invalid/image.png', label: text }),
+    h(ChatImages, { attachments: [file], remove() {} })), '.response-load')
+  find('.chat-images button[title]').click()
+  await wait()
+  await cycle(({ t, locale }) => {
+    const image = locale === 'fr' ? 'Image' : t('chat.image')
+    const attachment = locale === 'fr' ? 'Image jointe' : t('chat.attachedImage')
+    check(find('.response-load').textContent === t('chat.loadExternal') + ' · ' + image + ' · ' + text, 'external image')
+    check(find('.chat-images div button[aria-label]').ariaLabel === t('common.remove') + ' · ' + attachment, 'remove attachment')
+    check(find('.chat-images dialog[open] button').ariaLabel === t('common.close') + ' · ' + attachment &&
+      find('.chat-images dialog img').alt === text, 'attached image and original name')
+  }, languages)
+}
 async function test() {
   store.fail(raw)
   await render(h(App), '.startup .danger')
   await cycle((lang, expected) => {
     check(find('.startup .danger').textContent === expected && ipcMessage(raw) === expected, 'startup and legacy errors')
   })
-  // Even a consumer that stores the immediate string must never show the wire type.
-  for (const code of ['pt-BR', 'zh-CN', 'ar']) {
-    await languageClient.setLanguage(code)
-    await render(h(OfficeQueue, { key: code, queue: [], roster: [], onClose() {}, onSelect() {}, onOpenTask() {} }), '.office-queue-list [role=alert]')
-    check(find('.office-queue-list [role=alert]').textContent === mainNoticeText(code, 'listRead', value), 'legacy error display')
-  }
+  // Exercise both a legacy string captured once and a live queue side by side.
+  const legacy = ipcMessage(raw)
+  await render(h('main', null, h('p', { id: 'legacy' }, legacy),
+    h(OfficeQueue, { queue: [], roster: [], onClose() {}, onSelect() {}, onOpenTask() {} })), '.office-queue-list [role=alert]')
+  await cycle((lang, expected) => {
+    check(find('#legacy').textContent === legacy && !legacy.includes('IIPark_'), 'legacy error display')
+    check(find('.office-queue-list [role=alert]').textContent === expected, 'live queue error')
+  }, ['pt-BR', 'zh-CN', 'ar', 'pt-BR'])
   store.hud = { config: { ui: {} }, roster: [member], queue: [entry], tasks: [] }
-  await render(h(BossChatModal, { sessions: [boss], refresh: async () => {}, onClose() {} }), '.boss-chat textarea')
+  await render(h(BossChatModal, { sessions: [boss, summary], refresh: async () => {}, onClose() {} }), '.boss-chat textarea')
+  input('@')
+  const option = title => [...document.querySelectorAll('.chat-commands button')].find(b => b.querySelector('code').textContent === '@' + title)
+  for (let i = 0; i < 50 && !option(value); i++) await wait()
+  await cycle(({ t }) => {
+    check(option(value)?.title.endsWith(value), 'unmodified user thread name')
+    check(option(t('people.newChat'))?.title === t('app.chat') + ' · ' + t('people.newChat'), 'default thread option')
+    check(searches === 1 && !sends, 'no repeat search or send')
+  })
+  option(getLanguage().t('people.newChat')).click()
+  await wait()
   const draft = input(value)
   await wait()
   find('.chat-tools button.primary').click()
   await wait()
+  await cycle(() => check(draft.isConnected && draft.value === value && sends === 1 && draft.readOnly, 'pending send'),
+    ['pt-BR', 'ar', 'zh-CN'])
+  finishSend({ ok: false, error: 'legacy', mainNotice: notice('zh-CN') })
+  await wait()
   await cycle(({ t, intlLocale }, expected) => {
+    check(find('.chat-selection')?.textContent === '@' + t('people.newChat') &&
+      find('.chat-selection').ariaLabel === t('common.remove') + ' · ' + t('people.newChat'), 'selected thread')
+    check(JSON.stringify(sentMentions) === JSON.stringify([{ kind: 'thread', id: 'side', label: value }]), 'original thread payload')
     check(find('.chat-input [role=alert]')?.textContent === expected, 'cached send error')
     check(find('.chat-feed .work-warning')?.textContent === expected, 'session error')
     check(draft.isConnected && draft.value === value && sends === 1 && reads === 1, 'draft and requests')
     check(find('.work-message').textContent.includes(text), 'opaque user text')
     check(find('.work-identity h2').textContent === value, 'custom title')
+    check(find('.conversation-open[aria-current=page]').title === value, 'selected chat')
+    check(find('.conversation-open:not([aria-current])').title === t('people.newChat'), 'default title')
+    check(find('.conversation-meta .session-error').title === expected, 'summary diagnostic')
     check(find('.chat-capacity').ariaLabel.includes((1250).toLocaleString(intlLocale)), 'localized token count')
+    check(contextUsageLabel({ percentageOnly: true, percent: 12.5 }).includes((0.125).toLocaleString(intlLocale, { style: 'percent', maximumFractionDigits: 2 })), 'meeting context percentage')
+    check(contextUsageLabel(null) === t('chat.pendingUsage'), 'pending context')
     check(find('.chat-attach').ariaLabel === t('chat.add'), 'attachment')
   })
   find('.chat-tools button.primary').click()
@@ -150,6 +517,15 @@ async function test() {
     const status = find('.chat-ref[role=status]').textContent
     check(status.includes(t('chat.context')) && status.includes(mainNoticeText(locale, 'accountOwnership')), 'open status')
   })
+  input('/')
+  await wait()
+  find('.chat-commands button[title="' + getLanguage().t('chat.compact') + '"]').click()
+  await wait()
+  await cycle(() => {
+    check(find('.chat-input [role=alert]')?.textContent === notice('pt-BR'), 'unmarked compact diagnostic')
+    check(compactions === 1 && reads === 1 && sends === 2, 'no repeated compact or send')
+  })
+  await checkLiveBlocks()
   await render(h(EmployeeChatModal, { member, sessionId: person.id, onClose() {} }), '.employee-chat:not(.boss-chat) textarea')
   const message = input(value)
   await wait()
@@ -160,14 +536,32 @@ async function test() {
     check(find('.chat-feed .work-warning')?.textContent === expected, 'employee error')
     check(message.isConnected && message.value === value && reads === 2, 'employee draft')
   })
+  await render(h(EmployeeChatModal, { key: 'side', member, sessionId: side.id, onClose() {} }), '.employee-chat textarea')
+  const independent = input(value)
+  await wait()
+  await cycle(({ t }) => {
+    check(independent.isConnected && independent.value === value && focuses === 1, 'independent chat and focus')
+    check(find('.work-identity h2').textContent === t('people.newChat'), 'independent chat default title')
+  })
   await render(h(AudienceModal, { selected: entry, onSelect() {}, onClose() {} }), '.iipark-audience textarea')
   const reply = input(value)
   await cycle(({ t }, expected) => {
     check(find('.iipark-audience').ariaLabel === t('chat.audience'), 'audience label')
     check(find('.audience-report').textContent.includes(text), 'opaque report')
     check(find('.audience-feed .work-warning').textContent === expected, 'report error')
-    check(reply.isConnected && reply.value === value && reads === 3, 'report reply')
+    check(reply.isConnected && reply.value === value && reads === 4, 'report reply')
   })
+  for (const mainNotice of [undefined, notice('zh-CN')]) {
+    const error = mainNotice ? mainNoticeText('zh-CN', 'listRead', value) : text
+    person = { ...person, lastError: error, lastErrorNotice: mainNotice }
+    for (const receive of listeners) receive({ type: 'turn_failed', sessionId: person.id, error, mainNotice })
+    await new Promise(requestAnimationFrame)
+    await wait()
+    await cycle((lang, expected) => {
+      check(find('.audience-feed .work-warning').textContent === (mainNotice ? expected : text), 'turn failure and opaque history')
+      check(reply.isConnected && reply.value === value && sends === 2, 'reply after turn failure')
+    }, ['en', 'pt-BR', 'ar', 'zh-CN'])
+  }
   store.refreshProviders = async () => store.providers
   store.refreshAccounts = async () => store.accounts
   store.refreshCatalog = async () => store.catalog
@@ -177,7 +571,16 @@ async function test() {
   account.loadErrorNotice = mainErrorName('accountRecords', 'zh-CN') + ': ' + mainNoticeText('zh-CN', 'accountRecords', value)
   await render(h(SettingsModal, { initialTab: 'codex', onClose() {} }), '.settings-provider')
   await cycle(({ locale }) => check(find('.settings-provider').textContent.includes(mainNoticeText(locale, 'accountRecords', value)), 'account error'))
+  await checkEventOrder()
+  await checkMeetingComposer()
+  await render(h('div', { id: 'done' }), '#done')
+  check(!listeners.size && sends === 2 && compactions === 1 && boss.messages[0].text === text, 'cleanup and history')
 }
 function report(value) { find('output').textContent = document.title = value }
-test().then(() => report('PASS · 26 languages, store, chat, composer, employee and audience'), err => report('FAIL · ' + err.stack))
+const query = new URLSearchParams(location.search)
+const [run, label] = query.has('approval') ? [checkApprovalHeadings, 'employee and audience approvals']
+  : query.has('actions') ? [checkActionOrigins, 'send, compact and image labels']
+  : query.has('meeting') ? [checkMeetingComposer, '26 languages · meeting composer']
+  : [test, '26 languages · store, chat, composer, meetings, employee and audience']
+run().then(() => report('PASS · ' + label), err => report('FAIL · ' + err.stack))
 </script>

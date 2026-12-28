@@ -1,4 +1,4 @@
-import { renderFailure, type CommandFailure } from './peopleText.js'
+import { renderFailure, secretaryTitle, type CommandFailure } from './peopleText.js'
 import { ipcError } from '../state/useLocalizedError.js'
 import { X, Undo2, BookOpen, ChevronRight, Info } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
@@ -23,20 +23,26 @@ export function SecretaryReminders({ pending, reply, onOpen, onDismiss }: {
 }) {
   const { t: tr, intlLocale } = useLanguage()
   const secretary = useIIParkState(s => s.hud?.secretary)
+  const replyThread = useIIParkState(s => reply && s.hud?.threads.find(t => t.id === reply.threadId))
   const showReply = reply && !pending.some(t => t.id === reply.threadId)
-  const first = showReply ? { id: reply.threadId, title: reply.text, openCards: 0 } : pending[0]
+  const first = showReply
+    ? { id: reply.threadId, title: reply.text, titleKind: replyThread?.title === reply.text ? replyThread.titleKind : undefined, openCards: 0 }
+    : pending[0]
   if (!first) return null
-  const rest = showReply ? pending : pending.slice(1)
+  const title = secretaryTitle(first, tr)
+  const rest = (showReply ? pending : pending.slice(1)).map(thread => ({
+    id: thread.id, openCards: thread.openCards, title: secretaryTitle(thread, tr)
+  }))
   const label = showReply ? tr('people.reply') : first.openCards.toLocaleString(intlLocale) + ' · ' + tr('common.pending')
 
   return (
     <div className="secretary-reply" role="status" aria-live="polite">
-      <button type="button" className="reply-body" title={first.title}
-        aria-label={`${showReply ? tr('people.reply') : label} · ${first.title}`}
+      <button type="button" className="reply-body" title={title}
+        aria-label={`${showReply ? tr('people.reply') : label} · ${title}`}
         disabled={!onOpen} onClick={() => onOpen?.(first.id, first.openCards > 0)}>
         <LinxiPortrait id="reply-portrait" avatar={secretary?.avatar} mood="plan" />
         <span className="reply-byline"><strong>{secretary?.name ?? '林汐'}</strong>{label}</span>
-        <span className="reply-subject">{first.title}</span>
+        <span className="reply-subject">{title}</span>
         {onOpen && <ChevronRight size={16} aria-hidden />}
       </button>
       {showReply && <button type="button" className="notice-close" aria-label={tr('common.close')} onClick={onDismiss}>

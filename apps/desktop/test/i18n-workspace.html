@@ -13,6 +13,7 @@ import { createRoot } from 'react-dom/client'
 import { IIParkStore, IIParkProvider } from '../src/renderer/state/store.js'
 import { languageClient, getLanguage } from '../src/renderer/state/i18n.js'
 import { ProjectLibraryDrawer } from '../src/renderer/components/ProjectLibraryDrawer.js'
+import { WorkspaceFiles } from '../src/renderer/components/WorkspaceFiles.js'
 import { TaskBrowser, TaskBrowserButton, BossBrowser } from '../src/renderer/components/TaskBrowser.js'
 import { mainErrorName, mainNoticeText } from '../src/shared/main-display.js'
 import { IIPARK_IPC } from '../src/shared/iipark-api.js'
@@ -20,8 +21,9 @@ import { IIPARK_IPC } from '../src/shared/iipark-api.js'
 const opaque = '本地 {{value}} العربية'
 const file = opaque + '.md'
 const notice = mainErrorName('listRead', 'en') + ': ' + mainNoticeText('en', 'listRead', opaque)
+const wire = "Error invoking remote method '" + IIPARK_IPC.WORKSPACE_PANEL + "': " + notice
 const fail = channel => { throw Error("Error invoking remote method '" + channel + "': " + notice) }
-const mockRoot = { scope: { projectId: 'demo' }, id: 'demo', name: 'Files', nameKey: 'main.chatFiles', path: '/mock', related: [file], git: true }
+const mockRoot = { scope: { sessionId: 'session' }, id: 'demo', name: mainNoticeText('en', 'chatFiles'), nameKey: 'main.chatFiles', path: '/mock', related: [file], git: true }
 const entry = { area: 'staged', kind: 'modified', path: file, indexEntry: 'mock' }
 const historyDate = '2026-04-17T12:30:00Z'
 const page = { taskId: 'demo', id: 'demo', spaceKey: 'mock', partition: 'mock', title: opaque,
@@ -39,9 +41,13 @@ window.iipark = {
   panel: {
     roots: async () => [mockRoot],
     list: async () => [],
-    search: async () => [],
-    preview: async () => {
+    search: async (root, query) => query === 'duplicate.md' ? [{ relPath: 'folder/duplicate.md' }] : [],
+    preview: async (root, path) => {
       previewCount++
+      if (path === 'legacy.md') throw Error(wire)
+      if (path === 'diagnostic.md') return { ok: false, error: wire }
+      if (path === 'external.md') return { ok: false, error: opaque }
+      if (path === 'missing.md') return { ok: false }
       return { ok: false, mainNotice: notice, error: 'legacy' }
     },
     changes: async () => ({ isGitRepo: true, branch: 'demo', changes: [entry],
@@ -127,6 +133,24 @@ async function test() {
     check(find('.gr-commit').textContent.includes(stamp.format(new Date(historyDate))), 'commit date')
     check(find('.gr-commit').textContent.includes(file), 'commit title')
   }, sample)
+
+  // An actual project can have the exact same label as the default chat folder.
+  const project = { id: 'user', name: mockRoot.name, path: '/project', related: [], scope: { projectId: 'user' } }
+  for (const path of ['legacy.md', 'diagnostic.md', 'external.md', 'missing.md', 'duplicate.md']) {
+    const previous = previewCount
+    render(h(WorkspaceFiles, { root: mockRoot, roots: [mockRoot, project], file: { path }, revision: 0 }))
+    await wait()
+    await cycle(({ t }, expected) => {
+      check(previewCount === previous + 1, 'no preview reload on language change')
+      if (path === 'duplicate.md') {
+        const labels = [...document.querySelectorAll('.ws-preview .ws-empty button bdi:first-child')]
+        check(labels[0]?.textContent === t('main.chatFiles') && labels[1]?.textContent === project.name, 'default root and user project')
+      } else {
+        const message = path === 'diagnostic.md' ? wire : path === 'external.md' ? opaque : path === 'missing.md' ? t('main.fileMissing') : expected
+        check(find('.ws-preview [role=alert]')?.textContent === message, path)
+      }
+    }, ['pt-BR', 'zh-CN', 'ar', 'pt-BR'])
+  }
 
   const browser = expanded => h(TaskBrowser, null,
     h(BossBrowser, { taskId: 'demo', expanded, onClose() {} }), h(TaskBrowserButton, { taskId: 'demo' }))

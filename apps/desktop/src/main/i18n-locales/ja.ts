@@ -118,7 +118,7 @@ export const ja: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "シームレスに続行できるよう、会話履歴を簡潔なサマリーに要約しました。",
   "engine.emptyMessage": "メッセージを入力してください",
   "engine.busySend": "現在チャットが実行中です。キューに追加するか、先に「停止」をクリックしてください",
-  "engine.providerDisabled": "AI プロバイダー「{{label}}」は環境設定で無効になっています。「環境設定 → AI プロバイダー」で有効にするか、左下のセレクターから別の有効なエンジンに切り替えてください。",
+  "engine.providerDisabled": "「{{label}}」は無効です。「設定」を開き、「他のエンジン」から該当するエンジンを選んで「有効にする」をクリックしてください。",
   "engine.unsupportedAgent": "未対応のエージェント種別: {{agentType}}",
   "engine.globalInstructionsHeader": "[グローバル個人指示]",
   "engine.projectInstructionsHeader": "[プロジェクト固有の指示: {{name}}]",

@@ -29,7 +29,7 @@ import { PeoplePicker } from './NewMeetingModal.js'
 import { IIParkSelect } from './IIParkSelect.js'
 import { useLanguage, t as currentText } from '../state/i18n.js'
 import { useLocalizedError } from '../state/useLocalizedError.js'
-import { displayMeetingNotice } from '../../shared/main-display.js'
+import { displayMeetingLastText, displayMeetingNotice } from '../../shared/main-display.js'
 import { dispatchErrorText, isolate, meetingFailure } from './meetingText.js'
 
 export function useMeetingDetail(id: string, alternate = false) {
@@ -335,7 +335,7 @@ interface DrawerProps {
 }
 
 export function MeetingDrawer(props: DrawerProps) {
-  const { t, intlLocale, dir } = useLanguage()
+  const { t, locale, intlLocale, dir } = useLanguage()
   const number = new Intl.NumberFormat(intlLocale).format
   const { meetingId, onSelect, onNew, onClose } = props
   const meetings = useHud('meetings')
@@ -363,7 +363,7 @@ export function MeetingDrawer(props: DrawerProps) {
               const attention = meetingAttention(m) ?? (m.status === 'concluded' && m.undispatchedActionCount > 0
                 ? t('app.dispatch', { value: number(m.undispatchedActionCount) }) : undefined)
               return <button type="button" key={m.id} className="iipark-tab" aria-pressed={m.id === meetingId}
-                title={`${m.topic}\n${m.lastText}`} onClick={() => onSelect(m.id)}>
+                title={`${m.topic}\n${displayMeetingLastText(locale, m)}`} onClick={() => onSelect(m.id)}>
                 <i className={m.status} /><span dir="auto">{m.title || m.topic}</span>
                 <small className={attention && 'session-attention'}>{attention ?? t('meetings.participants') + ' · ' + number(m.participantIds.length)}</small>
               </button>

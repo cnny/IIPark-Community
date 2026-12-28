@@ -134,7 +134,7 @@ export const uk: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Історію розмови підсумовано для подальшого спілкування.",
   "engine.emptyMessage": "Повідомлення не може бути порожнім",
   "engine.busySend": "Чат зайнятий. Додайте в чергу або натисніть «Зупинити»",
-  "engine.providerDisabled": "Постачальника ШІ «{{label}}» вимкнено. Увімкніть його в «Параметри → Постачальники ШІ» або виберіть активний рушій унизу ліворуч.",
+  "engine.providerDisabled": "Рушій «{{label}}» вимкнено. Відкрийте «Налаштування», виберіть цей рушій у розділі «Інші рушії» й натисніть «Увімкнути».",
   "engine.unsupportedAgent": "Непідтримуваний тип агента: {{agentType}}",
   "engine.globalInstructionsHeader": "[Загальні особисті вказівки]",
   "engine.projectInstructionsHeader": "[Вказівки проєкту: {{name}}]",

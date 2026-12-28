@@ -1455,6 +1455,7 @@ export interface QuotaManagerOptions {
   canRun?: (kind: AgentKind) => boolean
   isWindowActive: () => boolean
   getActiveCodexHomeDir?: () => string | null
+  getLocalCodexCredentials?: () => CodexAuthCredentials | undefined
   getActiveAgyIsolation?: () => Pick<AgentRuntimeIsolation, 'agyGeminiDir' | 'agyAppDataDirName'> | null
   readExternalQuota?: (provider: ExternalAgent) => Promise<ProviderQuotaSnapshot>
   readCodexRateLimits?: () => Promise<CodexRateLimitsRpcResult>
@@ -1472,6 +1473,7 @@ export class QuotaManager {
   private readonly canRun?: (kind: AgentKind) => boolean
   private readonly isWindowActive: () => boolean
   private readonly getActiveCodexHomeDir?: () => string | null
+  private readonly getLocalCodexCredentials?: () => CodexAuthCredentials | undefined
   private readonly getActiveAgyIsolation?: () => Pick<
     AgentRuntimeIsolation,
     'agyGeminiDir' | 'agyAppDataDirName'
@@ -1510,6 +1512,7 @@ export class QuotaManager {
     this.canRun = options.canRun
     this.isWindowActive = options.isWindowActive
     this.getActiveCodexHomeDir = options.getActiveCodexHomeDir
+    this.getLocalCodexCredentials = options.getLocalCodexCredentials
     this.getActiveAgyIsolation = options.getActiveAgyIsolation
     this.readExternalQuota = options.readExternalQuota
     this.readCodexRateLimits = options.readCodexRateLimits
@@ -1869,7 +1872,7 @@ export class QuotaManager {
     rpcError: string | null, codexHomeDir: string | null, current: () => boolean
   ): Promise<ProviderQuotaSnapshot> {
     const now = this.now()
-    const creds = await readCodexAuthCredentials({ codexHomeDir })
+    const creds = this.getLocalCodexCredentials?.() ?? await readCodexAuthCredentials({ codexHomeDir })
     if (!current()) return createIdleQuotaSnapshot('codex')
 
     if (creds.authType === 'apiKey') {

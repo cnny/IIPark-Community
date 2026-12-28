@@ -1,5 +1,5 @@
 import { useLanguage } from '../state/i18n.js'
-import { actionError, ipcError, sessionErrorText, useLocalizedError } from '../state/useLocalizedError.js'
+import { actionError, sessionActionError, ipcError, sessionErrorText, useLocalizedError } from '../state/useLocalizedError.js'
 import { WorkspaceHost, WorkspaceButton } from './WorkspacePanel.js'
 import { ArrowDown, Folder, Monitor, Plus, RotateCw, Settings, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -33,8 +33,9 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
   const [browserOpen, setBrowserOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const { t, locale } = useLanguage()
-  const [error, setError] = useLocalizedError()
-  const { native, reload } = useChatSession(id, 'boss', setError)
+  const [operationError, setError] = useLocalizedError()
+  const { native, reload, sessionError, readError } = useChatSession(id, 'boss')
+  const error = operationError || readError
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const attachments = useRef(new Map<string, ChatDraft>())
   const feed = useRef<HTMLDivElement>(null)
@@ -133,6 +134,7 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
         <div className="conversation-list">
           {sessions?.map(s => {
             const state = bossChatStatus(s)
+            const failure = state?.kind === 'error' && (s.id === native?.id ? sessionError : sessionErrorText(locale, s))
             const title = s.titleSource === 'default' ? t('people.newChat') : s.title
             return <div className="conversation-row" key={s.id}>
               <button type="button" className="conversation-open" title={title}
@@ -141,7 +143,8 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
                 <span className="conversation-title"><b dir="auto">{title}</b></span>
                 <span className="conversation-meta">
                   <BotMark color={engineColor(s.agentType)} />{engineLabel(s.agentType)}
-                  {state ? <span className={state.kind === 'working' ? 'session-running' :
+                  {state ? <span title={failure || undefined}
+                    className={state.kind === 'working' ? 'session-running' :
                     state.kind === 'error' ? 'session-error' : 'session-attention'}>
                     {state.label}
                   </span> : s.projectId && <span>{projects.find(p => p.id === s.projectId)?.name}</span>}
@@ -185,7 +188,7 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
           {working && !waiting && !native.backgroundTaskCount && <p className="chat-typing" role="status">
             {engineLabel(native.agentType)} {' · ' + t('common.working') + '…'}
           </p>}
-          {native?.lastError && <p className="work-warning">{sessionErrorText(locale, native)}</p>}
+          {sessionError && <p className="work-warning">{sessionError}</p>}
         </div>
         {!atBottom && active?.bossUnread && <button type="button" className="small accent chat-unread"
           onClick={() => setAtBottom(true)}><ArrowDown size={14} />{t('meetings.latest')}</button>}
@@ -217,7 +220,7 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
               setAtBottom(true)
               setError('')
               const result = await api.send({ sessionId: native.id, text, attachments: files, ...selection })
-              if (!result.ok) throw actionError(tr => tr('people.sendError'), result)
+              if (!result.ok) throw sessionActionError(tr => tr('people.sendError'), result)
               reload.current()
               return true
             }} />

@@ -69,7 +69,7 @@ export function SecretaryPicker({ onNotify }: { onNotify?: (message: string | ((
         ...(personalityChanged && { personality: personality.trim() })
       })
       if (!result.ok) {
-        setError(result.errors?.length ? commandErrors(result.errors) : tr => tr('common.saveError'))
+        setError(result.errors?.length ? commandErrors(result.errors, result.errorNotices) : tr => tr('common.saveError'))
         return
       }
       onNotify?.(tr => tr('app.secretary') + ' · ' + tr('people.saved'))

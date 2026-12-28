@@ -134,7 +134,7 @@ export const he: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "היסטוריית השיחה סוכמה כדי לאפשר המשך רציף.",
   "engine.emptyMessage": "הודעה אינה יכולה להיות ריקה",
   "engine.busySend": "השיחה פעילה. יש להוסיף לתור או ללחוץ על עצירה",
-  "engine.providerDisabled": "ספק הבינה המלאכותית ״{{label}}״ מושבת. יש להפעיל בהעדפות ← ספקי בינה מלאכותית או לבחור מנוע פעיל בצד שמאל למטה.",
+  "engine.providerDisabled": "המנוע ״{{label}}״ מושבת. יש לפתוח את ״הגדרות״, לבחור את המנוע תחת ״מנועים נוספים״ וללחוץ על ״הפעלה״.",
   "engine.unsupportedAgent": "סוג סוכן לא נתמך: {{agentType}}",
   "engine.globalInstructionsHeader": "[הוראות אישיות כלליות]",
   "engine.projectInstructionsHeader": "[הוראות למיזם: {{name}}]",

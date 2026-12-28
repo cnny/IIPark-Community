@@ -118,7 +118,7 @@ export const ar: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "تم تلخيص سجل المحادثة في ملخص موجز لمواصلة العمل بسلاسة.",
   "engine.emptyMessage": "لا يمكن أن تكون الرسالة فارغة",
   "engine.busySend": "الدردشة قيد التشغيل حاليًا؛ أضف إلى قائمة الانتظار أو انقر على إيقاف أولاً",
-  "engine.providerDisabled": "مزود الذكاء الاصطناعي \"{{label}}\" معطّل في التفضيلات. فعّله ضمن التفضيلات → مزودو الذكاء الاصطناعي، أو بدّل إلى محرك مفعّل آخر في المحدد أسفل اليسار.",
+  "engine.providerDisabled": "المحرك «{{label}}» معطّل. افتح «الإعدادات»، واختر المحرك ضمن «محركات أخرى»، ثم انقر على «تفعيل».",
   "engine.unsupportedAgent": "نوع وكيل غير مدعوم: {{agentType}}",
   "engine.globalInstructionsHeader": "[التعليمات الشخصية العامة]",
   "engine.projectInstructionsHeader": "[التعليمات الخاصة بالمشروع: {{name}}]",

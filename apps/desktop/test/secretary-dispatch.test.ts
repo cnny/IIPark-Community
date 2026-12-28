@@ -3,6 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { SUPPORTED_LOCALE_CODES, redactSecretsInText } from '@iipark/protocol'
+import { getMainLocale, setMainLocale } from '../src/main/i18n.js'
+import { uiError, uiFailure } from '../src/main/ui-error.js'
+import { displayMainMessage, mainNoticeText } from '../src/shared/main-display.js'
 import type { IpcMain } from 'electron'
 import type { FastUtilityTurnInput } from '../src/main/agents/engine.js'
 import { callOfficeTool } from '../src/main/agents/office-turn-tools.js'
@@ -35,6 +39,7 @@ async function office(t: TestContext) {
   const deliveries: SecretaryDelegateItem[] = []
   const turns: FastUtilityTurnInput[] = []
   const hooks = {
+    autoTitle: false,
     reply: async (_input: FastUtilityTurnInput) => {},
     find: (() => null) as CompanyDeps['findTaskByIdempotencyKey'],
     send: async (_item: SecretaryDelegateItem) => 'task-' + deliveries.length
@@ -42,7 +47,7 @@ async function office(t: TestContext) {
   const open = () => new TestCompany({
     root, spaceKey: 'personal', zh: () => true, canUse: () => true, now: () => Date.parse(at),
     broadcast(event) { if (event.type === 'secretary') events.push(event) },
-    autoTitleEnabled: () => false,
+    autoTitleEnabled: () => hooks.autoTitle,
     listProjects: () => mounts.map(({ projectId }) => ({
       id: projectId, name: projectId, folderPath: null, color: '#123456', icon: 'folder',
       instructions: '', archived: false, pinned: false, createdAt: at, updatedAt: at
@@ -101,7 +106,7 @@ async function office(t: TestContext) {
     return read()
   }
   return { command, botId, threadId, read, send, confirm, propose, plan, idle, reopen, hooks, turns, events,
-    deliveries, get store() { return company.store } }
+    deliveries, get company() { return company }, get store() { return company.store } }
 }
 
 test('secretary_send commits the follow-up and dismissal together, then accepts only the new plan after reopen', async t => {
@@ -371,4 +376,191 @@ test('preview commands also reject old card IDs and keep the replacement actiona
   assert.equal((await confirm(next.card!.id)).card?.status, 'confirmed')
   const { thread } = await mock.command({ action: 'secretary_thread', threadId, spaceKey: 'personal' })
   assert.deepEqual(thread?.cards.map(c => c.status), ['dismissed', 'confirmed'])
+})
+
+const detail = '员工 $& {{value}} · العربية\n<name>'
+const tagged = () => uiError('employeeUnavailable', new Error('diagnostic'), detail)
+
+function assertReceipt(result: CompanyCommandResult, expected: { error: string; mainNotice?: string }) {
+  assert.deepEqual(result.errors, [expected.error])
+  assert.deepEqual(result.errorNotices, expected.mainNotice ? [expected.mainNotice] : undefined)
+  assert.deepEqual(result.card?.result?.errors, result.errors)
+  assert.deepEqual(result.card?.result?.errorNotices, result.errorNotices)
+  const item = result.card?.result?.items?.[0]
+  assert.equal(item?.status, 'failed')
+  assert.equal(item?.error, expected.error)
+  assert.equal(item?.mainNotice, expected.mainNotice)
+}
+
+test('secretary direct failure preserves its own snapshot over IPC, reopen, language changes and retries', async t => {
+  const o = await office(t)
+  const original = getMainLocale()
+  t.after(() => { setMainLocale(original) })
+  setMainLocale('zh-CN')
+  const expected = uiFailure('employeeUnavailable', detail)
+  const direct = () => o.command({
+    action: 'secretary_send', threadId: o.threadId, text: expected.error, requestId: 'receipt', direct: { botId: o.botId }
+  })
+  o.hooks.send = async () => { throw tagged() }
+  const first = await direct()
+  assertReceipt(first, expected)
+  const event = o.events.find(e => e.message?.dispatchFailure)!
+  const name = (await o.company.snapshot()).roster.find(r => r.botId === o.botId)!.name
+  assert.deepEqual(event.message?.dispatchFailure, { targetName: name, ...expected })
+  assert.deepEqual(event.card, first.card)
+  const saved = await o.reopen()
+  const message = saved.messages.at(-1)!
+  assert.equal(saved.messages[0]?.text, '@' + name + ' ' + expected.error)
+  assert.equal(saved.messages[0]?.dispatchFailure, undefined)
+  assert.equal(message.text, '老板，交办给 ' + name + ' 失败：' + expected.error)
+  assert.deepEqual(message.dispatchFailure, event.message?.dispatchFailure)
+  for (const locale of SUPPORTED_LOCALE_CODES) {
+    setMainLocale(locale)
+    for (const marker of [first.errorNotices![0]!, saved.cards[0]!.result!.items![0]!.mainNotice!, message.dispatchFailure!.mainNotice!]) {
+      assert.equal(displayMainMessage(locale, marker), mainNoticeText(locale, 'employeeUnavailable', detail))
+    }
+  }
+  await o.send('follow-up')
+  await o.idle()
+  const prompt = o.turns.at(-1)!.prompt
+  assert.doesNotMatch(prompt, /errorNotices|mainNotice|dispatchFailure|IIPark_employeeUnavailable/)
+  assert.equal(JSON.parse(prompt).openCards[0].result.items[0].error, expected.error)
+  o.hooks.send = async () => { throw new Error(expected.mainNotice) }
+  const external = await direct()
+  assertReceipt(external, { error: expected.mainNotice })
+  const messages = (await o.read()).messages
+  assert.deepEqual(messages.at(-1)?.dispatchFailure, { targetName: name, error: expected.mainNotice })
+  assert.deepEqual(messages.find(m => m.id === message.id), message)
+  o.hooks.send = async () => 'done'
+  const success = await o.confirm(first.card!.id)
+  assert.equal(success.errorNotices, undefined)
+  assert.equal(success.card?.result?.errorNotices, undefined)
+  assert.equal(success.card?.result?.items?.[0]?.mainNotice, undefined)
+  assert.equal(success.card?.result?.items?.[0]?.error, undefined)
+  assert.equal(success.card?.status, 'confirmed')
+})
+
+test('secretary compact errors align across mixed outcomes, redaction, restart and replacement', async t => {
+  const o = await office(t)
+  const card = await o.plan(['raw', 'ok', 'app', 'sensitive'])
+  const expected = uiFailure('employeeUnavailable', detail)
+  const sensitive = 'ghp_' + 'z'.repeat(38)
+  const redacted = redactSecretsInText(uiFailure('employeeUnavailable', sensitive).error)
+  assert.ok(!redacted.includes(sensitive))
+  o.hooks.send = async item => {
+    if (item.goal === 'raw') throw new Error(expected.error)
+    if (item.goal === 'app') throw tagged()
+    if (item.goal === 'sensitive') throw uiError('employeeUnavailable', new Error('private'), sensitive)
+    return 'ok'
+  }
+  const result = await o.confirm(card.id)
+  assert.deepEqual(result.failedIndexes, [0, 2, 3])
+  assert.deepEqual(result.errors, [expected.error, expected.error, redacted])
+  assert.deepEqual(result.errorNotices, [null, expected.mainNotice, null])
+  assert.ok(!JSON.stringify(result).includes(sensitive))
+  const stored = (await o.reopen()).cards[0]!.result!
+  assert.deepEqual(stored.errorNotices, result.errorNotices)
+  assert.deepEqual(stored.items!.map(item => item.mainNotice), [undefined, undefined, expected.mainNotice, undefined])
+  o.hooks.send = async () => { throw new Error('external') }
+  const external = await o.confirm(card.id)
+  assert.equal(external.errorNotices, undefined)
+  assert.equal(external.card?.result?.errorNotices, undefined)
+  assert.ok(external.card?.result?.items?.every(item => !item.mainNotice))
+})
+
+test('secretary delegate exceptions, missing errors and storage rethrows at all five delivery sites', async t => {
+  const o = await office(t)
+  const plan = await o.plan()
+  const thread = await o.read()
+  thread.cards.push({
+    id: 'hire-first', status: 'pending', createdAt: at, action: {
+      kind: 'hire_proposal', name: '员工', title: '工程师', purpose: '评审', soulSeed: [], config: null,
+      avatar: { v: 1, skin: 0, hair: { style: 'fringe', color: 'teal' },
+        outfit: { style: 'shirt', color: 'navy' }, accessory: null, hat: null },
+      reason: '评审', then: { goal: '首单', mounts }
+    }
+  })
+  await o.store.writeSecretaryThread(thread)
+  await o.reopen()
+  // Simulate exceptions thrown outside the per-employee catch in CompanyServiceBase.
+  const deps = o.company.secretary['deps']
+  deps.delegate = async () => { throw tagged() }
+  const expected = uiFailure('employeeUnavailable', detail)
+  assertReceipt(await o.confirm(plan.id), expected)
+  const direct = await o.command({
+    action: 'secretary_send', threadId: o.threadId, text: 'direct', direct: { botId: o.botId }
+  })
+  assertReceipt(direct, expected)
+  assertReceipt(await o.confirm(direct.card!.id), expected)
+  const initial = await o.confirm('hire-first')
+  assertReceipt(initial, expected)
+  const retry = await o.confirm('hire-first')
+  assertReceipt(retry, expected)
+  assert.equal(retry.botId, initial.botId)
+  deps.delegate = async () => ({ taskIds: [], failedIndexes: [0] })
+  assertReceipt(await o.confirm(plan.id), uiFailure('failedSend'))
+  const storage = Object.assign(new Error('storage'), { name: 'TaskStorageError' })
+  deps.delegate = async () => { throw storage }
+  await assert.rejects(o.confirm(plan.id), err => err === storage)
+})
+
+test('secretary summaries identify only known placeholders across events, restart and first replies', async t => {
+  const o = await office(t)
+  const open = async (title?: string) => (await o.command({ action: 'secretary_open', title, config: null })).thread!
+  const generated = await open()
+  assert.equal(generated.titleKind, 'new')
+  assert.equal(o.events.at(-1)?.thread.titleKind, 'new')
+  const recruitment = await o.command({ action: 'recruit', request: 'request' })
+  await o.idle()
+  const interview = await o.company.secretary.getThread(recruitment.threadId!)
+  assert.equal(interview.titleKind, 'interview')
+  const custom = await open(generated.title)
+  const explicit = await open(interview.title)
+  const legacy = await open('New thread')
+  delete legacy.awaitingFirstReply
+  await o.store.writeSecretaryThread(legacy)
+  const renamed = await open()
+  await o.store.writeSecretaryThread({ ...renamed, title: 'custom title' })
+  await o.reopen()
+  const summaries = (await o.company.snapshot()).threads
+  for (const thread of [generated, interview, custom, explicit, legacy]) {
+    const summary = summaries.find(s => s.id === thread.id)!
+    assert.equal(summary.title, thread.title)
+    assert.equal(summary.titleKind, thread.titleKind)
+  }
+  assert.equal(summaries.find(s => s.id === renamed.id)?.titleKind, undefined)
+  assert.equal(custom.titleKind, undefined)
+  assert.equal(explicit.titleKind, undefined)
+  await o.command({ action: 'secretary_send', threadId: generated.id, text: 'first request' })
+  await o.idle()
+  assert.equal((await o.company.secretary.getThread(generated.id)).titleKind, 'new')
+  o.hooks.autoTitle = true
+  const next = await open()
+  await o.command({ action: 'secretary_send', threadId: next.id, text: 'second request' })
+  await o.idle()
+  await o.reopen()
+  const replaced = await o.company.secretary.getThread(next.id)
+  assert.match(replaced.title, /second request/)
+  assert.equal(replaced.titleKind, undefined)
+  assert.equal((await o.company.snapshot()).threads.find(s => s.id === next.id)?.titleKind, undefined)
+
+  // A model can return the exact placeholder as its own answer. Its provenance still wins.
+  o.company.secretary['deps'].generateSessionTitle = async () => ({ ok: true, title: generated.title })
+  const refined = await open()
+  await o.command({ action: 'secretary_send', threadId: refined.id, text: 'third request' })
+  await o.idle()
+  await o.reopen()
+  const answer = await o.company.secretary.getThread(refined.id)
+  assert.equal(answer.title, generated.title)
+  assert.equal(answer.titleKind, undefined)
+})
+
+test('secretary previews also distinguish explicit and generated copies of the same title', async () => {
+  const mock = createMockCompanyService('personal', join(import.meta.dirname, 'fixtures'))
+  const command = { action: 'secretary_open', spaceKey: 'personal', config: null } as const
+  const placeholder = (await mock.command(command)).thread!
+  const custom = (await mock.command({ ...command, title: placeholder.title })).thread!
+  const summaries = (await mock.snapshot()).threads
+  assert.equal(summaries.find(s => s.id === placeholder.id)?.titleKind, 'new')
+  assert.equal(summaries.find(s => s.id === custom.id)?.titleKind, undefined)
 })

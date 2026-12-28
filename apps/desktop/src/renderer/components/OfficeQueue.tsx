@@ -11,7 +11,7 @@ import { useIIParkStore } from '../state/store.js'
 import { IIParkSelect } from './IIParkSelect.js'
 import { PixelAvatar } from '../campus/pixels.js'
 import { createTimeFormatter } from '../state/logic.js'
-import { audienceLabel, audienceTopic } from '../state/taskDetail.js'
+import { approvalSummary, approvalTitle, audienceLabel, audienceTopic } from '../state/taskDetail.js'
 import { AgentText } from './AgentText.js'
 import { DeliveryButton } from './DeliveryButton.js'
 import '../styles/office-queue.css'
@@ -40,7 +40,7 @@ type Tab = 'queue' | 'tasks' | 'history'
 const periods = [0, 1, 3, 7, 30]
 
 export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: OfficeQueueProps) {
-  const { t, intlLocale } = useLanguage()
+  const { t, intlLocale, locale } = useLanguage()
   const number = new Intl.NumberFormat(intlLocale)
   const daysUnit = new Intl.NumberFormat(intlLocale, { style: 'unit', unit: 'day', unitDisplay: 'short' })
   const { spaceKey } = useIIParkStore()
@@ -84,8 +84,8 @@ export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: Of
   const matches = (id: string, ...texts: (string | undefined)[]) => (!filter || filter === id) &&
     (!term || [people.get(id)?.name, ...texts].some(text => text?.toLowerCase().includes(term)))
   // A single visitor can bring several questions or reports from the same task.
-  const requests = queue.filter(item => matches(item.botIds[0]!, audienceLabel(item), item.title,
-    item.sessionTitle, item.summary, audienceTopic(item)))
+  const requests = queue.filter(item => matches(item.botIds[0]!, audienceLabel(item), approvalTitle(item, locale),
+    item.sessionTitle, approvalSummary(item, locale), audienceTopic(item, locale)))
   // Count today as day one, using local midnights even across daylight saving changes.
   const today = new Date()
   const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1 - days).getTime()
@@ -181,8 +181,8 @@ export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: Of
       {!requests.length && <p>{searching ? t('campus.noMatches') : t('app.empty')}</p>}
       {requests.map(item => {
         const person = people.get(item.botIds[0]!)
-        const topic = audienceTopic(item)
-        const context = item.prompt ? item.title || item.sessionTitle : item.summary
+        const topic = audienceTopic(item, locale)
+        const context = item.prompt ? approvalTitle(item, locale) || item.sessionTitle : approvalSummary(item, locale)
         const Icon = item.prompt?.type === 'approval' ? ShieldCheck : item.prompt ? MessageCircleQuestion :
           item.tone === 'gold' ? CircleAlert : FileText
         return <button key={item.id} type="button" className="office-request" onClick={() => onSelect(item.id)}

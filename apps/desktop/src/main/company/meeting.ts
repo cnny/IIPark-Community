@@ -1,4 +1,5 @@
-import { uiError, uiFailure } from '../ui-error.js'
+import { meetingLastText } from '../../shared/main-display.js'
+import { getNotice, reasonFields, uiError, uiFailure, utilityError, type FailureNotice } from '../ui-error.js'
 import { OfficeTitles, prepareFirstTitle, visibleReply, type OfficeTitleDeps, type TitlePlan } from '../agents/session-title.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
@@ -150,7 +151,7 @@ export interface MeetingDeps extends EditionMeetingDeps, OfficeTitleDeps {
   getBossName: () => string
   withBotLifecycleLock?: <T>(botId: string, fn: () => Promise<T>) => Promise<T>
   getDefaultSelection?: () => AgentModelSelection | undefined
-  getAgentSetupError?: (agent: AgentModelSelection['agentType']) => string | undefined
+  getAgentSetupError?: (agent: AgentModelSelection['agentType'], report?: (notice: FailureNotice) => void) => string | undefined
   readPersona?: (botId: string, projectIds?: string[]) => Promise<string | undefined> | string | undefined
   /** Called outside the meeting lock after a new conclusion is saved, with this round's messages only. */
   onConclusion?: (meeting: Meeting, details: DecisionDetail[]) => void | Promise<void>
@@ -172,11 +173,6 @@ interface MeetingRuntime {
   controller: AbortController | null
   speakerId: string | null
   mode: 'speak' | 'conclude' | null
-}
-
-function truncate(value: string, max: number): string {
-  const clean = value.replace(/\s+/g, ' ').trim()
-  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean
 }
 
 function isSecretFree(value: string): boolean {
@@ -511,7 +507,7 @@ export class MeetingService {
       messageCount: meeting.messages.length,
       ...(last ? { lastSpeakerId: last.senderId } : {}),
       ...(Array.isArray(last?.mentions) && last.mentions.length > 0 ? { lastMentions: [...last.mentions] } : {}),
-      lastText: last ? truncate(last.text, 120) : '',
+      ...meetingLastText(last),
       hasConclusion: Boolean(meeting.conclusion),
       undispatchedActionCount,
       updatedAt: meeting.updatedAt
@@ -1438,8 +1434,9 @@ export class MeetingService {
       const hostId = this.pickHost(live.participantIds, live.hostId)
       const hostInfo = hostId ? this.deps.getParticipantInfo(hostId) : null
       const selection = hostInfo ? this.resolveSpeakerSelection(hostInfo) : this.deps.getDefaultSelection?.()
-      const setupError = selection && this.deps.getAgentSetupError?.(selection.agentType)
-      if (setupError) throw new Error(setupError)
+      let failureNotice: FailureNotice | undefined
+      const setupError = selection && this.deps.getAgentSetupError?.(selection.agentType, notice => { failureNotice = notice })
+      if (setupError) throw utilityError({ error: setupError, failureNotice })
 
       const epoch = this.abortRuntime(meetingId)
       const draft = structuredClone(live)
@@ -2048,7 +2045,8 @@ export class MeetingService {
 
       const { snapshot, speakerId, speakerInfo, controller, myEpoch } = next
       const selection = this.resolveSpeakerSelection(speakerInfo)
-      const setupError = selection && this.deps.getAgentSetupError?.(selection.agentType)
+      let setupNotice: FailureNotice | undefined
+      const setupError = selection && this.deps.getAgentSetupError?.(selection.agentType, notice => { setupNotice = notice })
 
       const proposals: z.output<typeof llmActionItemSchema>[] = []
       const invited = new Set<string>()
@@ -2056,7 +2054,7 @@ export class MeetingService {
       let turnResult: Awaited<ReturnType<MeetingDeps['runFastUtilityTurn']>>
 
       try {
-        if (setupError) throw new Error(setupError)
+        if (setupError) throw utilityError({ error: setupError, failureNotice: setupNotice })
         const [persona, extraContext, allProjects] = await Promise.all([
           Promise.resolve(this.deps.readPersona?.(speakerId, snapshot.projectIds)).catch(() => undefined),
           speakerContext(this.deps, speakerId),
@@ -2139,6 +2137,7 @@ export class MeetingService {
       } catch (err) {
         turnResult = {
           ok: false,
+          failureNotice: getNotice(err),
           text: '',
           agentType: selection?.agentType ?? null,
           modelId: selection?.modelId ?? null,
@@ -2195,6 +2194,7 @@ export class MeetingService {
             senderId: 'system',
             senderRole: 'system',
             senderName: this.msg('系统', 'System'),
+            ...reasonFields(turnResult.error, turnResult.failureNotice),
             text: setupError
               ? this.msg(`${speakerInfo.name}未能发言，会议已暂停。${setupError}完成后点击「继续讨论」。`,
                   `${speakerInfo.name} could not respond. Meeting paused. ${setupError} Then resume the discussion.`)

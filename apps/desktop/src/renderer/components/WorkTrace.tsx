@@ -1,3 +1,7 @@
+import { useLanguage, type Locale } from '../state/i18n.js'
+import { actionError, useWorkError } from '../state/useLocalizedError.js'
+import { captureMainMessage, displayMainMessage, displayToolTitle } from '../../shared/main-display.js'
+import type { Translate } from '../../shared/i18n.js'
 import { RobotPortrait } from './editionPeople.js'
 import {
   Archive, ArrowDown, Check, ChevronRight, Circle, CircleDot, FileDiff, FileSearch, GitFork, Globe, ImageIcon, RotateCw,
@@ -5,76 +9,92 @@ import {
 } from 'lucide-react'
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { EmployeeWorkItem } from '../../shared/employees.js'
-import type { EscalationItem } from '../../shared/company.js'
+import type { EscalationItem, RobotTraceResult } from '../../shared/company.js'
 import type { ApprovalFormValues, LocalMessage, LocalMessageBlock, LocalSession, NativeSubagent, PlanStep } from '../../shared/types.js'
 import { matchesTrace, watchSession } from '../state/employeeSession.js'
 import { useIIParkStore } from '../state/store.js'
-import { audienceLabel } from '../state/taskDetail.js'
+import { approvalDescription, approvalLabel, approvalSummary, approvalTitle, audienceLabel } from '../state/taskDetail.js'
 import { createTimeFormatter } from '../state/logic.js'
-import { ApprovalForm, ApprovalIcon } from './ApprovalForm.js'
+import { ApprovalForm, ApprovalIcon, approvalActionName } from './ApprovalForm.js'
 import { MediaPreview } from './ResponsePreview.js'
 import { ResponseResources } from './ResponseResources.js'
 import { AgentText, CodePanel, FileLink, jsonData } from './AgentText.js'
 import { ChatImages, ChatReferences } from './ChatComposer.js'
 import { useWorkspacePanel } from './workspaceContext.js'
 
+// Keep the original component import path for work history consumers.
+export { useWorkError }
+
 type Tool = Extract<LocalMessageBlock, { type: 'tool_call' }>
 type Prompt = Extract<LocalMessageBlock, { type: 'approval' | 'ask_question' }>
 export type AnswerPrompt = (prompt: Prompt, optionId?: string, text?: string, optionIds?: string[], formValues?: ApprovalFormValues, childId?: string) => void
 
 export function WorkPlan({ steps, explanation }: { steps?: PlanStep[]; explanation?: string }) {
+  const { t, intlLocale } = useLanguage()
   if (!steps?.length && !explanation) return null
   return <div className="work-plan">
-    <div className="work-byline"><ListChecks size={16} /><strong>执行计划</strong>
-      {!!steps?.length && <small>{steps.filter(s => s.status === 'completed').length} / {steps.length} 已完成</small>}
+    <div className="work-byline"><ListChecks size={16} /><strong>{t('work.plan')}</strong>
+      {!!steps?.length && <small>{t('common.done')} · <bdi dir="ltr">{steps.filter(s => s.status === 'completed').length.toLocaleString(intlLocale)} / {steps.length.toLocaleString(intlLocale)}</bdi></small>}
     </div>
     {explanation && <AgentText text={explanation} />}
     {steps?.map(step => <div className="work-step" key={step.id}>
-      {step.status === 'completed' ? <Check className="mint" size={15} aria-label="已完成" /> :
-        step.status === 'in_progress' ? <CircleDot className="gold" size={15} aria-label="执行中" /> : <Circle size={13} aria-label="待执行" />}
+      {step.status === 'completed' ? <Check className="mint" size={15} aria-label={t('common.done')} /> :
+        step.status === 'in_progress' ? <CircleDot className="gold" size={15} aria-label={t('main.running')} /> : <Circle size={13} aria-label={t('work.pending')} />}
       <AgentText text={step.content} />
-      {step.priority && <small>{{ high: '高', medium: '中', low: '低' }[step.priority]}优先级</small>}
+      {step.priority && <small>{t({ high: 'work.high', medium: 'work.medium', low: 'work.low' }[step.priority])}</small>}
     </div>)}
   </div>
 }
 
 // Presentation follows native tool kinds. User-facing titles and command text are never used to infer the operation.
-function toolStyle(kind?: string) {
+function toolStyle(t: Translate, kind?: string) {
   switch (kind) {
-    case 'commandExecution': case 'execute': return { Icon: Terminal, label: '执行命令' }
-    case 'subagent_collab': return { Icon: GitFork, label: '子代理协作' }
-    case 'fileChange': case 'edit': case 'delete': case 'move': return { Icon: FileDiff, label: '文件操作' }
-    case 'read': case 'search': return { Icon: FileSearch, label: '查阅资料' }
-    case 'webSearch': case 'fetch': return { Icon: Globe, label: '网络检索' }
-    case 'mcpToolCall': case 'mcp': return { Icon: Plug, label: 'MCP 工具' }
-    case 'image_generation': return { Icon: ImageIcon, label: '生成图片' }
-    case 'audio_generation': return { Icon: AudioLines, label: '生成音频' }
-    case 'video_generation': return { Icon: Video, label: '生成视频' }
-    case 'review': return { Icon: ListChecks, label: '审查' }
-    case 'think': return { Icon: Brain, label: '思考' }
-    case 'switch_mode': return { Icon: ListChecks, label: '切换模式' }
-    case 'dynamicToolCall': case 'functionCallOutput': case 'hookPrompt': return { Icon: Plug, label: '扩展工具' }
-    default: return { Icon: Wrench, label: '工具调用' }
+    case 'commandExecution': case 'execute': return { Icon: Terminal, label: t('work.runCommand') }
+    case 'subagent_collab': return { Icon: GitFork, label: t('work.collaboration') }
+    case 'fileChange': case 'edit': case 'delete': case 'move': return { Icon: FileDiff, label: t('work.files') }
+    case 'read': case 'search': return { Icon: FileSearch, label: t('work.lookup') }
+    case 'webSearch': case 'fetch': return { Icon: Globe, label: t('work.web') }
+    case 'mcpToolCall': case 'mcp': return { Icon: Plug, label: t('work.mcp') }
+    case 'image_generation': return { Icon: ImageIcon, label: t('work.image') }
+    case 'audio_generation': return { Icon: AudioLines, label: t('work.audio') }
+    case 'video_generation': return { Icon: Video, label: t('work.video') }
+    case 'review': return { Icon: ListChecks, label: t('work.review') }
+    case 'think': return { Icon: Brain, label: t('campus.thinking') }
+    case 'switch_mode': return { Icon: ListChecks, label: t('work.mode') }
+    case 'dynamicToolCall': case 'functionCallOutput': case 'hookPrompt': return { Icon: Plug, label: t('work.extension') }
+    default: return { Icon: Wrench, label: t('work.tool') }
   }
 }
 
+function duration(locale: string, ms: number) {
+  const short = ms < 1000
+  return (short ? ms : ms / 1000).toLocaleString(locale, {
+    style: 'unit', unit: short ? 'millisecond' : 'second',
+    minimumFractionDigits: short ? 0 : 1, maximumFractionDigits: short ? 0 : 1
+  })
+}
+
 function ToolRow({ tool, inGroup, sessionId }: { tool: Tool; inGroup?: boolean; sessionId?: string }) {
+  const { t, intlLocale, locale } = useLanguage()
   const [expanded, setExpanded] = useState(false)
-  const { Icon, label } = toolStyle(tool.kind)
+  const { Icon, label } = toolStyle(t, tool.kind)
   const titleData = jsonData(tool.title)
   const input = tool.input || (titleData ? tool.title : undefined)
   const details = !!(input || tool.output || tool.structuredOutput)
   const command = tool.kind === 'commandExecution' || tool.kind === 'execute'
   const previewCommand = command && inGroup && input && !jsonData(input)
+  // A JSON title may be the only copy of the actual tool input. Localize
+  // only the visible title, keeping the payload and resource routing intact.
+  const title = (command && input) || titleData ? undefined : displayToolTitle(locale, tool)
   const summary = <>
     {details && <ChevronRight size={14} />}
     <Icon size={15} aria-label={label} />
-    <span>{previewCommand ? <code>{input}</code> :
-      (command && input) || titleData ? label : <AgentText inline text={tool.title || label} />}</span>
+    <span dir="auto" title={title}>{previewCommand ? <code>{input}</code> :
+      title ? <AgentText inline text={title} /> : label}</span>
     <small className={tool.status === 'failed' ? 'danger' : tool.status === 'running' ? 'gold' : ''}>
-      {tool.durationMs != null && (tool.durationMs < 1000 ? tool.durationMs + ' ms' : (tool.durationMs / 1000).toFixed(1) + ' s')} {' '}
-      {{ failed: '失败', running: '运行中', completed: '完成', cancelled: '已取消' }[tool.status]}
-      {tool.exitCode != null && tool.exitCode !== 0 && ` · 退出码 ${tool.exitCode}`}
+      {tool.durationMs != null && duration(intlLocale, tool.durationMs)} {' '}
+      {t({ failed: 'common.failed', running: 'main.running', completed: 'common.done', cancelled: 'common.cancelled' }[tool.status])}
+      {tool.exitCode != null && tool.exitCode !== 0 && <> · {t('work.exit')} <bdi>{tool.exitCode.toLocaleString(intlLocale, { useGrouping: false })}</bdi></>}
     </small>
   </>
   const resources = <ResponseResources resources={tool.resources} sessionId={sessionId} tool={tool} />
@@ -82,27 +102,28 @@ function ToolRow({ tool, inGroup, sessionId }: { tool: Tool; inGroup?: boolean; 
   return <><details className="work-tool" onToggle={e => setExpanded(e.currentTarget.open)}>
     <summary>{summary}</summary>
     {expanded && <div className="work-command">
-      {input && <CodePanel label={command ? '命令' : '输入参数'} code={input} />}
+      {input && <CodePanel label={command ? t('work.command') : t('work.input')} code={input} />}
       {tool.output && (tool.kind === 'subagent_collab' ? <AgentText text={tool.output} sessionId={sessionId} /> :
-        <CodePanel label={command ? '命令输出' : '返回结果'} code={tool.output} />)}
+        <CodePanel label={command ? t('work.output') : t('work.returned')} code={tool.output} />)}
       {tool.structuredOutput && tool.structuredOutput !== tool.output &&
-        <CodePanel label="结构化结果" language="json" code={tool.structuredOutput} />}
+        <CodePanel label={t('work.structured')} language="json" code={tool.structuredOutput} />}
     </div>}
   </details>{resources}</>
 }
 
 function ToolGroup({ tools, sessionId }: { tools: Tool[]; sessionId?: string }) {
+  const { t, intlLocale } = useLanguage()
   if (tools.length === 1 || tools[0]!.kind === 'subagent_collab') {
     return <div className="work-tool-list">{tools.map(t => <ToolRow key={t.id} tool={t} sessionId={sessionId} />)}</div>
   }
-  const { Icon, label } = toolStyle(tools[0]!.kind)
+  const { Icon, label } = toolStyle(t, tools[0]!.kind)
   const failed = tools.filter(t => t.status === 'failed').length
   const running = tools.filter(t => t.status === 'running').length
   return <details className="work-tools">
     <summary>
-      <ChevronRight size={14} /><Icon size={15} />{label} · {tools.length} 次
-      {running > 0 && <span className="gold">{running} 项运行中</span>}
-      {failed > 0 && <span className="danger">{failed} 项失败</span>}
+      <ChevronRight size={14} /><Icon size={15} />{label} · {tools.length.toLocaleString(intlLocale)}
+      {running > 0 && <span className="gold">{t('main.running')} · {running.toLocaleString(intlLocale)}</span>}
+      {failed > 0 && <span className="danger">{t('common.failed')} · {failed.toLocaleString(intlLocale)}</span>}
     </summary>
     {tools.map(t => <ToolRow key={t.id} tool={t} inGroup sessionId={sessionId} />)}
   </details>
@@ -124,6 +145,7 @@ function RequestLink({ entry }: { entry: EscalationItem }) {
 export function WorkPrompt({ prompt, answer, busy, titled, sessionId, source }: {
   prompt: Prompt; answer?: AnswerPrompt; busy?: boolean; titled?: boolean; sessionId?: string; source?: string
 }) {
+  const { t, intlLocale, locale } = useLanguage()
   const [text, setText] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const pending = prompt.status === 'pending'
@@ -132,74 +154,81 @@ export function WorkPrompt({ prompt, answer, busy, titled, sessionId, source }: 
     q.promptId === (approval ? prompt.approvalId : prompt.questionId))
   if (pending && entry) return <RequestLink entry={entry} />
   const multi = !approval && prompt.allowMultiple
+  const chosen = !approval && !pending && prompt.options.find(o => o.optionId === prompt.chosenOptionId)
   const response = approval
-    ? (prompt.status === 'approved' ? '已批准' : prompt.chosenOption === 'cancel' ? '已取消' : '已拒绝')
-    : prompt.status === 'cancelled' ? '已取消'
-      : prompt.answerText || prompt.options.find(o => o.optionId === prompt.chosenOptionId)?.label || '已回答'
-  const body = approval ? prompt.summary : prompt.question
+    ? (prompt.status === 'approved' ? t('chat.approved') : prompt.chosenOption === 'cancel' ? t('common.cancelled') : t('chat.rejected'))
+    : prompt.status === 'cancelled' ? t('common.cancelled')
+      : prompt.answerText || (chosen && approvalLabel(chosen, locale)) || t('chat.replied')
+  const title = approvalTitle(prompt, locale)
+  const body = approvalSummary(prompt, locale)
   return <div className={pending ? 'work-prompt' : 'work-prompt resolved'}>
     <div className="work-byline">
       {approval ? <ShieldCheck size={16} /> : <MessageCircleQuestion size={16} />}
-      <strong><AgentText inline text={titled ? body : prompt.title || (approval ? '操作审批' : '需要确认')} /></strong>
+      <strong><AgentText inline text={titled ? body : title || (approval ? t('work.approval') : t('common.pending'))} /></strong>
       {source && <small title={source}>{source}</small>}
-      {multi && <small>可多选</small>}
+      {multi && <small>{t('work.multiple')}</small>}
     </div>
-    {!titled && body !== prompt.title && <AgentText text={body} sessionId={sessionId} />}
-    {approval && prompt.command && <CodePanel code={prompt.command} label="请求执行" language="shell" />}
+    {!titled && body !== title && <AgentText text={body} sessionId={sessionId} />}
+    {approval && prompt.command && <CodePanel code={prompt.command} label={t('work.runCommand')} language="shell" />}
     {approval && prompt.filePath && <FileLink path={prompt.filePath} sessionId={sessionId}><code>{prompt.filePath}</code></FileLink>}
-    {!pending ? <AgentText text={response} /> : !answer ? <small className="session-attention">待确认</small> :
+    {!pending ? <AgentText text={response} /> : !answer ? <small className="session-attention">{t('common.pending')}</small> :
       approval && prompt.form?.fields.length ? <ApprovalForm prompt={prompt} answer={answer} busy={busy} /> : <>
       <div className="work-options">
         {prompt.options.map(o => {
           const active = selected.includes(o.optionId)
-          const copy = <span className={'recommended' in o && o.recommended ? 'gold' : undefined}><AgentText inline text={o.label} />
-            {'description' in o && o.description && <small><AgentText inline text={o.description} /></small>}
+          const label = approvalLabel(o, locale)
+          const description = approvalDescription(o, locale)
+          const copy = <span className={'recommended' in o && o.recommended ? 'gold' : undefined}><AgentText inline text={label} />
+            {description && <small><AgentText inline text={description} /></small>}
           </span>
           return multi ? <label key={o.optionId}>
             <input type="checkbox" checked={active} disabled={busy} onChange={() => setSelected(active
               ? selected.filter(id => id !== o.optionId) : [...selected, o.optionId])} />{copy}
           </label> : <button key={o.optionId} type="button" className="small" data-kind={'kind' in o ? o.kind : undefined}
+            aria-label={!label && 'kind' in o ? approvalActionName(o.kind, t) : undefined}
             disabled={busy} onClick={() => answer(prompt, o.optionId)}>
             {'kind' in o && <ApprovalIcon kind={o.kind} />}{copy}
           </button>
         })}
       </div>
       {multi && <button className="small primary" disabled={busy || !selected.length}
-        onClick={() => answer(prompt, undefined, undefined, selected)}><Check size={15} />提交所选 {selected.length || ''}</button>}
+        onClick={() => answer(prompt, undefined, undefined, selected)}><Check size={15} />{t('work.submitSelected')} {selected.length ? selected.length.toLocaleString(intlLocale) : ''}</button>}
       {!approval && prompt.allowFreeText && <form className="composer"
         onSubmit={e => { e.preventDefault(); if (!busy && text.trim()) answer(prompt, undefined, text.trim()) }}>
-        <input aria-label="自定义回答" value={text} onChange={e => setText(e.target.value)} placeholder="输入回答…" />
-        <button type="submit" disabled={busy || !text.trim()} className="primary" aria-label="提交回答"><Check size={16} /></button>
+        <input dir="auto" aria-label={t('work.custom')} value={text} onChange={e => setText(e.target.value)} placeholder={t('work.enter')} />
+        <button type="submit" disabled={busy || !text.trim()} className="primary" aria-label={t('work.submitAnswer')}><Check size={16} /></button>
       </form>}
     </>}
   </div>
 }
 
 function ImageResult({ block, sessionId }: { block: Extract<LocalMessageBlock, { type: 'generated_image' }>; sessionId?: string }) {
-  const { path, status, description, error } = block
-  const label = block.purpose === 'view'
-    ? { running: '正在查看图片', completed: '已查看图片', failed: '查看图片失败' }
-    : { running: '图片生成中', completed: '已生成图片', failed: '图片生成失败' }
+  const { t, locale } = useLanguage()
+  const { path, status, description } = block
+  const error = status === 'failed' ? workNoticeText(locale, block.errorNotice) ?? block.error : undefined
+  const label = t(block.purpose === 'view' ? 'work.viewImage' : 'work.image')
+  const state = t({ running: 'main.running', completed: 'common.done', failed: 'common.failed' }[status])
   return <div>
-    <div className="work-byline"><ImageIcon size={16} />{label[status]}
+    <div className="work-byline"><ImageIcon size={16} />{label} · {state}
       {path && <small title={path}><FileLink path={path} sessionId={sessionId}>{path.split('/').pop()}</FileLink></small>}
     </div>
     {description && <AgentText text={description} sessionId={sessionId} />}
-    {status === 'failed' && error && <small className="danger">{error}</small>}
+    {error && <small className="danger">{error}</small>}
     {status === 'completed' && (path
       ? <MediaPreview key={path} sessionId={sessionId} path={path} label={description} mimeType="image/*" />
-      : <small>暂无可用预览</small>)}
+      : <small>{t('people.preview')} · {t('common.unavailable')}</small>)}
   </div>
 }
 
 function FileChange({ change, sessionId }: { change: Extract<LocalMessageBlock, { type: 'file_change' }>; sessionId?: string }) {
+  const { t, intlLocale } = useLanguage()
   const [open, setOpen] = useState(false)
   const summary = <>
-    <FileDiff size={15} />{{ modified: '修改', added: '新增', deleted: '删除' }[change.kind]}
+    <FileDiff size={15} />{{ modified: t('git.modified'), added: t('git.added'), deleted: t('git.deleted') }[change.kind]}
     {change.kind === 'deleted' ? <code>{change.path}</code> :
       <FileLink path={change.path} sessionId={sessionId}><code>{change.path}</code></FileLink>}
-    {change.additions != null && <span className="mint">+{change.additions}</span>}
-    {change.deletions != null && <span className="danger">−{change.deletions}</span>}
+    {change.additions != null && <span className="mint">+{change.additions.toLocaleString(intlLocale)}</span>}
+    {change.deletions != null && <span className="danger">−{change.deletions.toLocaleString(intlLocale)}</span>}
   </>
   return change.diff ? <details className="work-change" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary><ChevronRight size={14} />{summary}</summary>
@@ -218,6 +247,7 @@ export function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
   sessionId?: string
   compactImages?: boolean
 }) {
+  const { t, locale } = useLanguage()
   const panel = useWorkspacePanel()
   const rows: (Exclude<LocalMessageBlock, Tool> | Tool[])[] = []
   for (const block of blocks) {
@@ -234,11 +264,12 @@ export function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
       switch (block.type) {
         case 'thinking':
         case 'text': {
-          const label = block.type === 'thinking' ? (block.done ? '思考摘要' : '思考摘要 · 生成中')
-            : block.review ? '审查结论' : block.plan ? '执行方案' : block.commentary ? '进展说明' : ''
+          const notice = block.type === 'text' ? workNoticeText(locale, block.errorNotice) : undefined
+          const label = block.type === 'thinking' ? (block.done ? t('work.thoughts') : t('work.thoughts') + ' · ' + t('campus.thinking'))
+            : block.review ? t('work.review') + ' · ' + t('work.returned') : block.plan ? t('work.plan') : block.commentary ? t('work.commentary') : ''
           return <div className={label ? 'work-narration annotated' : 'work-narration'} key={block.id}>
             {label && <small>{label}</small>}
-            <AgentText text={block.text} sessionId={sessionId} />
+            <AgentText text={notice ?? block.text} sessionId={sessionId} />
             {block.type === 'text' && <ResponseResources resources={block.resources} sessionId={sessionId} />}
           </div>
         }
@@ -255,7 +286,7 @@ export function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
         case 'generated_image':
           if (compactImages && block.status === 'completed' && block.path) {
             return <MediaPreview key={block.id} sessionId={sessionId} path={block.path}
-              mimeType="image/*" label={block.description || '会议图片'} />
+              mimeType="image/*" label={block.description || t('app.meeting') + ' · ' + t('chat.image')} />
           }
           return <ImageResult key={block.id} block={block} sessionId={sessionId} />
       }
@@ -264,28 +295,30 @@ export function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
 }
 
 const itemStates: Record<EmployeeWorkItem['status'], string> = {
-  in_progress: '进行中', waiting: '等待中', needs_you: '待处理', done: '已交付', cancelled: '已取消'
+  in_progress: 'work.active', waiting: 'common.waiting', needs_you: 'work.action', done: 'common.delivered', cancelled: 'common.cancelled'
 }
 
 export const itemTime = createTimeFormatter({ month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 
 export function ItemState({ item }: { item: EmployeeWorkItem }) {
+  const { t } = useLanguage()
   return item.archivedAt
-    ? <span className="work-state is-archived" title={'归档于 ' + itemTime(item.archivedAt)}><Archive size={14} />已归档</span>
-    : item.acceptedAt ? <span className="work-state is-done">已完成</span>
-    : <span className={`work-state is-${item.status}`}>{itemStates[item.status]}</span>
+    ? <span className="work-state is-archived" title={t('people.archived') + ' · ' + itemTime(item.archivedAt)}><Archive size={14} />{t('people.archived')}</span>
+    : item.acceptedAt ? <span className="work-state is-done">{t('common.done')}</span>
+    : <span className={`work-state is-${item.status}`}>{t(itemStates[item.status])}</span>
 }
 
 export const clockTime = createTimeFormatter({ hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false })
 
 function AutomaticMessage({ message }: { message: LocalMessage }) {
+  const { t } = useLanguage()
   const source = message.text || message.blocks.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n')
   return <div className="work-automatic">
-    <div className="work-byline"><GitFork size={15} /><strong>自动指令</strong>
+    <div className="work-byline"><GitFork size={15} /><strong>{t('work.automatic')}</strong>
       <time>{clockTime(message.createdAt)}</time>
     </div>
-    <details><summary><ChevronRight size={14} />查看原始指令</summary>
-      <CodePanel code={source} label="发送给代理的内容" />
+    <details><summary><ChevronRight size={14} />{t('work.original')}</summary>
+      <CodePanel code={source} label={t('work.sent')} />
     </details>
   </div>
 }
@@ -297,43 +330,51 @@ export function hasWorkContent(message: LocalMessage) {
 }
 
 export function SessionProgress({ session }: { session: LocalSession }) {
+  const { t, intlLocale } = useLanguage()
   const { goal, backgroundTaskCount } = session
   if (!goal && !backgroundTaskCount) return null
   return <div className="work-progress">
     {goal && <details>
       <summary><ChevronRight size={14} /><ListChecks size={15} />
-        目标 · {{ active: '进行中', paused: '暂停', blocked: '受阻', usageLimited: '用量受限', budgetLimited: '预算已用完', complete: '已完成' }[goal.status]}
+        {t('people.goal')} · {t({ active: 'work.active', paused: 'campus.paused', blocked: 'work.blocked', usageLimited: 'work.limited', budgetLimited: 'work.budget', complete: 'common.done' }[goal.status])}
         <span>{goal.objective}</span>
       </summary>
       <AgentText text={goal.objective} />
-      {(goal.tokensUsed != null || goal.timeUsedSeconds != null) && <small>{[
-        goal.tokensUsed != null && '已用 ' + goal.tokensUsed.toLocaleString() +
-          (goal.tokenBudget != null ? ' / ' + goal.tokenBudget.toLocaleString() : '') + ' tokens',
-        goal.timeUsedSeconds != null && '用时 ' + Math.round(goal.timeUsedSeconds).toLocaleString() + ' 秒'
-      ].filter(Boolean).join(' · ')}</small>}
+      {(goal.tokensUsed != null || goal.timeUsedSeconds != null) && <small>
+        {goal.tokensUsed != null && <>{t('chat.tokens')} · {t('providers.used')} <bdi dir="ltr">
+          {goal.tokensUsed.toLocaleString(intlLocale)}
+          {goal.tokenBudget != null && ' / ' + goal.tokenBudget.toLocaleString(intlLocale)}
+        </bdi></>}
+        {goal.tokensUsed != null && goal.timeUsedSeconds != null && ' · '}
+        {goal.timeUsedSeconds != null && <>{t('work.elapsed')} · {Math.round(goal.timeUsedSeconds).toLocaleString(intlLocale,
+          { style: 'unit', unit: 'second', unitDisplay: 'long' })}</>}
+      </small>}
     </details>}
-    {!!backgroundTaskCount && <div role="status"><Timer size={14} />后台等待 · {backgroundTaskCount} 项</div>}
+    {!!backgroundTaskCount && <div role="status"><Timer size={14} />{t('people.background')} · {backgroundTaskCount.toLocaleString(intlLocale)}</div>}
   </div>
 }
 
 export function TurnDiff({ diff }: { diff?: string }) {
+  const { t } = useLanguage()
   const [open, setOpen] = useState(false)
   if (!diff) return null
   return <details className="work-change" onToggle={e => setOpen(e.currentTarget.open)}>
-    <summary><ChevronRight size={14} /><FileDiff size={15} />本轮变更</summary>
+    <summary><ChevronRight size={14} /><FileDiff size={15} />{t('work.diff')}</summary>
     {open && <CodePanel code={diff} language="diff" />}
   </details>
 }
 
 const childStatus = new Map<string, [label: string, tone: string]>([
-  ['completed', ['完成', 'session-done']], ['succeeded', ['完成', 'session-done']], ['done', ['完成', 'session-done']],
-  ['running', ['执行中', 'session-running']], ['inprogress', ['执行中', 'session-running']],
-  ['pending', ['待执行', 'session-muted']], ['queued', ['排队中', 'session-muted']],
-  ['failed', ['失败', 'session-error']], ['error', ['失败', 'session-error']], ['errored', ['失败', 'session-error']],
-  ['cancelled', ['已取消', 'session-muted']], ['interrupted', ['已中断', 'session-error']],
-  ['waiting_parent', ['等待答复', 'session-attention']], ['asking', ['等待答复', 'session-attention']],
-  ['requires_action', ['待确认', 'session-attention']], ['waiting_approval', ['待确认', 'session-attention']],
-  ['shutdown', ['已结束', 'session-done']]
+  ['completed', ['common.done', 'session-done']], ['succeeded', ['common.done', 'session-done']], ['done', ['common.done', 'session-done']],
+  ['running', ['main.running', 'session-running']], ['inprogress', ['main.running', 'session-running']],
+  ['pending', ['work.pending', 'session-muted']], ['queued', ['common.queued', 'session-muted']],
+  ['failed', ['common.failed', 'session-error']], ['error', ['common.failed', 'session-error']], ['errored', ['common.failed', 'session-error']],
+  ['cancelled', ['common.cancelled', 'session-muted']], ['interrupted', ['common.interrupted', 'session-error']],
+  ['waiting_parent', ['common.reply', 'session-attention']], ['asking', ['common.reply', 'session-attention']],
+  ['requires_action', ['common.pending', 'session-attention']], ['waiting_approval', ['common.pending', 'session-attention']],
+  ['in_progress', ['main.running', 'session-running']], ['idle', ['common.idle', 'session-muted']],
+  ['waiting', ['common.waiting', 'session-attention']], ['canceled', ['common.cancelled', 'session-muted']],
+  ['stopped', ['campus.ended', 'session-done']], ['shutdown', ['campus.ended', 'session-done']]
 ])
 
 interface TaskProps {
@@ -348,10 +389,25 @@ interface TaskProps {
 function TaskNotice({ loading, failed, running, retry }: {
   loading?: boolean; failed?: boolean; running?: boolean; retry?: () => void
 }) {
+  const { t } = useLanguage()
   return <div className="work-child-notice" role="status">
-    {failed ? '暂时无法读取工作会话。' : loading ? '正在读取工作会话…' : running ? '等待机器人发来进展…' : '暂无可显示的工作记录。'}
-    {failed && <button className="small" type="button" onClick={retry}><RotateCw size={15} />重试</button>}
+    {failed ? t('work.workerChat') + ' · ' + t('people.readFailed')
+      : loading ? t('work.workerChat') + ' · ' + t('common.loading')
+      : running ? t('work.latest') + ' · ' + t('common.waiting') : t('people.record') + ' · ' + t('people.empty')}
+    {failed && <button className="small" type="button" onClick={retry}><RotateCw size={15} />{t('common.retry')}</button>}
   </div>
+}
+
+// Only companion fields carry app provenance. Older or unrecognized notices
+// leave the original task status, external diagnostic or model text intact.
+export function workNoticeText(locale: Locale, notice?: string) {
+  const source = captureMainMessage(notice)
+  return source ? displayMainMessage(locale, source) : undefined
+}
+
+export function traceErrorText(locale: Locale, trace?: RobotTraceResult | null) {
+  if (!trace) return
+  return workNoticeText(locale, trace.errorNotice) ?? trace.error
 }
 
 function WorkerConversation({ agent, sessionId, messageId, chatId, busy, answer, panel, childId }: TaskProps & {
@@ -361,6 +417,7 @@ function WorkerConversation({ agent, sessionId, messageId, chatId, busy, answer,
 }) {
   const { spaceKey, robotTrace } = useIIParkStore()
   const [session, setSession] = useState<LocalSession | null>()
+  const liveError = useWorkError(session, childId)
   const [attempt, retry] = useState(0)
   useEffect(() => {
     const watcher = watchSession(childId, setSession, () => setSession(null),
@@ -383,14 +440,14 @@ function WorkerConversation({ agent, sessionId, messageId, chatId, busy, answer,
     retry={() => { setSession(undefined); retry(n => n + 1) }} />
   const messages = session.messages.filter(hasWorkContent)
   const report = session.subagentReportDone?.summary
-  const error = session.lastError || agent.error
+  const error = liveError ?? (session.status === 'error' ? agent.error : undefined)
   const answerHere: AnswerPrompt | undefined = answer && ((prompt, option, text, options, form, target) =>
     answer(prompt, option, text, options, form, target ?? session.id))
   return <>
     <SessionProgress session={session} />
     {messages.map(m => <WorkMessage key={m.id} message={m} sessionId={session.id} chatId={chatId}
       answer={answerHere} busy={busy} />)}
-    {report && report !== error && !messages.some(m => m.role === 'assistant' &&
+    {report && (!error || (report !== session.lastError && report !== agent.error)) && !messages.some(m => m.role === 'assistant' &&
       (m.text === report || m.blocks.some(b => b.type === 'text' && b.text === report))) &&
       <AgentText text={report} sessionId={session.id} />}
     {error && <div className="work-warning">{error}</div>}
@@ -399,26 +456,33 @@ function WorkerConversation({ agent, sessionId, messageId, chatId, busy, answer,
   </>
 }
 
-// Native adapters can attach blocks directly to a turn. Only hydrate a missing
-// trace, and never give a read-only trace the controls of a live request.
+// Native adapters can attach blocks directly to a turn. Those blocks keep
+// their live controls even if we need the trace for an error notice.
 function InlineWork({ agent, chatId, sessionId, messageId, answer, busy }: TaskProps) {
+  const { locale } = useLanguage()
   const store = useIIParkStore()
-  const [trace, setTrace] = useState<LocalMessageBlock[] | null>()
+  const [trace, setTrace] = useState<RobotTraceResult | null>()
   const [attempt, retry] = useState(0)
-  const hydrate = !!chatId && agent.source !== 'iipark' && !agent.childSessionId && !agent.blocks?.length
+  const native = !!chatId && agent.source !== 'iipark' && !agent.childSessionId
+  const hydrate = native && !agent.blocks?.length
+  const readTrace = hydrate || (native && !!agent.error)
   useEffect(() => {
-    if (!hydrate || !chatId) return
+    if (!readTrace || !chatId) return
     let closed = false
     const robotId = 's:' + agent.id
     setTrace(undefined)
     void store.robotTrace(chatId, robotId).then(result => {
       if (!closed) setTrace(matchesTrace(result, { parentId: sessionId, messageId, agentId: agent.id })
-        ? result.blocks : null)
+        ? result : null)
     }, () => { if (!closed) setTrace(null) })
     return () => { closed = true }
-  }, [store, hydrate, chatId, sessionId, messageId, agent.id, agent.status, attempt])
-  const blocks = (hydrate ? trace : agent.blocks) ?? []
-  const hasContent = agent.message || agent.error || agent.turnDiff || agent.planSteps?.length || agent.planExplanation ||
+  }, [store, readTrace, chatId, sessionId, messageId, agent.id, agent.status, agent.error, attempt])
+  const blocks = (hydrate ? trace?.blocks : agent.blocks) ?? []
+  // A refreshed mirror may already have a different diagnostic from the
+  // in-flight trace. Only its matching companion can label that diagnostic.
+  const error = readTrace && trace && (!agent.error || trace.error === agent.error)
+    ? traceErrorText(locale, trace) : agent.error
+  const hasContent = agent.message || error || agent.turnDiff || agent.planSteps?.length || agent.planExplanation ||
     blocks.some(visibleBlock)
   return <>
     <WorkPlan steps={agent.planSteps} explanation={agent.planExplanation} />
@@ -426,25 +490,26 @@ function InlineWork({ agent, chatId, sessionId, messageId, answer, busy }: TaskP
     {agent.message && !blocks.some(b => b.type === 'text' && b.text.trim() && !b.commentary && !b.plan) &&
       <AgentText text={agent.message} sessionId={sessionId} />}
     {!blocks.some(b => b.type === 'file_change' && b.diff) && <TurnDiff diff={agent.turnDiff} />}
-    {agent.error && <div className="danger">{agent.error}</div>}
+    {error && <div className="danger">{error}</div>}
     {(!hasContent || (hydrate && trace === null)) && <TaskNotice running={agent.status === 'running'}
       loading={hydrate && trace === undefined} failed={hydrate && trace === null} retry={() => retry(n => n + 1)} />}
   </>
 }
 
 function Subagent(props: TaskProps) {
+  const { t } = useLanguage()
   const { agent, sessionId, chatId } = props
   const [open, setOpen] = useState(false)
   const id = useId()
   const row = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
-  const assignment = agent.title || agent.role || agent.description || '子代理'
+  const assignment = agent.title || agent.role || agent.description || t('main.subagent')
   const title = agent.sessionTitle && agent.sessionTitle !== assignment
     ? assignment + ' · ' + agent.sessionTitle : assignment
   const pending = !!(agent.pendingApprovalCount || agent.pendingQuestionCount) || agent.blocks?.some(b =>
     (b.type === 'approval' || b.type === 'ask_question') && b.status === 'pending')
   const child = childStatus.get(agent.status?.toLowerCase() ?? '')
-  const status = pending ? '待确认' : child?.[0] || agent.status
+  const status = pending ? t('common.pending') : (child ? t(child[0]) : agent.status)
   const managed = agent.source === 'iipark'
   const request = useContext(ChatRequests).find(q => q.sessionId === agent.childSessionId)
 
@@ -484,12 +549,12 @@ function Subagent(props: TaskProps) {
     row.current?.focus({ preventScroll: true })
   }}>
     <button type="button" className="work-child-toggle" ref={row} id={id} aria-expanded={open} aria-controls={id + '-body'}
-      title={(open ? '收起工作会话 · ' : '展开工作会话 · ') + title} onClick={() => setOpen(v => !v)}>
+      title={[t(open ? 'work.collapse' : 'work.expand'), t('work.workerChat'), title].join(' · ')} onClick={() => setOpen(v => !v)}>
       <ChevronRight size={15} aria-hidden="true" />
       <span className="work-child-avatar" aria-hidden="true">
         <RobotPortrait id={'s:' + agent.id} source={managed ? 'subagent' : 'native'} fallback={<GitFork size={15} />} />
       </span>
-      <span className="work-child-title">{title}</span>
+      <span className="work-child-title" dir="auto">{title}</span>
       {!request && <small className={pending ? 'session-attention' : agent.error ? 'session-error' :
         child?.[1] ?? 'session-muted'}>{status}</small>}
     </button>
@@ -506,7 +571,7 @@ function Subagent(props: TaskProps) {
 
 // Chat replies and work notices have separate receipts, even when they share a chat.
 export function ReplySeen({ sessionId, messageId, onRead, onError }: {
-  sessionId: string; messageId: string; onRead?: () => void; onError: (message: string) => void
+  sessionId: string; messageId: string; onRead?: () => void; onError: (error: unknown) => void
 }) {
   const marker = useRef<HTMLSpanElement>(null)
   const callbacks = useRef({ onRead, onError })
@@ -522,7 +587,7 @@ export function ReplySeen({ sessionId, messageId, onRead, onError }: {
       observer.disconnect()
       void window.iipark.sessions.readBossReply(sessionId, messageId)
         .then(() => callbacks.current.onRead?.())
-        .catch(e => callbacks.current.onError(e instanceof Error ? e.message : '标为已读失败'))
+        .catch(e => callbacks.current.onError(e ?? actionError(tr => tr('chat.read') + ' · ' + tr('common.failed'))))
     }
     const observer = new IntersectionObserver(([entry]) => {
       visible = !!entry?.isIntersecting
@@ -547,11 +612,12 @@ export function WorkMessage({ message, answer, busy, sessionId, employeeName, ch
   chatId?: string
   message: LocalMessage; answer?: AnswerPrompt; busy: boolean; sessionId: string
 }) {
+  const { t } = useLanguage()
   if (message.role === 'user' && message.automated) return <AutomaticMessage message={message} />
   const owner = message.role === 'user'
   return <div className="work-message" data-role={message.role}>
     <div className="work-byline">
-      <strong>{owner ? '你' : message.role === 'assistant' ? employeeName || '执行代理' : '系统'}</strong>
+      <strong>{owner ? t('work.you') : message.role === 'assistant' ? employeeName || t('work.agent') : t('work.system')}</strong>
       <time>{clockTime(message.createdAt)}</time>
     </div>
     <ChatReferences selection={message} />

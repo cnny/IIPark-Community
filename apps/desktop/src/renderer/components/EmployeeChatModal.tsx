@@ -1,5 +1,5 @@
 import { useLanguage } from '../state/i18n.js'
-import { actionError, ipcError, sessionErrorText, useLocalizedError } from '../state/useLocalizedError.js'
+import { actionError, sessionActionError, ipcError, useLocalizedError } from '../state/useLocalizedError.js'
 import { WorkspaceHost, WorkspaceButton, ItemFiles, ItemScope } from './WorkspacePanel.js'
 import { hasPortrait } from './editionPeople.js'
 import { ArrowDown, ChevronRight, ClipboardCheck, House, MessagesSquare, Plus, RotateCw, Square, SquarePen, X } from 'lucide-react'
@@ -11,7 +11,7 @@ import { useEmployeeSession } from '../state/employeeSession.js'
 import { PersonSignal } from './PersonSignal.js'
 import { engineLabel, PixelAvatar } from '../campus/pixels.js'
 import { useIIParkState, useIIParkStore } from '../state/store.js'
-import { audienceLabel } from '../state/taskDetail.js'
+import { approvalSummary, approvalTitle, audienceLabel } from '../state/taskDetail.js'
 import { changeConversation, EmployeeConversationList, useEmployeeConversations, type EmployeeConversation } from './StudioDrawer.js'
 import { EmployeeDefaults } from './EmployeeDefaults.js'
 import { AgentText } from './AgentText.js'
@@ -40,7 +40,7 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const composerDrafts = useRef(new Map<string, ChatDraft>())
   const { t, locale } = useLanguage()
-  const [error, setError] = useLocalizedError()
+  const [operationError, setError] = useLocalizedError()
   const [busy, setBusy] = useState(false)
   const [confirmHome, setConfirmHome] = useState(false)
   const [unread, setUnread] = useState(false)
@@ -51,7 +51,8 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
   const initial = useRef<'pending' | 'failed' | 'done'>('pending')
   const selection = useRef(0)
   const active = list?.find(c => c.sessionId === id)
-  const { native, reload, activity } = useEmployeeSession(id, member.botId, setError)
+  const { native, reload, activity, sessionError, readError } = useEmployeeSession(id, member.botId)
+  const error = operationError || readError
   // Only opening a conversation counts as focus. Background transcript reads do not.
   const focused = native && !native.employeeHomeChat && !member.retired ? native.id : undefined
   useEffect(() => {
@@ -295,14 +296,14 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
             </>}
           </div>}
           {running && !waiting && <p className="chat-typing" role="status">{name} {' · ' + t('people.replying') + '…'}</p>}
-          {native?.lastError ? <p className="work-warning">{sessionErrorText(locale, native)}{trailingReceipt}</p>
+          {sessionError ? <p className="work-warning">{sessionError}{trailingReceipt}</p>
             : !native?.employeeHomeChat && trailingReceipt}
           {native && pending.map(entry => <div key={entry.id} className="chat-request" id={'chat-request-' + entry.id} tabIndex={-1}>
-            {entry.workItemId && <strong>{entry.title}</strong>}
-            {entry.workItemId && entry.summary && <AgentText text={entry.summary} sessionId={id} />}
+            {entry.workItemId && <strong>{approvalTitle(entry, locale)}</strong>}
+            {entry.workItemId && entry.summary && <AgentText text={approvalSummary(entry, locale)} sessionId={id} />}
             <WorkPrompt prompt={entry.prompt} sessionId={entry.sessionId} busy={busy}
               source={entry.sessionId !== id ? entry.sessionTitle : undefined}
-              titled={!!entry.workItemId && entry.prompt.title === entry.title}
+              titled={!!entry.workItemId && entry.prompt.title === entry.title && entry.prompt.titleNotice === entry.titleNotice}
               answer={(prompt, option, text, options, form) => answer(prompt, option, text, options, form, entry.sessionId)} />
           </div>)}
         </div>
@@ -325,7 +326,7 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
               const result = await window.iipark.sessions.send({
                 sessionId: native.id, text, attachments, ...selection, deliveryReply: deliveryReplyFor(replyTask)
               })
-              if (!result.ok) throw actionError(tr => tr('people.sendError'), result)
+              if (!result.ok) throw sessionActionError(tr => tr('people.sendError'), result)
               reload.current()
               refresh.current()
               return true

@@ -134,7 +134,7 @@ export const ms: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "Sejarah perbualan diringkaskan supaya anda boleh menyambungnya.",
   "engine.emptyMessage": "Mesej tidak boleh kosong",
   "engine.busySend": "Sembang sedang berjalan. Masukkan dalam baris gilir atau klik Henti dahulu",
-  "engine.providerDisabled": "Penyedia AI “{{label}}” dinyahdayakan. Dayakan dalam Keutamaan → Penyedia AI atau pilih enjin aktif di kiri bawah.",
+  "engine.providerDisabled": "“{{label}}” tidak aktif. Buka “Tetapan”, pilih enjin tersebut di bawah “Enjin lain”, kemudian klik “Dayakan”.",
   "engine.unsupportedAgent": "Jenis ejen tidak disokong: {{agentType}}",
   "engine.globalInstructionsHeader": "[Arahan peribadi sejagat]",
   "engine.projectInstructionsHeader": "[Arahan khusus projek: {{name}}]",

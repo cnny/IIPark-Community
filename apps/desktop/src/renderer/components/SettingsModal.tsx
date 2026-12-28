@@ -1,4 +1,4 @@
-import { accountErrorText, errorText, ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { accountErrorText, accountLabelText, ipcError, noticeText, useLocalizedError } from '../state/useLocalizedError.js'
 import type { Translate } from '../../shared/i18n.js'
 import { SecretaryDetails, useOfficeSettings } from './editionForms.js'
 import { SecretaryPicker } from './SecretaryPicker.js'
@@ -159,7 +159,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
     mounted.current = true
     void Promise.allSettled([
       store.refreshProviders({ probeAuth: true }),
-      store.refreshAccounts(),
+      store.refreshAccounts({ refresh: true }),
       store.refreshQuota()
     ]).finally(() => setRefreshing(false))
     return () => { mounted.current = false }
@@ -312,13 +312,13 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
   function description(p: AiProviderStatus) {
     switch (p.id) {
       case 'claude': return t('providers.via', { name: 'Claude Code', value: 'Claude Agent ACP' }) + ' ' + t('providers.requires', { value: 'Node.js 22+' })
-      case 'hermes': return t('providers.separateLogin', { name: 'Hermes Agent', value: 'OpenAI Codex' })
+      case 'hermes': return t('providers.available', { value: 'Hermes Agent' })
       case 'workbuddy': return t('providers.via', { name: 'WorkBuddy Code', value: 'Tencent CodeBuddy Code CLI' })
       case 'opencode': return t('providers.connected', { value: 'OpenCode 2' })
       case 'qoder': return t('providers.available', { value: p.name })
       case 'cursor': return t('providers.available', { value: 'Cursor Agent CLI' })
       case 'copilot': return t('providers.available', { value: 'GitHub Copilot CLI' })
-      case 'kimi': return t('providers.separateLogin', { name: 'Kimi Code CLI', value: 'Kimi' })
+      case 'kimi': return t('providers.available', { value: 'Kimi Code CLI' })
       case 'kiro': return t('providers.available', { value: 'Kiro CLI' })
       default: return p.description
     }
@@ -330,6 +330,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
     const customId = isCustomAgentKind(p.id) ? p.id : null
     const blocked = accSnap?.supported === false || !!accSnap?.loadError || (!customId && !accSnap)
     const installed = cliInstalled(p)
+    const cliFailure = noticeText(locale, p.cliNotice) ?? p.cliError
     const enabled = installed && p.enabled
     const missing = p.cliState === 'missing' || (!p.cliState && !installed)
     const reachedTarget = enabled === (job?.action !== 'disable')
@@ -381,7 +382,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
           {status.phase === 'error' && <button type="button" className="small" disabled={saving}
             onClick={() => handleToggleProvider(p.id, status.action, status.retryPath)}><RotateCw size={15} />{t('common.retry')}</button>}
         </div>}
-      {(p.cliNotice || p.cliError) && <small className="danger">{p.cliNotice ? errorText(ipcError(p.cliNotice)) : p.cliError}</small>}
+      {cliFailure && <small className="danger">{cliFailure}</small>}
       {customId && <small>{installed ? t('providers.customAuth') : t('settings.manualHint')}</small>}
       {!installed && !p.installCommand && !customId && <small>{p.binaryName} · {t('providers.docs')} · {t('settings.manualHint')}</small>}
 
@@ -629,6 +630,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
                   {connected.map(p => {
                     const snapshot = accounts?.providers[p.id as AgentProvider]
                     const active = snapshot?.accounts.find(a => a.id === snapshot.activeAccountId)
+                    const accountName = active && accountLabelText(locale, active)
                     const row = usage.find(r => r.id === p.id)
                     const login = providerLogin(p, accounts, catalog[p.id])
                     return <button key={p.id} type="button" className="provider-link" onClick={() => navigate(p.id)}
@@ -636,7 +638,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
                       <i style={{ background: engineColor(p.id) }} />
                       <span className="provider-identity">
                         <strong>{p.name}</strong>
-                        <small title={active?.label}>{active ? [active.label, active.planType].filter(Boolean).join(' · ') : t(AUTH_LABELS[login].text)}</small>
+                        <small title={accountName}>{active ? [accountName, active.planType].filter(Boolean).join(' · ') : t(AUTH_LABELS[login].text)}</small>
                       </span>
                       {snapshot?.supported && login === 'unauthenticated'
                         ? <span className="provider-action">{t('common.signIn')}</span>

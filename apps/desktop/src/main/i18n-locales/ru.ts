@@ -118,7 +118,7 @@ export const ru: Record<MainTranslationKey, string> = {
   "engine.compactFallbackDone": "История диалога сжата в краткую сводку для бесшовного продолжения.",
   "engine.emptyMessage": "Сообщение не может быть пустым",
   "engine.busySend": "Чат сейчас выполняется; добавьте в очередь или сначала нажмите «Остановить»",
-  "engine.providerDisabled": "AI-провайдер «{{label}}» отключён в настройках. Включите его в разделе «Настройки → AI-провайдеры» или выберите другой доступный движок в переключателе внизу слева.",
+  "engine.providerDisabled": "Движок «{{label}}» отключён. Откройте «Настройки», выберите этот движок в разделе «Другие движки» и нажмите «Включить».",
   "engine.unsupportedAgent": "Неподдерживаемый тип агента: {{agentType}}",
   "engine.globalInstructionsHeader": "[Глобальные персональные инструкции]",
   "engine.projectInstructionsHeader": "[Инструкции проекта: {{name}}]",
