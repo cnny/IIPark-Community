@@ -9,7 +9,7 @@ import path from 'node:path'
 import { AGENT_KINDS, agentName, isCustomAgentKind } from '@iipark/protocol'
 import { z } from 'zod'
 import { AGENT_BINARIES, hasManagedAccounts, KEY_PROVIDERS, usesProviderKey } from '../../shared/agents.js'
-import { agentExecutable, cliAccountEnv } from './agent-environment.js'
+import { agentExecutable, cliAccountEnv, CURSOR_AUTH_FILE } from './agent-environment.js'
 import { assertProfile, checkDatabase, checkStagingTree, directoryExists, privateFile, readPrivate, unsafeAccount } from './orca-accounts/private-path.js'
 import { probeCliAccount } from './cli-accounts.js'
 import { AccountLogin, AGY_APP_DIR, checkIsolation, type LoginOptions } from './orca-accounts/login.js'
@@ -350,7 +350,7 @@ function loginFile(provider: AgentProvider, env: Record<string, string>) {
   if (provider === 'codex') return path.join(env.CODEX_HOME!, 'auth.json')
   if (provider === 'antigravity') return path.join(env.GEMINI_HOME!, AGY_APP_DIR, 'antigravity-oauth-token')
   if (provider === 'opencode') return path.join(env.XDG_DATA_HOME!, 'opencode', 'opencode.db')
-  if (provider === 'cursor') return path.join(env.CURSOR_CONFIG_DIR!, 'auth.json')
+  if (provider === 'cursor') return path.join(env.HOME!, CURSOR_AUTH_FILE)
   if (provider === 'hermes') return path.join(env.HERMES_HOME!, 'auth.json')
   if (provider === 'kimi') return path.join(env.KIMI_CODE_HOME!, 'credentials', 'kimi-code.json')
   return null
@@ -708,7 +708,8 @@ export class AgentAccountManager {
   }
 
   private async mutate(provider: AgentProvider,
-    work: () => Promise<Partial<AgentAccountMutationResult>>): Promise<AgentAccountMutationResult> {
+    work: () => Promise<Partial<AgentAccountMutationResult>>,
+    onFailure?: (error: unknown) => void): Promise<AgentAccountMutationResult> {
     try {
       return await this.serialize(provider, async () => {
         const result = await work()
@@ -716,6 +717,7 @@ export class AgentAccountManager {
         return { ok: true, state: this.snapshot(), ...result }
       })
     } catch (err) {
+      onFailure?.(err)
       return { ok: false, error: message(err), state: this.snapshot() }
     }
   }
@@ -999,40 +1001,31 @@ export class AgentAccountManager {
       const store = this.store(provider)
       const { accountId } = login.status
       const target = accountId ? this.find(provider, accountId) : undefined
-      let next: Account
-      let switched: boolean
-      try {
-        const identity = await this.verify(login, code?.trim())
-        if (target && !sameIdentity(target, identity)) throw new Error(tMain('accounts.error.different'))
-        if (!target && (identity.email || identity.providerUserId) && store.accounts.some(a => sameIdentity(a, identity))) {
-          throw new Error('该账号已添加，请选择已有账号重新授权。')
-        }
-        const now = this.now()
-        next = {
-          ...identity, ...login.options, id: target?.id ?? randomUUID(), profileId: target?.profileId ?? loginSessionId,
-          displayName: target?.displayName ?? login.displayName, createdAt: target?.createdAt ?? now,
-          updatedAt: now, lastAuthenticatedAt: now
-        }
-        this.checkStaging(login.env.HOME!)
-        if (await this.accountSource(provider) !== this.accountSources.get(provider)) throw new Error(this.recordFileError(provider))
-        if (target) await this.editLogin(provider, target, login)
-        if (usesProviderKey(provider)) {
-          const storage = await keyStorage()
-          const encrypted = await storage.encryptStringAsync(JSON.stringify({
-            provider, profile: next.profileId, region: next.loginProvider, key: code!.trim()
-          })).catch(() => { throw new Error('系统安全存储无法加密该账号的密钥，请重新授权。') })
-          next.sealedKey = encrypted.toString('base64')
-        }
-        switched = await this.save(provider, {
-          activeAccountId: target ? store.activeAccountId : next.id,
-          accounts: target ? store.accounts.map(a => a === target ? next : a) : [...store.accounts, next]
-        }, target?.id)
-      } catch (error) {
-        login.status.error = message(error)
-        login.status.ready = false
-        this.emit()
-        throw error
+      const identity = await this.verify(login, code?.trim())
+      if (target && !sameIdentity(target, identity)) throw new Error(tMain('accounts.error.different'))
+      if (!target && (identity.email || identity.providerUserId) && store.accounts.some(a => sameIdentity(a, identity))) {
+        throw new Error('该账号已添加，请选择已有账号重新授权。')
       }
+      const now = this.now()
+      const next: Account = {
+        ...identity, ...login.options, id: target?.id ?? randomUUID(), profileId: target?.profileId ?? loginSessionId,
+        displayName: target?.displayName ?? login.displayName, createdAt: target?.createdAt ?? now,
+        updatedAt: now, lastAuthenticatedAt: now
+      }
+      this.checkStaging(login.env.HOME!)
+      if (await this.accountSource(provider) !== this.accountSources.get(provider)) throw new Error(this.recordFileError(provider))
+      if (target) await this.editLogin(provider, target, login)
+      if (usesProviderKey(provider)) {
+        const storage = await keyStorage()
+        const encrypted = await storage.encryptStringAsync(JSON.stringify({
+          provider, profile: next.profileId, region: next.loginProvider, key: code!.trim()
+        })).catch(() => { throw new Error('系统安全存储无法加密该账号的密钥，请重新授权。') })
+        next.sealedKey = encrypted.toString('base64')
+      }
+      const switched = await this.save(provider, {
+        activeAccountId: target ? store.activeAccountId : next.id,
+        accounts: target ? store.accounts.map(a => a === target ? next : a) : [...store.accounts, next]
+      }, target?.id)
 
       // listAccounts can read the snapshot while cleanup is running. Keep the
       // login pending until cleanup settles, but never replay a committed login.
@@ -1043,6 +1036,17 @@ export class AgentAccountManager {
         this.pending.delete(provider)
       }
       return { accountId: next.id, accountLabel: this.item(provider, next).label, switched }
+    }, error => {
+      // Automatic completion has no caller in the renderer. Publish failures
+      // even when preflight checks fail before credential verification.
+      const login = this.pending.get(provider)
+      if (login) {
+        if (login.status.loginSessionId !== loginSessionId || !login.status.ready) return
+        login.status.error = message(error)
+        login.status.ready = false
+        login.status.authUrl = login.status.userCode = undefined
+      }
+      this.emit()
     })
   }
 

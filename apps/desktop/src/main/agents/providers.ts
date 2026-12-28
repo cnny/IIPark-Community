@@ -9,7 +9,7 @@ export { mergeSearchPaths }
 import { access, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { promisify } from 'node:util'
+import { promisify, stripVTControlCharacters } from 'node:util'
 import type {
   AgentKind,
   AiProviderAuthStatus,
@@ -907,6 +907,24 @@ export class ProviderManager {
       return { authStatus: 'unknown', authDetail: null }
     }
 
+    // A signed-in account can still be ineligible for the service. Ask the
+    // selected CLI about authentication separately when it supports --status.
+    const iso = this.resolveAgyIsolation()
+    if (!iso || iso.agyGeminiDir !== env.GEMINI_HOME || iso.agyAppDataDirName !== 'antigravity-cli') {
+      return { authStatus: 'unknown', authDetail: null }
+    }
+    const loginArgs = ['--gemini_dir', iso.agyGeminiDir, '--app_data_dir', iso.agyAppDataDirName, 'login']
+    const signal = AbortSignal.timeout(9000)
+    const help = await this.execAgyCommand(binaryPath, [...loginArgs, '--help'], env, 9000, signal)
+    if (help.exitCode === 0 && /(?:^|\s)--status(?:\s|$)/.test(help.stdout + '\n' + help.stderr)) {
+      const result = await this.execAgyCommand(binaryPath, [...loginArgs, '--status'], env, 9000, signal)
+      const authStatus = result.exitCode === 0 ? 'authenticated' : result.exitCode === 1 ? 'unauthenticated' : 'unknown'
+      const authDetail = authStatus === 'authenticated' ? tMain('provider.auth.google') : null
+      this.authCache.set(kind, { home: env.HOME, binaryPath, authStatus, authDetail, checkedAt: Date.now() })
+      return { authStatus, authDetail }
+    }
+    if (help.aborted || help.exitCode === null) return { authStatus: 'unknown', authDetail: null }
+
     const usageProbe = await this.probeAgyUsage({
       force: options.forceAuth,
       binaryPath,
@@ -947,7 +965,7 @@ export class ProviderManager {
     env: NodeJS.ProcessEnv,
     timeoutMs: number,
     signal: AbortSignal
-  ): Promise<{ stdout: string; stderr: string; exitCode: number | null; error: string | null; aborted: boolean }> {
+  ): Promise<{ stdout: string; stderr: string; exitCode: number | null; aborted: boolean }> {
     try {
       const { stdout, stderr } = await execFileAsync(binaryPath, args, {
         timeout: timeoutMs,
@@ -959,7 +977,6 @@ export class ProviderManager {
         stdout: String(stdout ?? ''),
         stderr: String(stderr ?? ''),
         exitCode: 0,
-        error: null,
         aborted: false
       }
     } catch (err) {
@@ -968,15 +985,15 @@ export class ProviderManager {
         stderr?: string
         code?: number | string
         name?: string
-        message?: string
+        killed?: boolean
       }
       const aborted =
         signal.aborted || execErr.name === 'AbortError' || execErr.code === 'ABORT_ERR'
       return {
         stdout: String(execErr.stdout ?? ''),
-        stderr: String(execErr.stderr ?? ''),
-        exitCode: typeof execErr.code === 'number' ? execErr.code : 1,
-        error: execErr.message || String(err),
+        // execFile's message includes the command and the user's profile path.
+        stderr: stripVTControlCharacters(String(execErr.stderr ?? '')),
+        exitCode: !aborted && !execErr.killed && typeof execErr.code === 'number' ? execErr.code : null,
         aborted
       }
     }
@@ -1045,25 +1062,31 @@ export class ProviderManager {
         let parsedJson = tryParseJsonFromStdout(run.stdout)
         const combined = `${run.stdout}\n${run.stderr}`
 
-        // Fallback to Orca's `agy -p /usage --output-format json --print-timeout 20s` when `usage` subcommand is unsupported or returns non-JSON
+        // Only older CLIs without native JSON usage need the print command.
         if (
           allowPrintFallback &&
           !run.aborted &&
+          run.exitCode !== null &&
           !isAgyAuthErrorOutput(combined) &&
-          (run.exitCode !== 0 || parsedJson === null)
+          parsedJson === null
         ) {
-          const fallbackRun = await this.execAgyCommand(
-            resolvedBin,
-            [...isoArgs, '-p', '/usage', '--output-format', 'json', '--print-timeout', '20s'],
-            resolvedEnv,
-            Math.max(usageTimeoutMs, AGY_PRINT_USAGE_TIMEOUT_MS),
-            controller.signal
+          const help = await this.execAgyCommand(
+            resolvedBin, [...isoArgs, 'usage', '--help'], resolvedEnv, usageTimeoutMs, controller.signal
           )
-          const fallbackJson = tryParseJsonFromStdout(fallbackRun.stdout)
-          if (fallbackRun.exitCode === 0 || fallbackJson !== null) {
-            run = fallbackRun
-            parsedJson = fallbackJson
-            command = 'print-usage'
+          if (!help.aborted && help.exitCode !== null && !/(?:^|\s)--json(?:\s|$)/.test(help.stdout + '\n' + help.stderr)) {
+            const fallbackRun = await this.execAgyCommand(
+              resolvedBin,
+              [...isoArgs, '-p', '/usage', '--output-format', 'json', '--print-timeout', '20s'],
+              resolvedEnv,
+              Math.max(usageTimeoutMs, AGY_PRINT_USAGE_TIMEOUT_MS),
+              controller.signal
+            )
+            const fallbackJson = tryParseJsonFromStdout(fallbackRun.stdout)
+            if (fallbackRun.exitCode === 0 || fallbackJson !== null) {
+              run = fallbackRun
+              parsedJson = fallbackJson
+              command = 'print-usage'
+            }
           }
         }
 
@@ -1082,7 +1105,7 @@ export class ProviderManager {
           checkedAt,
           error: ok
             ? null
-            : run.error || run.stderr.trim() || `agy ${command} exited with code ${run.exitCode ?? 'unknown'}`,
+            : run.stderr.trim() || null,
           failureKind: ok
             ? null
             : authErr

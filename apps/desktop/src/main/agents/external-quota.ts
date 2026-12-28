@@ -1,4 +1,4 @@
-import { agentExecutable, childEnvironment } from './agent-environment.js'
+import { agentExecutable, childEnvironment, CURSOR_AUTH_FILE } from './agent-environment.js'
 import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { directoryExists, privateFile, readPrivate } from './orca-accounts/private-path.js'
@@ -280,10 +280,7 @@ async function readUsageApi(provider: 'kimi' | 'cursor', command: string, env: N
     headers = { Authorization: 'Bearer ' + token }
   } else {
     // cursor-agent login's own file. Never open a browser profile or prompt for a Keychain password.
-    const root = process.platform === 'darwin' ? path.join(home, '.cursor')
-      : process.platform === 'win32' ? path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Cursor')
-      : path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'cursor')
-    const token = await readLogin(home, path.join(root, 'auth.json'), 'accessToken')
+    const token = await readLogin(home, path.join(home, CURSOR_AUTH_FILE), 'accessToken')
     if (!token) return unavailable(provider, 'missing-credentials')
     const subject = asString(decodeJwtPayload(token)?.sub)?.split('|').pop()
     if (!subject || !/^[\w-]+$/.test(subject) || isJwtExpired(token)) return unavailable(provider, 'stale-token')

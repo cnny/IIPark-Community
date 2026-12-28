@@ -11,11 +11,11 @@
 </p>
 
 <p align="center">
-  <strong>Baixar IIPark v1.0.0</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-win-x64.exe">Windows x64 (EXE, sem assinatura)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.0/IIPark-1.0.0-linux-x64.AppImage">Linux x64 (AppImage)</a>
+  <strong>Baixar IIPark v1.0.1</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-mac-x64.zip">macOS · Intel (ZIP)</a><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-win-x64.exe">Windows x64 (EXE, sem assinatura)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">

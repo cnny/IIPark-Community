@@ -120,6 +120,9 @@ export class AccountLogin {
 
   private launch(args: string[]) {
     const env: Record<string, string> = { ...childEnvironment(this.env, this.provider), NO_COLOR: '1', BROWSER: process.platform === 'win32' ? '' : '/usr/bin/false' }
+    // Cursor's debug logger creates a latest.log symlink inside the private
+    // staging directory. Both login and its status check must keep it link-free.
+    if (this.provider === 'cursor') env.CURSOR_AGENT_DISABLE_DEBUG_LOG = '1'
     const child = spawn(agentExecutable(this.program, env), args, { cwd: env.HOME, env, windowsHide: true,
       detached: process.platform !== 'win32', stdio: 'pipe' })
     this.child = child

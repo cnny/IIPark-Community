@@ -42,6 +42,7 @@ export async function probeCliAccount(
         return isRecord(status) && status.logged_in === true ? { email: asString(status.email) } : null
       }
       case 'cursor': {
+        env.CURSOR_AGENT_DISABLE_DEBUG_LOG = '1'
         const status = await json(['--disable-auto-update', 'status', '--format', 'json'])
         if (!isRecord(status) || status.isAuthenticated !== true) return null
         const user = isRecord(status.userInfo) ? status.userInfo : {}

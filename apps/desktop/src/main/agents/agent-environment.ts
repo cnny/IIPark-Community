@@ -49,6 +49,11 @@ const binding = Symbol('IIPark account')
 type Environment = Record<string, string>
 type Bound = { [binding]?: { provider: AgentKind; base: Environment; grants?: Environment } }
 
+// The CLI's file credential store follows HOME / APPDATA / XDG_CONFIG_HOME,
+// independently of CURSOR_CONFIG_DIR. These roots are pinned below.
+export const CURSOR_AUTH_FILE = process.platform === 'darwin' ? '.cursor/auth.json'
+  : process.platform === 'win32' ? 'AppData/Roaming/Cursor/auth.json' : '.config/cursor/auth.json'
+
 export function cliAccountEnv(provider: AgentKind, home: string, network: NodeJS.ProcessEnv = {}): Environment {
   if (!path.isAbsolute(home) || path.resolve(home) === path.resolve(homedir()) || path.resolve(home) === path.parse(home).root) {
     throw new Error('缺少园区独立账号目录')
@@ -210,7 +215,7 @@ export function childEnvironment(input: NodeJS.ProcessEnv, expected?: AgentKind,
     antigravity: ['.gemini/antigravity-cli/antigravity-oauth-token', '.gemini/antigravity-cli/settings.json',
       '.gemini/config/mcp_config.json'],
     claude: ['.claude/.credentials.json', '.claude/settings.json', '.claude.json'],
-    cursor: ['.cursor/auth.json'],
+    cursor: [CURSOR_AUTH_FILE],
     hermes: ['.hermes/auth.json'],
     kimi: ['.kimi-code/credentials/kimi-code.json'],
     opencode: ['.local/share/opencode/opencode.db']
