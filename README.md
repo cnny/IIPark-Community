@@ -7,7 +7,7 @@
 
 <p align="center">
   Run an AI team in a pixel-art office on your desktop.<br>
-  <a href="https://iipark.work">Website</a> · <a href="https://iipark.work/#work">Watch a task unfold</a>
+  <a href="https://iipark.work">Website</a> · <a href="https://iipark.work/#work">Watch a task unfold</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

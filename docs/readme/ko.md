@@ -7,7 +7,7 @@
 
 <p align="center">
   내 컴퓨터 속 픽셀 아트 사무실에서 AI 팀을 이끌어 보세요.<br>
-  <a href="https://iipark.work">공식 웹사이트</a> · <a href="https://iipark.work/#work">업무 진행 과정 보기</a>
+  <a href="https://iipark.work">공식 웹사이트</a> · <a href="https://iipark.work/#work">업무 진행 과정 보기</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

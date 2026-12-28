@@ -7,7 +7,7 @@
 
 <p align="center">
   Управляйте командой ИИ-сотрудников в пиксельном офисе на рабочем столе.<br>
-  <a href="https://iipark.work">Сайт</a> · <a href="https://iipark.work/#work">Посмотреть, как выполняется задача</a>
+  <a href="https://iipark.work">Сайт</a> · <a href="https://iipark.work/#work">Посмотреть, как выполняется задача</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

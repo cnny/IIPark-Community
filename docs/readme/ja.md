@@ -7,7 +7,7 @@
 
 <p align="center">
   デスクトップに広がるドット絵のオフィスで、自分の AI チームを率いよう。<br>
-  <a href="https://iipark.work">公式サイト</a> · <a href="https://iipark.work/#work">仕事の流れを動画で見る</a>
+  <a href="https://iipark.work">公式サイト</a> · <a href="https://iipark.work/#work">仕事の流れを動画で見る</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

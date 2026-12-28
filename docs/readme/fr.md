@@ -7,7 +7,7 @@
 
 <p align="center">
   Dirigez une équipe d’IA dans des bureaux en pixel art sur votre ordinateur.<br>
-  <a href="https://iipark.work">Site web</a> · <a href="https://iipark.work/#work">Suivre une mission de bout en bout</a>
+  <a href="https://iipark.work">Site web</a> · <a href="https://iipark.work/#work">Suivre une mission de bout en bout</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

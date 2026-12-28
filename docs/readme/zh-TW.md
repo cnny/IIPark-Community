@@ -7,7 +7,7 @@
 
 <p align="center">
   在桌面上的像素風辦公室，帶領自己的 AI 團隊。<br>
-  <a href="https://iipark.work">官方網站</a> · <a href="https://iipark.work/#work">觀看任務執行過程</a>
+  <a href="https://iipark.work">官方網站</a> · <a href="https://iipark.work/#work">觀看任務執行過程</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

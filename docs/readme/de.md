@@ -7,7 +7,7 @@
 
 <p align="center">
   Leite ein KI-Team im Pixel-Art-Büro auf deinem Desktop.<br>
-  <a href="https://iipark.work">Website</a> · <a href="https://iipark.work/#work">Einen Auftrag mitverfolgen</a>
+  <a href="https://iipark.work">Website</a> · <a href="https://iipark.work/#work">Einen Auftrag mitverfolgen</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

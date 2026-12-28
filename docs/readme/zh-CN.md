@@ -7,7 +7,7 @@
 
 <p align="center">
   在电脑上开一家自己的像素 AI 公司。<br>
-  <a href="https://iipark.work">官网</a> · <a href="https://iipark.work/#work">看一次完整交付</a>
+  <a href="https://iipark.work">官网</a> · <a href="https://iipark.work/#work">看一次完整交付</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">

@@ -7,7 +7,7 @@
 
 <p align="center" dir="rtl">
   أدِر فريقًا من وكلاء الذكاء الاصطناعي في مكتب مرسوم بالبكسل على سطح مكتبك.<br>
-  <a href="https://iipark.work">الموقع</a> · <a href="https://iipark.work/#work">شاهد مهمة من البداية حتى التسليم</a>
+  <a href="https://iipark.work">الموقع</a> · <a href="https://iipark.work/#work">شاهد مهمة من البداية حتى التسليم</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
 <p align="center">
