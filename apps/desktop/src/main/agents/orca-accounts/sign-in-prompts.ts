@@ -163,7 +163,9 @@ export function readLoginPrompt(provider: AgentProvider, output: string): LoginP
 
   // Other CLIs can provide browser callbacks or device flows. Never forward
   // raw terminal output (it may include a token, config values or a local path).
-  const code = plain.match(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b(?=\s)/)?.[1]
+  const code = plain.match(provider === 'opencode'
+    ? /\b([A-Z0-9]{4}-[A-Z0-9]{4,5})\b(?=\s)/
+    : /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b(?=\s)/)?.[1]
   for (const match of plain.matchAll(/(https:\/\/[^\s<>"']+)\s/g)) {
     const raw = match[1]!
     if (!URL.canParse(raw)) continue

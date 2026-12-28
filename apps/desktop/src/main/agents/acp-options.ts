@@ -151,8 +151,9 @@ export async function checkAcpAccess(
         catalog.authStatus = 'unauthenticated'
       }
     }
-  } else if (kind !== 'claude' && !auth) {
-    // These CLIs reject session/new with ACP authRequired when signed out.
+  } else if (!auth && kind !== 'claude' && kind !== 'workbuddy' && kind !== 'kiro') {
+    // WorkBuddy and Kiro can create offline sessions with an unverified
+    // key. Leave those accounts at "key configured" without auth/status.
     catalog.authStatus = 'authenticated'
   }
   if (auth?.state === 'authenticated' && kind !== 'opencode') catalog.authStatus = auth.state

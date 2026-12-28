@@ -78,21 +78,16 @@ export async function probeCliAccount(
             return {}
           }
           if (provider === 'hermes') {
-            const backend = init.authMethods?.[0]?.id
-            return backend ? { name: backend } : null
+            const backend = env.HERMES_INFERENCE_PROVIDER
+            return backend && init.authMethods?.some(method => method.id === backend) ? { name: backend } : null
           }
           if (init.agentCapabilities?.auth?.status) {
             const auth = await client.request<{ state: string }>('auth/status', {}, timeout)
             if (auth.state === 'unauthenticated') return null
           }
-          if (provider === 'workbuddy') {
-            const result = await client.request<{ userInfo?: Record<string, unknown> }>('_codebuddy.ai/getUserInfo', {}, timeout)
-            const user = result.userInfo
-            if (user?.userId) return { id: String(user.userId), name: asString(user.userNickname) || asString(user.userName) }
-          }
-          // An API key need not have a browser user profile. Kiro answers
-          // initialize even when signed out. Confirm ACP accepts a session,
-          // without sending a prompt or claiming a verified user identity.
+          // CodeBuddy's API-key user ID and name include the key's last eight
+          // characters. Never request that profile or persist it as an identity.
+          // Both CLIs can start a local session without validating the key online.
           const session = await client.request<{ sessionId?: string }>('session/new', { cwd, mcpServers: [] }, timeout)
           if (!session.sessionId) return null
           if (init.agentCapabilities?.sessionCapabilities?.delete) {

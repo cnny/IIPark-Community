@@ -3,7 +3,7 @@
 // System default lane, shared history mirror or imported login.
 import { randomUUID } from 'node:crypto'
 import { access, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { constants, lstatSync, statSync } from 'node:fs'
+import { constants, lstatSync, readdirSync, readlinkSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { AGENT_KINDS, agentName, isCustomAgentKind } from '@iipark/protocol'
@@ -354,6 +354,38 @@ function loginFile(provider: AgentProvider, env: Record<string, string>) {
   if (provider === 'hermes') return path.join(env.HERMES_HOME!, 'auth.json')
   if (provider === 'kimi') return path.join(env.KIMI_CODE_HOME!, 'credentials', 'kimi-code.json')
   return null
+}
+
+// Codex exits directly after device login, leaving temporary executable aliases.
+// Only unlink those aliases inside the completed login's own scratch directory.
+function removeCodexLoginAliases(home: string) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return
+  const root = path.join(home, '.codex', 'tmp', process.platform === 'darwin' ? 'arg0-macos' : 'arg0-linux')
+  if (!directoryExists(root)) return
+  const aliases = ['apply_patch', 'applypatch']
+  if (process.platform === 'linux') aliases.push('codex-linux-sandbox')
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith('codex-arg0')) continue
+    const dir = path.join(root, entry.name)
+    if (!privateFile(path.join(dir, '.lock'))) continue
+    for (const name of aliases) {
+      const file = path.join(dir, name)
+      if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(file)
+    }
+  }
+}
+
+// Qoder status creates logs/latest -> runs/<run id>. Only remove a relative
+// link to a real log directory inside this profile, without following the link.
+function removeQoderLogLink(home: string) {
+  const logs = path.join(home, '.qoder', 'logs')
+  const runs = path.join(logs, 'runs')
+  const latest = path.join(logs, 'latest')
+  if (!directoryExists(runs) || !lstatSync(latest, { throwIfNoEntry: false })?.isSymbolicLink()) return
+  const target = readlinkSync(latest)
+  const local = readdirSync(runs, { withFileTypes: true }).some(entry =>
+    entry.isDirectory() && target === path.join('runs', entry.name))
+  if (local) unlinkSync(latest)
 }
 
 function message(error: unknown) {
@@ -817,11 +849,13 @@ export class AgentAccountManager {
     }
   }
 
-  private checkStaging(home: string) {
+  private checkStaging(home: string, finishedProvider?: AgentProvider) {
     const original = this.staging.get(home)
     if (!original || !directoryExists(home)) throw new Error(unsafeAccount)
     const current = lstatSync(home)
     if (current.dev !== original.dev || current.ino !== original.ino) throw new Error(unsafeAccount)
+    if (finishedProvider === 'codex') removeCodexLoginAliases(home)
+    if (finishedProvider === 'qoder') removeQoderLogLink(home)
     checkStagingTree(home)
   }
 
@@ -834,7 +868,7 @@ export class AgentAccountManager {
       this.store(provider).accounts.some(a => a.profileId === path.basename(home))) {
       throw new Error(unsafeAccount)
     }
-    this.checkStaging(home)
+    this.checkStaging(home, provider)
     if (provider === 'claude' && process.platform === 'darwin') {
       await removeClaudeProfileLogin(this.profileEnv(provider, path.basename(home)))
       this.checkStaging(home)
@@ -935,7 +969,7 @@ export class AgentAccountManager {
     const { env, provider } = login
     const file = loginFile(provider, env)
     const incomplete = new Error(tMain('accounts.error.incomplete', { name: agentName(provider) }))
-    this.checkStaging(env.HOME!)
+    this.checkStaging(env.HOME!, provider)
     this.profileEnv(provider, login.status.loginSessionId)
     if (file && !privateFile(file)) throw incomplete
     const identity: Identity = {
@@ -1012,7 +1046,7 @@ export class AgentAccountManager {
         displayName: target?.displayName ?? login.displayName, createdAt: target?.createdAt ?? now,
         updatedAt: now, lastAuthenticatedAt: now
       }
-      this.checkStaging(login.env.HOME!)
+      this.checkStaging(login.env.HOME!, provider)
       if (await this.accountSource(provider) !== this.accountSources.get(provider)) throw new Error(this.recordFileError(provider))
       if (target) await this.editLogin(provider, target, login)
       if (usesProviderKey(provider)) {

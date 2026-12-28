@@ -25,11 +25,15 @@ function loginArgs(provider: AgentProvider, env: Record<string, string>, options
     case 'antigravity': return ['--gemini_dir', env.GEMINI_HOME!, '--app_data_dir', AGY_APP_DIR, 'login', '--no-browser']
     case 'opencode': {
       const integration = options.loginProvider?.trim()
-      const method = options.loginMethod?.trim()
+      // The CLI cannot show its method or deployment picker over pipes.
+      const method = options.loginMethod?.trim() || (integration === 'openai' ? 'chatgpt-headless' :
+        integration === 'github-copilot' ? 'device' : undefined)
       if (!integration || integration.startsWith('-') || method?.startsWith('-')) {
         throw new Error('请输入有效的 OpenCode 集成 ID 和登录方式。')
       }
-      return ['auth', 'login', integration, ...(method ? ['--method', method] : []), '--standalone']
+      const answer = integration === 'github-copilot' && method === 'device'
+        ? ['--answer', 'deploymentType=github.com'] : []
+      return ['auth', 'login', integration, ...(method ? ['--method', method] : []), ...answer, '--standalone']
     }
     default: return CLI_LOGIN_ARGS[provider]
   }

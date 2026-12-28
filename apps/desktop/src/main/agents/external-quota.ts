@@ -104,13 +104,14 @@ export function parseExternalQuota(
       }
     }
   } else if (provider === 'opencode') {
-    if (isRecord(payload.go)) {
-      const { rolling, weekly, monthly } = payload.go
+    const data = isRecord(payload.data) ? payload.data : payload
+    if (isRecord(data.go)) {
+      const { rolling, weekly, monthly } = data.go
       if (isRecord(rolling)) window(300, rolling.percent, rolling.resetsAt)
       if (isRecord(weekly)) window(10080, weekly.percent, weekly.resetsAt)
       if (isRecord(monthly)) meter('monthly', 'Go · 1mo', monthly.percent, monthly.resetsAt)
     }
-    for (const [i, budget] of records(payload.budgets).entries()) {
+    for (const [i, budget] of records(data.budgets).entries()) {
       const names = records(budget.models).map(m => asString(m.name)).filter(Boolean)
       meter(String(i), names.join(', ') || 'USD · 1mo', percentage(budget.spent, budget.limit), budget.resetsAt)
     }

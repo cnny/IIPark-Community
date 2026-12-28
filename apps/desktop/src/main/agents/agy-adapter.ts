@@ -2467,8 +2467,10 @@ export class AcpAgentAdapter implements AgentAdapter {
       const auth = this.kind !== 'antigravity' && initialized?.agentCapabilities?.auth?.status
         ? await probe.request<{ state: string }>('auth/status', {}, 5_000).catch(() => ({ state: 'unknown' }))
         : null
-      // Hermes only advertises its runtime provider when it found credentials.
-      if (this.kind === 'hermes' && !initialized.authMethods?.length && !auth) {
+      // Hermes also advertises terminal setup when signed out. Only the
+      // managed runtime provider indicates that its credentials resolved.
+      if (this.kind === 'hermes' && !auth &&
+          !initialized.authMethods?.some(method => method.id === env.HERMES_INFERENCE_PROVIDER)) {
         this.cachedCatalog = null
         return {
           catalog: { ...acpModelCatalog('hermes', {}), authStatus: 'unauthenticated', agentVersion },

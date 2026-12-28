@@ -11,11 +11,11 @@
 </p>
 
 <p align="center">
-  <strong>下載 IIPark v1.0.1</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-mac-arm64.zip">macOS · Apple 晶片 (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-win-x64.exe">Windows x64 (EXE，未簽署)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.1/IIPark-1.0.1-linux-x64.AppImage">Linux x64 (AppImage)</a>
+  <strong>下載 IIPark v1.0.2</strong><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.2/IIPark-1.0.2-mac-arm64.zip">macOS · Apple 晶片 (ZIP)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.2/IIPark-1.0.2-mac-x64.zip">macOS · Intel (ZIP)</a><br>
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.2/IIPark-1.0.2-win-x64.exe">Windows x64 (EXE，未簽署)</a> ·
+  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.2/IIPark-1.0.2-linux-x64.AppImage">Linux x64 (AppImage)</a>
 </p>
 
 <p align="center">
