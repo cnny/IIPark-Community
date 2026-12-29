@@ -1,12 +1,13 @@
 import { useLanguage } from '../state/i18n.js'
 import { ArrowLeft, ArrowUpRight, AtSign, ChevronRight, Code2, Eye, File, FileCode2, FileImage, FileText, Film, Folder, FolderOpen, GitPullRequest, History, Music, Search, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { WorkspaceChangesResult, WorkspaceFileEntry } from '../../shared/types.js'
 import type { WorkspacePreview, WorkspaceRoot } from '../../shared/workspace-panel.js'
 import { ipcError, resultError, useLocalizedError } from '../state/useLocalizedError.js'
 import { useIIParkState } from '../state/store.js'
 import { AgentText } from './AgentText.js'
 import { IIParkSelect } from './IIParkSelect.js'
+import { defaultPreviewSource } from './previewLogic.js'
 import type { FileDispatch } from './WorkspacePanel.js'
 import { WorkspaceContext, useWorkspacePanel, type ComposerReference, type WorkspaceRequest } from './workspaceContext.js'
 
@@ -102,26 +103,62 @@ function Source({ content, line }: { content: string; line?: number }) {
   </div>
 }
 
-function Document({ preview, line, source }: { preview: WorkspacePreview; line?: number; source: boolean }) {
+const Document = memo(function Document({ preview, line, source }: { preview: WorkspacePreview; line?: number; source: boolean }) {
   const { t } = useLanguage()
   const [failed, setFailed] = useState(false)
   const panel = useWorkspacePanel()
   const { name, content, url, mimeType } = preview
+  const markdownPanel = useMemo(() => {
+    if (!panel) return null
+    const baseDir = preview.path.slice(0, preview.path.lastIndexOf('/') + 1)
+    return {
+      ...panel,
+      openFile: (path: string, targetLine?: number) => panel.open({
+        tab: 'files', scope: panel.active?.scope,
+        file: { path: path.startsWith('/') ? path : baseDir + path, line: targetLine }
+      })
+    }
+  }, [panel, preview.path])
   if (failed) return <div className="ws-empty">{t('workspace.failed') + ' · ' + t('workspace.finder')}</div>
   if (url && mimeType?.startsWith('video/')) return <video controls playsInline preload="metadata" src={url} aria-label={name} onError={() => setFailed(true)} />
   if (url && mimeType?.startsWith('audio/')) return <audio controls preload="metadata" src={url} aria-label={name} onError={() => setFailed(true)} />
   if (preview.kind === 'image') return <img alt={name} src={preview.dataUrl || url} onError={() => setFailed(true)} />
   if (content === undefined) return <div className="ws-empty">{t('workspace.unsupported') + ' · ' + t('workspace.finder')}</div>
   if (!source && preview.document) return <iframe title={name} sandbox="allow-scripts" srcDoc={preview.document} referrerPolicy="no-referrer" />
-  if (!source && preview.kind === 'markdown' && panel) return <div className="ws-markdown">
-    <WorkspaceContext.Provider value={{ ...panel, openFile: (path, line) => panel.open({
-      tab: 'files', scope: panel.active?.scope,
-      file: { path: path.startsWith('/') ? path : preview.path.slice(0, preview.path.lastIndexOf('/') + 1) + path, line }
-    }) }}>
+  if (!source && preview.kind === 'markdown' && markdownPanel) return <div className="ws-markdown">
+    <WorkspaceContext.Provider value={markdownPanel}>
       <AgentText text={content} markdown />
     </WorkspaceContext.Provider>
   </div>
   return <Source content={content} line={line} />
+})
+
+function CiteButton({ body, root, preview, inRoot, cite }: {
+  body: RefObject<HTMLDivElement | null>
+  root: WorkspaceRoot
+  preview: WorkspacePreview
+  inRoot: boolean
+  cite: (value: ComposerReference) => void
+}) {
+  const { t } = useLanguage()
+  const [selection, setSelection] = useState('')
+  useEffect(() => {
+    const read = () => {
+      const range = window.getSelection()
+      const next = range && body.current?.contains(range.anchorNode) && body.current.contains(range.focusNode)
+        ? range.toString().trim() : ''
+      setSelection(prev => (prev === next ? prev : next))
+    }
+    document.addEventListener('selectionchange', read)
+    return () => document.removeEventListener('selectionchange', read)
+  }, [body])
+  return <button type="button" className="small accent" onMouseDown={e => e.preventDefault()}
+    onClick={() => {
+      const text = selection ? '「' + selection + '」' : undefined
+      cite(root.canMention && inRoot ? { path: preview.path, text } : { text: [preview.path, text].filter(Boolean).join('\n') })
+    }}>
+    <AtSign size={14} />{selection ? t('workspace.selection') : t('workspace.cite')}
+  </button>
 }
 
 function Dispatch({ path, project, send }: { path: string; project: string; send: FileDispatch }) {
@@ -133,20 +170,23 @@ function Dispatch({ path, project, send }: { path: string; project: string; send
     onChange={id => send(path, project, id === 'secretary' ? undefined : id)} />
 }
 
+export { defaultPreviewSource } from './previewLogic.js'
+
 function FilePreview({ root, roots, file, revision, choose, status, showDiff, showHistory, cite, dispatch, back }: FileProps & { back: () => void }) {
   const { t, intlLocale } = useLanguage()
   const path = file!.path
   const line = file!.line
-  const [source, setSource] = useState(!!line)
+  const [sourceOverride, setSourceOverride] = useState<boolean | undefined>(undefined)
   const [preview, setPreview] = useState<WorkspacePreview>()
   const [matches, setMatches] = useState<{ id: string; path: string }[]>([])
   const [error, setError] = useLocalizedError()
-  const [selection, setSelection] = useState('')
   const body = useRef<HTMLDivElement>(null)
+  const source = sourceOverride ?? defaultPreviewSource(preview, line)
   useEffect(() => {
     const api = window.iipark.panel
     let live = true
     let url: string | undefined
+    setSourceOverride(undefined)
     async function load() {
       const result = await api.preview(root, path)
       if (!live) { if (result.url) void api.release(result.url); return }
@@ -167,14 +207,6 @@ function FilePreview({ root, roots, file, revision, choose, status, showDiff, sh
     void load().catch(err => { if (live) setError(ipcError(err)) })
     return () => { live = false; if (url) void api.release(url) }
   }, [root.id, path, revision])
-  useEffect(() => {
-    const read = () => {
-      const range = window.getSelection()
-      setSelection(range && body.current?.contains(range.anchorNode) && body.current.contains(range.focusNode) ? range.toString().trim() : '')
-    }
-    document.addEventListener('selectionchange', read)
-    return () => document.removeEventListener('selectionchange', read)
-  }, [])
   const rel = path.startsWith(root.path + '/') ? path.slice(root.path.length + 1) : path.replace(/^\.\//, '')
   const inRoot = !preview || preview.path.startsWith(root.path + '/')
   const change = status?.changes.some(c => c.path === rel && c.area !== 'branch')
@@ -186,7 +218,7 @@ function FilePreview({ root, roots, file, revision, choose, status, showDiff, sh
       {change && <button type="button" className="ghost" onClick={() => showDiff(rel)} title={t('workspace.view')}><GitPullRequest size={14} />{t('workspace.diff')}</button>}
       {status?.isGitRepo && inRoot && <button type="button" className="ghost" onClick={() => showHistory(rel)}
         title={t('workspace.files') + ' · ' + t('workspace.history')} aria-label={t('workspace.files') + ' · ' + t('workspace.history')}><History size={15} /></button>}
-      {canRender && <button type="button" className="ghost" onClick={() => setSource(s => !s)}>
+      {canRender && <button type="button" className="ghost" onClick={() => setSourceOverride(!source)}>
         {source ? <><Eye size={14} />{t('workspace.preview')}</> : <><Code2 size={15} />{t('workspace.source')}</>}
       </button>}
       {preview && <button type="button" className="ghost" title={t('workspace.finder')} aria-label={t('workspace.finder')}
@@ -209,12 +241,7 @@ function FilePreview({ root, roots, file, revision, choose, status, showDiff, sh
         ? (preview.size / 1048576).toLocaleString(intlLocale, { style: 'unit', unit: 'megabyte', minimumFractionDigits: 1, maximumFractionDigits: 1 })
         : Math.ceil(preview.size / 1024).toLocaleString(intlLocale, { style: 'unit', unit: 'kilobyte' })}</small>
       {dispatch && <Dispatch path={preview.path} project={root.name} send={dispatch} />}
-      {cite && <button type="button" className="small accent" onMouseDown={e => e.preventDefault()}
-        onClick={() => {
-          const text = selection ? '「' + selection + '」' : undefined
-          cite(root.canMention && inRoot ? { path: preview.path, text } : { text: [preview.path, text].filter(Boolean).join('\n') })
-        }}>
-        <AtSign size={14} />{selection ? t('workspace.selection') : t('workspace.cite')}</button>}
+      {cite && <CiteButton body={body} root={root} preview={preview} inRoot={inRoot} cite={cite} />}
     </div>}
   </section>
 }

@@ -11,11 +11,64 @@ import { skillMetadata } from './skill-metadata.js'
 
 type Source = Pick<SkillLibraryItem, 'scope' | 'botId' | 'projectId' | 'projectName' | 'provider'>
 const MAX_SKILL_FILE_BYTES = 256 * 1024
+const SCAN_CACHE_TTL_MS = 8_000
+const PROVIDER_SCAN_CACHE_TTL_MS = 20_000
+const NESTED_SKILLS_CACHE_TTL_MS = 15_000
+const MAX_SCAN_CACHE_ENTRIES = 256
+const MAX_NESTED_CACHE_ENTRIES = 512
+
+interface CachedScanEntry {
+  dir: string
+  rootMtimeMs: number | null
+  expiresAt: number
+  items: SkillLibraryItem[]
+}
+
+interface CachedNestedEntry {
+  mtimeMs: number
+  expiresAt: number
+  value: boolean
+}
+
+const scanCache = new Map<string, CachedScanEntry>()
+const nestedSkillsCache = new Map<string, CachedNestedEntry>()
+
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (map.has(key)) {
+    map.delete(key)
+  } else if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
+
+/**
+ * Invalidates cached skill scan and nested-skill results. When `dirPrefix` is
+ * provided, clears only entries under that directory (keeping unrelated
+ * provider/project scan caches warm); otherwise clears all caches.
+ */
+export function invalidateSkillCaches(dirPrefix?: string): void {
+  if (!dirPrefix) {
+    scanCache.clear()
+    nestedSkillsCache.clear()
+    return
+  }
+  const normalized = systemPath(path.resolve(dirPrefix))
+  const prefix = normalized.endsWith(path.sep) ? normalized : normalized + path.sep
+  const matches = (target: string) => target === normalized || target.startsWith(prefix)
+  for (const [key, entry] of scanCache.entries()) {
+    if (matches(entry.dir)) scanCache.delete(key)
+  }
+  for (const key of nestedSkillsCache.keys()) {
+    if (matches(key)) nestedSkillsCache.delete(key)
+  }
+}
 
 export async function readSkill(folder: string, source: Source): Promise<SkillLibraryItem | null> {
   if (stableDirectory(folder) !== folder) return null
   const file = path.join(folder, 'SKILL.md')
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null)
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => null)
   if (!handle) return null
   try {
     const info = await handle.stat()
@@ -37,7 +90,7 @@ export async function readSkill(folder: string, source: Source): Promise<SkillLi
 // Native loaders walk up to six levels below every submitted root, including
 // beyond the catalog's depth limit. A parent must not double as a grant for an
 // independently disabled or manual-only skill. Never traverse linked trees here.
-export async function hasNestedSkills(folder: string, depth = 0): Promise<boolean> {
+async function hasNestedSkillsUncached(folder: string, depth = 0): Promise<boolean> {
   const entries = await readdir(folder, { withFileTypes: true }).catch(() => null)
   if (!entries) return true
   for (const entry of entries) {
@@ -45,9 +98,32 @@ export async function hasNestedSkills(folder: string, depth = 0): Promise<boolea
     if (depth === 6) continue
     const child = path.join(folder, entry.name)
     if (entry.isSymbolicLink() && await stat(child).then(info => info.isDirectory(), () => true)) return true
-    if (entry.isDirectory() && await hasNestedSkills(child, depth + 1)) return true
+    if (entry.isDirectory() && await hasNestedSkillsUncached(child, depth + 1)) return true
   }
   return false
+}
+
+export async function hasNestedSkills(folder: string, depth = 0): Promise<boolean> {
+  if (depth > 0) return hasNestedSkillsUncached(folder, depth)
+  const key = systemPath(path.resolve(folder))
+  const now = Date.now()
+  const info = await stat(folder).catch(() => null)
+  if (!info || !info.isDirectory()) {
+    nestedSkillsCache.delete(key)
+    return true
+  }
+  const cached = nestedSkillsCache.get(key)
+  if (cached && cached.mtimeMs === info.mtimeMs && now < cached.expiresAt) {
+    return cached.value
+  }
+  const value = await hasNestedSkillsUncached(folder, 0)
+  setBoundedCache(
+    nestedSkillsCache,
+    key,
+    { mtimeMs: info.mtimeMs, expiresAt: now + NESTED_SKILLS_CACHE_TTL_MS, value },
+    MAX_NESTED_CACHE_ENTRIES
+  )
+  return value
 }
 
 // Checking only the final realpath loses which account a link passed through:
@@ -86,8 +162,31 @@ export async function scanSkills(
   dir: string, source: Source, allowed: (dir: string) => boolean = () => true, maxDepth = 4
 ): Promise<SkillLibraryItem[]> {
   const managed = source.scope === 'company' || source.scope === 'employee'
+  const normalizedDir = systemPath(path.resolve(dir))
+  const cacheKey = `${normalizedDir}\0${source.scope}\0${source.botId ?? ''}\0${source.projectId ?? ''}\0${source.projectName ?? ''}\0${source.provider ?? ''}\0${maxDepth}`
+  const ttlMs = source.scope === 'provider' ? PROVIDER_SCAN_CACHE_TTL_MS : SCAN_CACHE_TTL_MS
+  const now = Date.now()
+  const cached = scanCache.get(cacheKey)
+  if (cached && now < cached.expiresAt) {
+    const dirInfo = await stat(dir).catch(() => null)
+    const currentMtime = dirInfo?.isDirectory() ? dirInfo.mtimeMs : null
+    if (currentMtime === cached.rootMtimeMs) {
+      return cached.items.map(item => ({ ...item }))
+    }
+  }
+
   const root = managed ? stableDirectory(dir) : await linkedFolder(dir, allowed)
-  if (!root) return []
+  if (!root) {
+    setBoundedCache(
+      scanCache,
+      cacheKey,
+      { dir: normalizedDir, rootMtimeMs: null, expiresAt: now + ttlMs, items: [] },
+      MAX_SCAN_CACHE_ENTRIES
+    )
+    return []
+  }
+  const rootInfo = await stat(dir).catch(() => null)
+  const rootMtimeMs = rootInfo?.isDirectory() ? rootInfo.mtimeMs : null
   const found = new Map<string, SkillLibraryItem>()
   const visited = new Map<string, number>()
   async function walk(folder: string, depth: number) {
@@ -112,7 +211,14 @@ export async function scanSkills(
     }
   }
   await walk(root, 0)
-  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const items = [...found.values()].sort((a, b) => a.name.localeCompare(b.name))
+  setBoundedCache(
+    scanCache,
+    cacheKey,
+    { dir: normalizedDir, rootMtimeMs, expiresAt: Date.now() + ttlMs, items },
+    MAX_SCAN_CACHE_ENTRIES
+  )
+  return items.map(item => ({ ...item }))
 }
 
 export async function projectSkills(
@@ -155,6 +261,18 @@ export async function retireCopy(
   return saved
 }
 
+export async function copySkillTree(origin: string, stage: string): Promise<void> {
+  await cp(origin, stage, {
+    recursive: true, force: false, errorOnExist: true,
+    filter: async file => {
+      const info = await lstat(file)
+      if (info.isDirectory()) return path.basename(file) !== '.git'
+      if (info.isFile() && info.nlink === 1) return true
+      throw new Error('技能包包含链接或特殊文件，无法安全导入。')
+    }
+  })
+}
+
 export async function installCopy(
   root: string, source: string, botId: string | undefined,
   existing: SkillLibraryItem[], replace: SkillLibraryItem | undefined, assertActive: () => void,
@@ -182,15 +300,7 @@ export async function installCopy(
   let previous: string | undefined
   let published = false
   try {
-    await cp(origin, stage, {
-      recursive: true, force: false, errorOnExist: true,
-      filter: async file => {
-        const info = await lstat(file)
-        if (info.isDirectory()) return path.basename(file) !== '.git'
-        if (info.isFile() && info.nlink === 1) return true
-        throw new Error('技能包包含链接或特殊文件，无法安全导入。')
-      }
-    })
+    await copySkillTree(origin, stage)
     const installed = await readSkill(stage, { scope, botId })
     if (installed?.name !== item.name) throw new Error('技能文件已变化，请重新选择。')
     assertActive()

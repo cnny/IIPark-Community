@@ -1,4 +1,4 @@
-import type { Locale } from '@iipark/protocol'
+import type { Locale } from '@iipark/protocol/i18n'
 import type { MeetingActionItem } from '../../shared/company.js'
 import { captureMainMessage, displayMainMessage } from '../../shared/main-display.js'
 import { getLanguage } from '../state/i18n.js'

@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from 'react'
-import { getLocaleOption, normalizeLocale, SUPPORTED_LOCALES, type LocaleOption } from '@iipark/protocol'
-import { translate, type Translate } from '../../shared/i18n.js'
+import { getLocaleOption, normalizeLocale, SUPPORTED_LOCALES, type Locale, type LocaleOption } from '@iipark/protocol/i18n'
+import { ensureLocaleLoaded, isLocaleLoaded, translate, type Translate } from '../../shared/i18n.js'
 import type { IIParkDesktopApi, LanguageSnapshot } from '../../shared/iipark-api.js'
 import type { LanguagePreference } from '../../shared/types.js'
 
 export type { LanguagePreference } from '../../shared/types.js'
-export type { Locale, LocaleOption } from '@iipark/protocol'
+export type { Locale, LocaleOption } from '@iipark/protocol/i18n'
 
 type Bridge = IIParkDesktopApi['language']
 type Root = Pick<HTMLElement, 'lang' | 'dir'>
@@ -14,9 +14,16 @@ export function createLanguageClient(systemLanguages: readonly string[]) {
   const listeners = new Set<() => void>()
   let bridge: Bridge | undefined
   let root: Root | undefined
+  const notify = () => {
+    for (const fn of listeners) {
+      try { fn() } catch { console.warn('[i18n] Language listener failed') }
+    }
+  }
   const setLanguage = async (preference: LanguagePreference): Promise<void> => {
     if (!bridge) throw new Error(state.t('language.saveError'))
-    apply(await bridge.set(preference))
+    const next = await bridge.set(preference)
+    if (!isLocaleLoaded(next.locale)) await ensureLocaleLoaded(next.locale)
+    apply(next)
   }
   const view = ({ locale, preference, revision }: LanguageSnapshot) => {
     const { dir, htmlLang, intlLocale } = getLocaleOption(locale)
@@ -24,21 +31,42 @@ export function createLanguageClient(systemLanguages: readonly string[]) {
     const languages: readonly LocaleOption[] = SUPPORTED_LOCALES
     return { locale, preference, revision, dir, htmlLang, intlLocale, languages, setLanguage, t }
   }
-  let state = view({ locale: normalizeLocale(systemLanguages.join(',')), preference: 'system', revision: -1 })
+  let current: LanguageSnapshot = {
+    locale: normalizeLocale(systemLanguages.join(',')),
+    preference: 'system',
+    revision: -1
+  }
+  let state = view(current)
+  function scheduleLocaleLoad(locale: Locale, revision: number) {
+    if (isLocaleLoaded(locale)) return
+    void ensureLocaleLoaded(locale).then(() => {
+      // Only re-emit if this locale/revision is still the active snapshot.
+      if (current.locale === locale && current.revision === revision) {
+        state = view(current)
+        notify()
+      }
+    }).catch(() => {
+      console.warn('[i18n] Failed to load locale bundle:', locale)
+    })
+  }
+  scheduleLocaleLoad(current.locale, current.revision)
   function apply(next: LanguageSnapshot) {
     // A delayed startup read or save reply cannot rewind a newer broadcast.
-    if (next.revision <= state.revision) return
+    if (next.revision <= current.revision) return
+    current = next
     state = view(next)
     if (root) {
       root.lang = state.htmlLang
       root.dir = state.dir
     }
-    for (const fn of listeners) {
-      try { fn() } catch { console.warn('[i18n] Language listener failed') }
-    }
+    notify()
+    scheduleLocaleLoad(next.locale, next.revision)
   }
   const refresh = async () => {
-    if (bridge) apply(await bridge.get())
+    if (!bridge) return
+    const next = await bridge.get()
+    if (!isLocaleLoaded(next.locale)) await ensureLocaleLoaded(next.locale)
+    apply(next)
   }
   return {
     getSnapshot: () => state,

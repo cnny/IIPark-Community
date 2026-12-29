@@ -2,6 +2,10 @@ import { isAbsolute } from 'node:path'
 import { agentExecutable, childEnvironment } from './agent-environment.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { tMain } from '../i18n.js'
+import {
+  createIncrementalNdjsonFramer,
+  type IncrementalNdjsonFramer
+} from './orca-transport/main-process-ndjson-framer.js'
 
 export type JsonRpcId = number | string
 
@@ -46,6 +50,154 @@ export interface JsonRpcStdioOptions {
   onExit?: (info: { code: number | null; signal: NodeJS.Signals | null; stderr: string }) => void
 }
 
+const MAX_RPC_HEADER_BYTES = 16 * 1024
+const MAX_RPC_MESSAGE_BYTES = 32 * 1024 * 1024
+const MAX_QUEUED_WRITE_BYTES = 16 * 1024 * 1024
+const HEADER_SEPARATOR = Buffer.from('\r\n\r\n', 'ascii')
+
+/**
+ * O(N) chunked byte buffer for LSP / Copilot `Content-Length` framing.
+ * Avoids O(N^2) per-chunk `Buffer.concat` and retains no oversized backing slabs.
+ */
+class ContentLengthFrameReader {
+  private chunks: Buffer[] = []
+  private bufferedBytes = 0
+  private pendingBodyLength: number | null = null
+
+  public push(
+    chunk: Buffer,
+    onMessage: (jsonText: string) => void,
+    onError: (error: Error) => void
+  ): void {
+    if (chunk.length === 0) return
+    if (this.bufferedBytes + chunk.length > MAX_RPC_MESSAGE_BYTES + MAX_RPC_HEADER_BYTES) {
+      this.reset()
+      onError(new Error('JSON-RPC frame exceeds maximum size'))
+      return
+    }
+    this.chunks.push(chunk)
+    this.bufferedBytes += chunk.length
+
+    while (this.bufferedBytes > 0) {
+      if (this.pendingBodyLength === null) {
+        const headerScanLen = Math.min(this.bufferedBytes, MAX_RPC_HEADER_BYTES + HEADER_SEPARATOR.length)
+        const headerBuf = this.peekBytes(headerScanLen)
+        const sepIdx = headerBuf.indexOf(HEADER_SEPARATOR)
+        if (sepIdx < 0) {
+          if (this.bufferedBytes > MAX_RPC_HEADER_BYTES) {
+            this.reset()
+            onError(new Error('JSON-RPC header exceeds maximum size'))
+          }
+          return
+        }
+        if (sepIdx > MAX_RPC_HEADER_BYTES) {
+          this.reset()
+          onError(new Error('JSON-RPC header exceeds maximum size'))
+          return
+        }
+        const match = /^Content-Length:\s*(\d+)/im.exec(headerBuf.toString('ascii', 0, sepIdx))
+        if (!match) {
+          this.reset()
+          onError(new Error('Invalid JSON-RPC header'))
+          return
+        }
+        const bodyLength = Number(match[1])
+        if (!Number.isSafeInteger(bodyLength) || bodyLength < 0 || bodyLength > MAX_RPC_MESSAGE_BYTES) {
+          this.reset()
+          onError(new Error('JSON-RPC Content-Length exceeds maximum size'))
+          return
+        }
+        this.consumeBytes(sepIdx + HEADER_SEPARATOR.length)
+        this.pendingBodyLength = bodyLength
+      }
+
+      if (this.bufferedBytes < this.pendingBodyLength) return
+      const bodyLen = this.pendingBodyLength
+      this.pendingBodyLength = null
+      const bodyBuf = this.takeBytes(bodyLen)
+      onMessage(bodyBuf.toString('utf8'))
+    }
+  }
+
+  public reset(): void {
+    this.chunks = []
+    this.bufferedBytes = 0
+    this.pendingBodyLength = null
+  }
+
+  private peekBytes(length: number): Buffer {
+    if (this.chunks.length === 1 || this.chunks[0]!.length >= length) {
+      return this.chunks[0]!.subarray(0, length)
+    }
+    const out = Buffer.allocUnsafe(length)
+    let written = 0
+    for (const part of this.chunks) {
+      const needed = length - written
+      if (needed <= 0) break
+      const copyLen = Math.min(part.length, needed)
+      part.copy(out, written, 0, copyLen)
+      written += copyLen
+    }
+    return out
+  }
+
+  private consumeBytes(length: number): void {
+    let remaining = length
+    this.bufferedBytes -= length
+    while (remaining > 0 && this.chunks.length > 0) {
+      const head = this.chunks[0]!
+      if (head.length <= remaining) {
+        remaining -= head.length
+        this.chunks.shift()
+      } else {
+        // Copy remainder only if tiny relative to backing slab, otherwise advance cleanly.
+        const rest = head.subarray(remaining)
+        this.chunks[0] =
+          rest.length * 4 < head.buffer.byteLength ? Buffer.from(rest) : rest
+        remaining = 0
+      }
+    }
+  }
+
+  private takeBytes(length: number): Buffer {
+    if (length === 0) return Buffer.alloc(0)
+    const head = this.chunks[0]!
+    if (head.length === length) {
+      this.chunks.shift()
+      this.bufferedBytes -= length
+      return head
+    }
+    if (head.length > length) {
+      const slice = head.subarray(0, length)
+      const rest = head.subarray(length)
+      this.chunks[0] =
+        rest.length * 4 < head.buffer.byteLength ? Buffer.from(rest) : rest
+      this.bufferedBytes -= length
+      return slice
+    }
+    const out = Buffer.allocUnsafe(length)
+    let written = 0
+    let remaining = length
+    this.bufferedBytes -= length
+    while (remaining > 0 && this.chunks.length > 0) {
+      const part = this.chunks[0]!
+      if (part.length <= remaining) {
+        part.copy(out, written)
+        written += part.length
+        remaining -= part.length
+        this.chunks.shift()
+      } else {
+        part.copy(out, written, 0, remaining)
+        const rest = part.subarray(remaining)
+        this.chunks[0] =
+          rest.length * 4 < part.buffer.byteLength ? Buffer.from(rest) : rest
+        remaining = 0
+      }
+    }
+    return out
+  }
+}
+
 export class JsonRpcStdioClient {
   private readonly child: ChildProcessWithoutNullStreams
   private readonly pending = new Map<JsonRpcId, PendingCall>()
@@ -59,7 +211,11 @@ export class JsonRpcStdioClient {
 
   private nextId = 1
   private readonly framing: JsonRpcStdioOptions['framing']
-  private stdoutBuffer = ''
+  private readonly ndjsonFramer?: IncrementalNdjsonFramer
+  private readonly contentLengthReader?: ContentLengthFrameReader
+  private readonly writeQueue: Array<{ payload: string; bytes: number }> = []
+  private queuedWriteBytes = 0
+  private waitingForDrain = false
   private stderrTail = ''
   private closed = false
 
@@ -74,28 +230,62 @@ export class JsonRpcStdioClient {
     this.child = spawn(agentExecutable(options.command, env), options.args, {
       cwd: options.cwd,
       env,
+      detached: process.platform !== 'win32',
+      windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
+    })
+
+    this.child.stdin.on('error', (err) => {
+      if (this.closed) return
+      this.failAllPending(err instanceof Error ? err : new Error(String(err)))
+      void this.dispose()
+    })
+
+    this.child.stdin.on('drain', () => {
+      this.waitingForDrain = false
+      this.flushWriteQueue()
     })
 
     if (this.framing === 'content-length') {
       // Copilot's headless SDK counts bytes, including any multi-byte characters.
-      let buffer = Buffer.alloc(0)
+      const reader = new ContentLengthFrameReader()
+      this.contentLengthReader = reader
       this.child.stdout.on('data', (chunk: Buffer) => {
-        buffer = Buffer.concat([buffer, chunk])
-        while (buffer.length) {
-          const end = buffer.indexOf('\r\n\r\n')
-          if (end < 0) return
-          const length = /^Content-Length:\s*(\d+)/im.exec(buffer.toString('ascii', 0, end))
-          if (!length) return this.failAllPending(new Error('Invalid JSON-RPC header'))
-          const next = end + 4 + Number(length[1])
-          if (buffer.length < next) return
-          this.handleStdoutChunk(buffer.toString('utf8', end + 4, next) + '\n')
-          buffer = buffer.subarray(next)
-        }
+        if (this.closed) return
+        reader.push(
+          chunk,
+          (jsonText) => this.dispatchRawJson(jsonText),
+          (err) => {
+            this.failAllPending(err)
+            void this.dispose()
+          }
+        )
       })
     } else {
+      const framer = createIncrementalNdjsonFramer(
+        (record) => {
+          if (this.closed) return
+          if (record && typeof record === 'object' && !Array.isArray(record)) {
+            this.dispatchMessage(record as Record<string, unknown>)
+          }
+        },
+        (rejected) => {
+          if (this.closed) return
+          if (rejected.kind === 'line-too-long') {
+            this.failAllPending(new Error('JSON-RPC stdout buffer exceeds maximum size'))
+            void this.dispose()
+          }
+        },
+        {
+          maxLineBytes: MAX_RPC_MESSAGE_BYTES,
+          acceptLine: (line) => line.trimStart().startsWith('{')
+        }
+      )
+      this.ndjsonFramer = framer
       this.child.stdout.setEncoding('utf8')
-      this.child.stdout.on('data', (chunk: string) => this.handleStdoutChunk(chunk))
+      this.child.stdout.on('data', (chunk: string) => {
+        if (!this.closed) framer.feed(chunk)
+      })
     }
 
     this.child.stderr.setEncoding('utf8')
@@ -111,6 +301,11 @@ export class JsonRpcStdioClient {
 
     this.child.on('exit', (code, signal) => {
       this.closed = true
+      this.writeQueue.length = 0
+      this.queuedWriteBytes = 0
+      this.waitingForDrain = false
+      this.ndjsonFramer?.reset()
+      this.contentLengthReader?.reset()
       const detail = this.stderrTail.trim()
       const msg = detail
         ? tMain('rpc.exitedWithDetail', {
@@ -192,9 +387,31 @@ export class JsonRpcStdioClient {
     this.writeJson({ jsonrpc: '2.0', id, error: { code, message } })
   }
 
+  private killProcessTree(signal: NodeJS.Signals): void {
+    const pid = this.child.pid
+    if (process.platform !== 'win32' && typeof pid === 'number' && pid > 0) {
+      try {
+        process.kill(-pid, signal)
+        return
+      } catch {
+        // Fallback to direct child signal if process group already exited
+      }
+    }
+    try {
+      this.child.kill(signal)
+    } catch {
+      // ignore
+    }
+  }
+
   public async dispose(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.writeQueue.length = 0
+    this.queuedWriteBytes = 0
+    this.waitingForDrain = false
+    this.ndjsonFramer?.reset()
+    this.contentLengthReader?.reset()
     this.failAllPending(new Error(tMain('rpc.sessionClosed')))
 
     try {
@@ -207,11 +424,7 @@ export class JsonRpcStdioClient {
 
     await new Promise<void>((resolve) => {
       const killTimer = setTimeout(() => {
-        try {
-          this.child.kill('SIGKILL')
-        } catch {
-          // ignore
-        }
+        this.killProcessTree('SIGKILL')
         resolve()
       }, 1500)
       killTimer.unref?.()
@@ -222,7 +435,7 @@ export class JsonRpcStdioClient {
       })
 
       try {
-        this.child.kill('SIGTERM')
+        this.killProcessTree('SIGTERM')
       } catch {
         clearTimeout(killTimer)
         resolve()
@@ -231,29 +444,58 @@ export class JsonRpcStdioClient {
   }
 
   private writeJson(obj: unknown): void {
+    if (this.closed || this.child.stdin.destroyed || !this.child.stdin.writable) {
+      throw new Error(tMain('rpc.sessionClosed'))
+    }
     const json = JSON.stringify(obj)
     const line = this.framing === 'content-length'
       ? `Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`
       : `${json}\n`
-    this.child.stdin.write(line, 'utf8')
+    const bytes = Buffer.byteLength(line, 'utf8')
+
+    if (this.waitingForDrain || this.writeQueue.length > 0) {
+      if (this.queuedWriteBytes + bytes > MAX_QUEUED_WRITE_BYTES) {
+        this.failAllPending(new Error('JSON-RPC stdin write queue exceeds maximum size'))
+        void this.dispose()
+        return
+      }
+      this.writeQueue.push({ payload: line, bytes })
+      this.queuedWriteBytes += bytes
+      return
+    }
+
+    if (!this.child.stdin.write(line, 'utf8')) {
+      this.waitingForDrain = true
+    }
   }
 
-  private handleStdoutChunk(chunk: string): void {
-    this.stdoutBuffer += chunk
-    while (true) {
-      const nlIdx = this.stdoutBuffer.indexOf('\n')
-      if (nlIdx === -1) break
-      const rawLine = this.stdoutBuffer.slice(0, nlIdx).trim()
-      this.stdoutBuffer = this.stdoutBuffer.slice(nlIdx + 1)
-      if (!rawLine || !rawLine.startsWith('{')) continue
-
-      let msg: Record<string, unknown>
-      try {
-        msg = JSON.parse(rawLine) as Record<string, unknown>
-      } catch {
-        continue
+  private flushWriteQueue(): void {
+    while (!this.closed && !this.waitingForDrain && this.writeQueue.length > 0) {
+      const next = this.writeQueue.shift()!
+      this.queuedWriteBytes -= next.bytes
+      if (this.child.stdin.destroyed || !this.child.stdin.writable) {
+        this.writeQueue.length = 0
+        this.queuedWriteBytes = 0
+        return
       }
-      this.dispatchMessage(msg)
+      if (!this.child.stdin.write(next.payload, 'utf8')) {
+        this.waitingForDrain = true
+      }
+    }
+  }
+
+  private dispatchRawJson(raw: string): void {
+    if (this.closed) return
+    const trimmed = raw.trim()
+    if (!trimmed || !trimmed.startsWith('{')) return
+    let msg: unknown
+    try {
+      msg = JSON.parse(trimmed)
+    } catch {
+      return
+    }
+    if (msg && typeof msg === 'object' && !Array.isArray(msg)) {
+      this.dispatchMessage(msg as Record<string, unknown>)
     }
   }
 
@@ -298,20 +540,20 @@ export class JsonRpcStdioClient {
       return
     }
 
-    if (hasMethod) {
-      try {
-        this.onNotification({ method: msg.method as string, params: msg.params })
-      } catch {
-        // Never allow notification handler failure to break reader
-      }
+    if (!hasId && hasMethod) {
+      // Server->client notification
+      this.onNotification({
+        method: msg.method as string,
+        params: msg.params
+      })
     }
   }
 
   private failAllPending(error: Error): void {
-    for (const [, call] of this.pending) {
+    for (const [id, call] of this.pending.entries()) {
       clearTimeout(call.timer)
+      this.pending.delete(id)
       call.reject(error)
     }
-    this.pending.clear()
   }
 }

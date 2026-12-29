@@ -238,13 +238,23 @@ export interface MemoryScopeResolutionInput {
   privateKnowledgeAllowed?: boolean;
 }
 
-export interface MemoryScopeResolutionResult {
-  scope: MemoryScope;
-  projectId: string | null;
-  departmentId: string | null;
-  forcedPrivate: boolean;
-  reason: string;
-}
+export type MemoryScopeResolutionResult =
+  | {
+      allowed: true;
+      scope: MemoryScope;
+      projectId: string | null;
+      departmentId: string | null;
+      forcedPrivate: boolean;
+      reason: string;
+    }
+  | {
+      allowed: false;
+      scope: null;
+      projectId: null;
+      departmentId: null;
+      forcedPrivate: false;
+      reason: string;
+    };
 
 /**
  * Deterministic scope routing rules (zero LLM guessing):
@@ -254,6 +264,9 @@ export interface MemoryScopeResolutionResult {
  *    - Bound project repo / project group / board task with projectId -> `project`
  *    - Department group / department space -> `department`
  *    - Otherwise -> hard-locked `private` (safe by default; never leaks personal context into shared layers).
+ * 4. Privacy boundary enforcement: when `privateKnowledgeAllowed === false`, any path that would
+ *    resolve to `private` fails closed (`allowed: false`, `scope: null`) — never allowing private
+ *    access in shared-only sessions and never silently promoting private data to a shared scope.
  */
 export function resolveDeterministicMemoryScope(
   input: MemoryScopeResolutionInput,
@@ -262,6 +275,32 @@ export function resolveDeterministicMemoryScope(
   const departmentId = input.departmentId?.trim() || null;
   const taskId = input.taskId?.trim() || null;
   const requirementId = input.requirementId?.trim() || null;
+  const privateAllowed = input.privateKnowledgeAllowed !== false;
+
+  const resolvePrivateOrDeny = (
+    forcedPrivate: boolean,
+    allowedReason: string,
+    deniedReason: string,
+  ): MemoryScopeResolutionResult => {
+    if (!privateAllowed) {
+      return {
+        allowed: false,
+        scope: null,
+        projectId: null,
+        departmentId: null,
+        forcedPrivate: false,
+        reason: deniedReason,
+      };
+    }
+    return {
+      allowed: true,
+      scope: 'private',
+      projectId: null,
+      departmentId: null,
+      forcedPrivate,
+      reason: allowedReason,
+    };
+  };
 
   // Hard lock: unbound/scratch local workspace with no enterprise binding stays strictly private.
   if (
@@ -271,31 +310,28 @@ export function resolveDeterministicMemoryScope(
     !taskId &&
     !requirementId
   ) {
-    return {
-      scope: 'private',
-      projectId: null,
-      departmentId: null,
-      forcedPrivate: true,
-      reason: 'unbound_workspace_locked_private',
-    };
+    return resolvePrivateOrDeny(
+      true,
+      'unbound_workspace_locked_private',
+      'private_knowledge_disallowed_unbound_workspace',
+    );
   }
 
   if (input.requestedScope) {
     const normalized = normalizeMemoryScope(input.requestedScope, 'private');
 
     if (normalized === 'private') {
-      return {
-        scope: 'private',
-        projectId: null,
-        departmentId: null,
-        forcedPrivate: false,
-        reason: 'explicit_private',
-      };
+      return resolvePrivateOrDeny(
+        false,
+        'explicit_private',
+        'private_knowledge_disallowed_explicit_private',
+      );
     }
 
     if (normalized === 'project') {
       if (projectId) {
         return {
+          allowed: true,
           scope: 'project',
           projectId,
           departmentId: null,
@@ -303,18 +339,17 @@ export function resolveDeterministicMemoryScope(
           reason: 'explicit_project',
         };
       }
-      return {
-        scope: 'private',
-        projectId: null,
-        departmentId: null,
-        forcedPrivate: true,
-        reason: 'missing_project_binding_locked_private',
-      };
+      return resolvePrivateOrDeny(
+        true,
+        'missing_project_binding_locked_private',
+        'private_knowledge_disallowed_missing_project_binding',
+      );
     }
 
     if (normalized === 'department') {
       if (departmentId) {
         return {
+          allowed: true,
           scope: 'department',
           projectId: null,
           departmentId,
@@ -322,17 +357,16 @@ export function resolveDeterministicMemoryScope(
           reason: 'explicit_department',
         };
       }
-      return {
-        scope: 'private',
-        projectId: null,
-        departmentId: null,
-        forcedPrivate: true,
-        reason: 'missing_department_binding_locked_private',
-      };
+      return resolvePrivateOrDeny(
+        true,
+        'missing_department_binding_locked_private',
+        'private_knowledge_disallowed_missing_department_binding',
+      );
     }
 
     // normalized === 'company'
     return {
+      allowed: true,
       scope: 'company',
       projectId: null,
       departmentId: null,
@@ -344,6 +378,7 @@ export function resolveDeterministicMemoryScope(
   // Implicit scope resolution based on structural context
   if (projectId) {
     return {
+      allowed: true,
       scope: 'project',
       projectId,
       departmentId: null,
@@ -354,6 +389,7 @@ export function resolveDeterministicMemoryScope(
 
   if (departmentId) {
     return {
+      allowed: true,
       scope: 'department',
       projectId: null,
       departmentId,
@@ -362,13 +398,11 @@ export function resolveDeterministicMemoryScope(
     };
   }
 
-  return {
-    scope: 'private',
-    projectId: null,
-    departmentId: null,
-    forcedPrivate: true,
-    reason: 'no_shared_context_locked_private',
-  };
+  return resolvePrivateOrDeny(
+    true,
+    'no_shared_context_locked_private',
+    'private_knowledge_disallowed_no_shared_context',
+  );
 }
 
 // ============================================================

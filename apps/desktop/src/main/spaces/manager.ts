@@ -1,11 +1,12 @@
 import { uiError } from '../ui-error.js'
-import { createHash, randomBytes } from 'node:crypto'
-import { rename, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { directoryExists, privateFile, readPrivate, assertProfile } from '../agents/orca-accounts/private-path.js'
+import { writeAtomicFile } from '../company/store-base.js'
 import { migrateLegacyFlatData } from './legacy-data.js'
 import path from 'node:path'
-import { DEFAULT_AGY_APP_DATA_DIR } from '@iipark/connector'
+import { DEFAULT_AGY_APP_DATA_DIR } from '@iipark/protocol'
 import { getServerStorageKey } from '../../shared/enterprise-urls.js'
 import type { SpaceKind, IIParkSpaceState } from '../../shared/types.js'
 
@@ -84,20 +85,50 @@ export function normalizeSpaceKey(spaceKey: string | null | undefined): string {
   return PERSONAL_SPACE_KEY
 }
 
-function checkManagedHome(app: string, home: string, provider: 'codex' | 'antigravity') {
+interface VerifiedManagedHome {
+  dev: number
+  ino: number
+}
+
+function checkManagedHome(
+  app: string,
+  home: string,
+  provider: 'codex' | 'antigravity',
+  verifiedHomes: Map<string, VerifiedManagedHome>,
+  verifiedProfiles: Set<string>
+) {
   const profile = path.basename(path.dirname(home))
-  if (profile !== 'signed-out') assertProfile(profile)
+  if (profile !== 'signed-out' && !verifiedProfiles.has(profile)) {
+    assertProfile(profile)
+    verifiedProfiles.add(profile)
+  }
   const leaf = provider === 'codex' ? '.codex' : '.gemini'
   if (home !== path.join(app, 'managed-accounts', provider, profile, leaf)) throw uiError('spaceUnsafe', new Error(unsafeSpace))
-  directoryExists(home)
+  const cached = verifiedHomes.get(home)
+  if (cached) {
+    const info = lstatSync(home, { throwIfNoEntry: false })
+    if (info && info.isDirectory() && info.dev === cached.dev && info.ino === cached.ino) {
+      return
+    }
+    verifiedHomes.delete(home)
+  }
+  if (directoryExists(home)) {
+    const info = lstatSync(home, { throwIfNoEntry: false })
+    if (info?.isDirectory()) {
+      verifiedHomes.set(home, { dev: info.dev, ino: info.ino })
+    }
+  }
 }
 
 export class SpaceManager {
   private readonly userDataPath: string
   private readonly workspacesRoot: string
   private readonly stateFilePath: string
+  private readonly verifiedManagedHomes = new Map<string, VerifiedManagedHome>()
+  private readonly verifiedProfiles = new Set<string>()
   private initialized = false
   private initPromise: Promise<void> | null = null
+  private contextQueue: Promise<unknown> = Promise.resolve()
 
   private preferredKind: SpaceKind = 'personal'
   private activeKind: SpaceKind = 'personal'
@@ -132,10 +163,19 @@ export class SpaceManager {
     return this.workspacesRoot
   }
 
+  private enqueueContext<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.contextQueue.then(work, work)
+    this.contextQueue = next.then(() => undefined, () => undefined)
+    return next
+  }
+
   public async init(): Promise<void> {
     if (this.initialized) return
     if (!this.initPromise) {
-      this.initPromise = this.doInit()
+      this.initPromise = this.doInit().catch(err => {
+        this.initPromise = null
+        throw err
+      })
     }
     return this.initPromise
   }
@@ -170,18 +210,13 @@ export class SpaceManager {
   }
 
   private async saveState(): Promise<void> {
-    directoryExists(this.workspacesRoot, true)
-    privateFile(this.stateFilePath)
     const payload: PersistedSpaceState = {
       preferredKind: this.preferredKind,
       dismissedMigrationSpaces: Array.from(this.dismissedMigrationSpaces)
     }
-    const tmp = path.join(
-      this.workspacesRoot,
-      `.${SPACE_STATE_FILENAME}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-    )
-    await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-    await rename(tmp, this.stateFilePath)
+    await writeAtomicFile(this.stateFilePath, `${JSON.stringify(payload, null, 2)}\n`, {
+      rootDir: this.workspacesRoot
+    })
   }
 
   public getPaths(
@@ -195,8 +230,8 @@ export class SpaceManager {
       : path.join(this.workspacesRoot, 'personal')
     const accounts = this.runtimeAccounts?.()
     if (!isEnterprise && accounts?.localHomes) {
-      checkManagedHome(this.userDataPath, accounts.localHomes.codexHomeDir, 'codex')
-      checkManagedHome(this.userDataPath, accounts.localHomes.agyGeminiDir, 'antigravity')
+      checkManagedHome(this.userDataPath, accounts.localHomes.codexHomeDir, 'codex', this.verifiedManagedHomes, this.verifiedProfiles)
+      checkManagedHome(this.userDataPath, accounts.localHomes.agyGeminiDir, 'antigravity', this.verifiedManagedHomes, this.verifiedProfiles)
     }
     const codexId = codexAccountId === undefined ? accounts?.codex ?? null : codexAccountId
     // The team owns the project list. Each employee's provider accounts own
@@ -282,73 +317,79 @@ export class SpaceManager {
     return Boolean(employeeId && this.enterpriseSpaceKey.endsWith('/members/' + accountDirectory(employeeId)))
   }
 
-  public async syncEnterpriseContext(ctx: EnterpriseSpaceContext): Promise<{
+  public syncEnterpriseContext(ctx: EnterpriseSpaceContext): Promise<{
     changed: boolean
     previousEnterpriseSpaceKey: string | null
   }> {
-    await this.init()
-    const prevActiveKey = this.getActiveSpaceKey()
-    const prevEnterpriseKey = this.enterpriseSpaceKey
+    return this.enqueueContext(async () => {
+      await this.init()
+      const prevActiveKey = this.getActiveSpaceKey()
+      const prevEnterpriseKey = this.enterpriseSpaceKey
 
-    if (ctx.authenticated && ctx.serverUrl && ctx.teamId) {
-      const employeeId = ctx.employeeId === undefined ? this.runtimeAccounts?.().employeeId : ctx.employeeId
-      const nextEnterpriseKey = buildEnterpriseSpaceKey(ctx.serverUrl, ctx.teamId, employeeId)
-      await this.ensureSpaceDirs(nextEnterpriseKey)
-      this.enterpriseAvailable = true
-      this.enterpriseSpaceKey = nextEnterpriseKey
-      this.enterpriseLabel = ctx.teamName?.trim() || null
-      this.enterpriseServerUrl = ctx.serverUrl
-      this.enterpriseTeamId = ctx.teamId
+      if (ctx.authenticated && ctx.serverUrl && ctx.teamId) {
+        const employeeId = ctx.employeeId === undefined ? this.runtimeAccounts?.().employeeId : ctx.employeeId
+        const nextEnterpriseKey = buildEnterpriseSpaceKey(ctx.serverUrl, ctx.teamId, employeeId)
+        await this.ensureSpaceDirs(nextEnterpriseKey)
+        this.enterpriseAvailable = true
+        this.enterpriseSpaceKey = nextEnterpriseKey
+        this.enterpriseLabel = ctx.teamName?.trim() || null
+        this.enterpriseServerUrl = ctx.serverUrl
+        this.enterpriseTeamId = ctx.teamId
 
-      if (ctx.autoSwitchToEnterprise || this.preferredKind === 'enterprise') {
-        this.activeKind = 'enterprise'
-        if (ctx.autoSwitchToEnterprise) {
-          this.preferredKind = 'enterprise'
-          await this.saveState().catch(() => undefined)
+        if (ctx.autoSwitchToEnterprise || this.preferredKind === 'enterprise') {
+          this.activeKind = 'enterprise'
+          if (ctx.autoSwitchToEnterprise) {
+            this.preferredKind = 'enterprise'
+            await this.saveState().catch(() => undefined)
+          }
         }
+      } else {
+        this.enterpriseAvailable = false
+        this.enterpriseSpaceKey = null
+        this.enterpriseLabel = null
+        this.enterpriseServerUrl = null
+        this.enterpriseTeamId = null
+        this.activeKind = 'personal'
       }
-    } else {
-      this.enterpriseAvailable = false
-      this.enterpriseSpaceKey = null
-      this.enterpriseLabel = null
-      this.enterpriseServerUrl = null
-      this.enterpriseTeamId = null
-      this.activeKind = 'personal'
-    }
 
-    const changed =
-      prevActiveKey !== this.getActiveSpaceKey() || prevEnterpriseKey !== this.enterpriseSpaceKey
-    if (changed) {
-      this.emitChange()
-    }
-    return { changed, previousEnterpriseSpaceKey: prevEnterpriseKey }
+      const changed =
+        prevActiveKey !== this.getActiveSpaceKey() || prevEnterpriseKey !== this.enterpriseSpaceKey
+      if (changed) {
+        this.emitChange()
+      }
+      return { changed, previousEnterpriseSpaceKey: prevEnterpriseKey }
+    })
   }
 
-  public async switchSpace(kind: SpaceKind): Promise<boolean> {
-    await this.init()
-    if (kind === 'enterprise' && (!this.enterpriseAvailable || !this.enterpriseSpaceKey)) {
-      return false
-    }
-    const prev = this.getActiveKind()
-    this.activeKind = kind
-    this.preferredKind = kind
-    await this.saveState().catch(() => undefined)
-    if (prev !== kind) {
-      this.emitChange()
-      return true
-    }
-    return false
-  }
-
-  public async markMigrationPromptHandled(enterpriseSpaceKey?: string | null): Promise<void> {
-    await this.init()
-    const targetKey = enterpriseSpaceKey || this.enterpriseSpaceKey
-    if (!targetKey) return
-    if (!this.dismissedMigrationSpaces.has(targetKey)) {
-      this.dismissedMigrationSpaces.add(targetKey)
+  public switchSpace(kind: SpaceKind): Promise<boolean> {
+    return this.enqueueContext(async () => {
+      await this.init()
+      if (kind === 'enterprise' && (!this.enterpriseAvailable || !this.enterpriseSpaceKey)) {
+        return false
+      }
+      const prev = this.getActiveKind()
+      this.activeKind = kind
+      this.preferredKind = kind
       await this.saveState().catch(() => undefined)
-      this.emitChange()
-    }
+      if (prev !== kind) {
+        this.emitChange()
+        return true
+      }
+      return false
+    })
+  }
+
+  public markMigrationPromptHandled(enterpriseSpaceKey?: string | null): Promise<void> {
+    return this.enqueueContext(async () => {
+      await this.init()
+      const targetKey = enterpriseSpaceKey || this.enterpriseSpaceKey
+      if (!targetKey) return
+      if (!this.dismissedMigrationSpaces.has(targetKey)) {
+        this.dismissedMigrationSpaces.add(targetKey)
+        await this.saveState().catch(() => undefined)
+        this.emitChange()
+      }
+    })
   }
 
   public getStateSnapshot(counts: {

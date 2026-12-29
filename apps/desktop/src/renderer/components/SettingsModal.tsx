@@ -5,17 +5,19 @@ import { SecretaryPicker } from './SecretaryPicker.js'
 import { ShortcutSettings } from './ShortcutSettings.js'
 import { DialogLayer } from './DialogLayer.js'
 import {
-  Bell, Building2, Check, ChevronRight, CirclePower, Cpu, Crown, ExternalLink, FolderOpen, Gauge, Keyboard, UserRound,
-  Languages, Map, Plus, RefreshCw, RotateCw, Save, Settings, SlidersHorizontal, Terminal, Trash2, UserRoundPen, Volume2, X
+  Bell, Building2, Check, ChevronRight, CirclePower, Cpu, Crown, ExternalLink, FolderOpen, Gauge, Keyboard,
+  Languages, Map, Plus, RefreshCw, RotateCw, Save, Settings, SlidersHorizontal, Trash2, UserRoundPen, Volume2, X
 } from 'lucide-react'
-import { isCustomAgentKind, type CustomAgentKind } from '@iipark/protocol'
+import { isCustomAgentKind, type CustomAgentKind } from '@iipark/protocol/agents'
+import { isCliBinaryReference } from '../../shared/agents.js'
 import { useLanguage, type LanguagePreference, type LocaleOption } from '../state/i18n.js'
 import { IIParkSelect } from './IIParkSelect.js'
-import { ProviderButtons } from './ProviderButtons.js'
+import { connectLabel, ProviderButtons } from './ProviderButtons.js'
 import { ProviderAccounts } from './ProviderAccounts.js'
 import { useProviderChoices } from '../state/useProviderChoices.js'
 import { cliInstalled, jobBusy, providerLogin, type ProviderAction } from '../state/providerAccess.js'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { DEFAULT_BOSS_NAME, type AgentModelSelection, type CampusCity } from '../../shared/company.js'
 import { CampusLocation } from './CampusLocation.js'
 import type { AgentKind, AgentProvider, AiProviderStatus, CustomAcpAgent } from '../../shared/types.js'
@@ -121,7 +123,7 @@ export interface SettingsModalProps {
 export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, onNotify }: SettingsModalProps) {
   const { t, locale } = useLanguage()
   const store = useIIParkStore()
-  const hud = useIIParkState((s) => s.hud)
+  const config = useIIParkState((s) => s.hud?.config)
   const settings = useIIParkState((s) => s.settings)
   const providers = useIIParkState((s) => s.providers)
   const accounts = useIIParkState((s) => s.accounts)
@@ -141,19 +143,26 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
   const job = useIIParkState(s => s.providerJob)
   const saving = isSaving || jobBusy(job)
   const mounted = useRef(false)
-  const closeSettings = () => {
-    mounted.current = false
-    onClose()
-  }
   const [error, setError] = useLocalizedError()
+  const [invalidPath, setInvalidPath] = useState(false)
   const [removingAgent, setRemovingAgent] = useState<CustomAgentKind>()
 
-  const [companyName, setCompanyName] = useState(hud?.config.name ?? 'IIPark')
-  const [bossName, setBossName] = useState(hud?.config.bossName ?? DEFAULT_BOSS_NAME.zh)
+  const [companyName, setCompanyName] = useState(config?.name ?? 'IIPark')
+  const [bossName, setBossName] = useState(config?.bossName ?? DEFAULT_BOSS_NAME.zh)
 
-  const extra = useOfficeSettings(hud?.config.ui)
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(hud?.config.ui.soundEnabled ?? true)
-  const [city, setCity] = useState<CampusCity | null | undefined>(hud?.config.ui.city ?? null)
+  const extra = useOfficeSettings(config?.ui)
+  const [pendingLeave, setPendingLeave] = useState<'close' | SettingsPage | null>(null)
+  const officeDirty = tab === 'office' && extra.dirty
+  const closeSettings = useCallback(() => {
+    if (officeDirty) {
+      setPendingLeave('close')
+      return
+    }
+    mounted.current = false
+    onClose()
+  }, [officeDirty, onClose])
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(config?.ui.soundEnabled ?? true)
+  const [city, setCity] = useState<CampusCity | null | undefined>(config?.ui.city ?? null)
 
   useEffect(() => {
     mounted.current = true
@@ -199,6 +208,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
 
   const handleToggleProvider = (kind: AgentKind, action: ProviderAction, path?: string) => {
     setError(null)
+    setInvalidPath(false)
     void store.toggleProvider(kind, action, () => mounted.current, path)
   }
 
@@ -270,6 +280,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
       await store.command(office ? { action: 'set_ui', ui: extra.fields } : {
         action: 'set_ui', name: cleanCompany, bossName: cleanBoss, ui: { soundEnabled, city }
       })
+      if (office) extra.normalize()
       onNotify(translate => (office ? extra.title : translate('settings.preferences')) + ' · ' + translate('providers.saved'))
     } catch (err) {
       setError(err instanceof Error ? ipcError(err) : translate => translate('common.saveError'))
@@ -296,9 +307,29 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
     : tab === 'add' ? t('providers.addAgent') : selected?.name ?? t('providers.model') + ' · ' + t('providers.quota')
 
   const navigate = (page: SettingsPage) => {
+    if (page !== tab && officeDirty) {
+      setPendingLeave(page)
+      return
+    }
     setError(null)
+    setInvalidPath(false)
     setRemovingAgent(undefined)
     setTab(page)
+  }
+
+  const confirmDiscardLeave = () => {
+    const action = pendingLeave
+    setPendingLeave(null)
+    extra.reset()
+    if (action === 'close') {
+      mounted.current = false
+      onClose()
+    } else if (action) {
+      setError(null)
+      setInvalidPath(false)
+      setRemovingAgent(undefined)
+      setTab(action)
+    }
   }
 
   const engineLink = (p: AiProviderStatus) => (
@@ -340,60 +371,61 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
       : blocked ? { text: 'providers.noLogin', tone: 'gold' }
       : AUTH_LABELS[providerLogin(p, accounts, catalog[p.id])]
     const path = customId ? settings?.customAcpAgents?.[customId]?.command : p.binaryOverride
+    const restore = missing && !customId && !!p.binaryOverride
+    const manual = missing && !restore && (customId || appInfo?.platform === 'win32' || status?.phase === 'manual')
+    const busy = jobBusy(status)
+    const retryJob = !missing && status?.phase === 'error' ? status : null
+    const retryCheck = !busy && p.cliState === 'error' && !retryJob
+    const diagnostic = status?.phase === 'error' || status?.phase === 'manual' ? status.message : null
+    const loginIssue = accSnap && !accSnap.supported && !accSnap.loadError ? accountErrorText(locale, accSnap) : null
+    const progress = status?.phase === 'installing' ? t('providers.installing', { name: p.name })
+      : status?.phase === 'waiting' ? t('providers.confirmInstall') : t('common.checking')
+    const hint = restore ? t('providers.restoreHint') : manual ? t('providers.manualSetup')
+      : status?.phase === 'error' ? t('providers.installFailed') : null
     const qSnap = quota?.providers?.[p.id]
     const row = usage.find(r => r.id === p.id)
     return <div className="settings-provider">
       <div className="provider-state">
-        <div className="provider-status">
-          <span className={installed ? 'mint' : 'gold'}>
-            {installed ? t('common.installed') : missing ? t('common.missing') : p.cliState === 'error' ? t('common.error') : t('common.checking')}
+        <div className={missing ? 'provider-setup' : 'provider-status'} aria-live="polite">
+          <span className={p.cliState === 'error' ? 'danger' : enabled ? 'mint' : 'gold'}>
+            {busy ? progress : enabled ? t('common.enabled') : installed ? t('providers.disabled')
+              : missing ? t('providers.notConnected') : p.cliState === 'error' ? t('common.error') : t('common.checking')}
           </span>
-          {p.version && <code>{p.version}</code>}
-          {installed && <span className={auth.tone}>{t(auth.text)}</span>}
+          {missing && !busy && hint && <p className={status?.phase === 'error' ? 'danger' : undefined}>{hint}</p>}
+          {installed && !busy && <span className={auth.tone}>{t(auth.text)}</span>}
+          {retryJob && installed && <span className="danger" role="alert">
+            {t(retryJob.action === 'disable' ? 'providers.disable' : 'common.enable')} · {t('common.failed')}
+          </span>}
         </div>
         <div className="settings-actions">
-          <ProviderButtons provider={p} disabled={saving}
-            run={action => handleToggleProvider(p.id, action)} />
+          {retryJob || retryCheck ? <button type="button" className="small primary" disabled={saving || refreshing}
+            onClick={() => {
+              if (retryJob) return handleToggleProvider(p.id, retryJob.action, retryJob.retryPath)
+              setRefreshing(true)
+              void store.refreshProviders({ agentType: p.id, refresh: true, probeAuth: true }).finally(() => setRefreshing(false))
+            }}><RotateCw size={15} />{t(refreshing ? 'common.checking' : 'common.retry')}</button>
+            : !manual && !busy && p.cliState !== 'checking' && <ProviderButtons provider={p} disabled={saving}
+              run={action => handleToggleProvider(p.id, action, restore ? '' : undefined)} />}
           {customId && <button type="button" className="small ghost" disabled={saving}
             onClick={() => setRemovingAgent(customId)}><Trash2 size={15} />{t('common.remove')}</button>}
-          {p.docsUrl && (
-            <button
-              type="button"
-              className="small ghost"
-              aria-label={t('providers.docs')} title={t('providers.docs')}
-              onClick={() => void window.iipark.workspace.openExternal(p.docsUrl).catch(() => setError(translate => translate('providers.docs') + ' · ' + translate('common.unavailable')))}
-            >
-              <ExternalLink size={15} />
-            </button>
-          )}
         </div>
       </div>
-      <p>{description(p)}</p>
       {customId && removingAgent === customId && <div className="account-picker">
         <small>{t('settings.disconnect')}</small>
         <button type="button" className="small danger-btn" disabled={saving}
           onClick={() => void saveCustomAgent(customId)}><Trash2 size={15} />{t('common.confirmRemove')}</button>
         <button type="button" className="small" disabled={saving} onClick={() => setRemovingAgent(undefined)}>{t('common.cancel')}</button>
       </div>}
+      {customId && installed && <small>{t('providers.customAuth')}</small>}
 
-      {status &&
-        <div className="account-picker" role={status.phase === 'error' ? 'alert' : 'status'}>
-          <small className={status.phase === 'error' ? 'danger' : ''}>{status.message}</small>
-          {status.phase === 'error' && <button type="button" className="small" disabled={saving}
-            onClick={() => handleToggleProvider(p.id, status.action, status.retryPath)}><RotateCw size={15} />{t('common.retry')}</button>}
-        </div>}
-      {cliFailure && <small className="danger">{cliFailure}</small>}
-      {customId && <small>{installed ? t('providers.customAuth') : t('settings.manualHint')}</small>}
-      {!installed && !p.installCommand && !customId && <small>{p.binaryName} · {t('providers.docs')} · {t('settings.manualHint')}</small>}
-
-      {accSnap?.supported && !accSnap.loadError && (installed || !!accSnap.accounts?.length || accSnap.pendingLogin) &&
+      {accSnap?.supported && !accSnap.loadError &&
         <section className="provider-section">
-          <h3><UserRound size={16} />{t('common.accounts')}</h3>
           <ProviderAccounts snapshot={accSnap} name={p.name} enabled={enabled} />
-          {installed && !enabled && <small>{t('providers.enableFirst')}</small>}
-          <small>{t('providers.isolated')}</small>
+          {!enabled && !manual && !busy && !retryJob && (installed || missing) &&
+            <small>{t('providers.enableFirst', { value: connectLabel(t, p) })}</small>}
+          {accSnap.accounts.length > 1 && <small>{t('providers.isolated')}</small>}
         </section>}
-      {blocked && accSnap && <small>{accountErrorText(locale, accSnap) || t('providers.noLogin')}</small>}
+      {accSnap?.loadError && <small>{accountErrorText(locale, accSnap)}</small>}
 
       {installed && !blocked && (!accSnap || active) && <section className="provider-section">
         <div className="section-head">
@@ -414,28 +446,46 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
         {row && qSnap?.status !== 'error' ? <QuotaUsage row={row} /> :
           <small className={qSnap?.status === 'error' ? 'danger' : ''}>{renderQuotaSummary(qSnap)}</small>}
       </section>}
-      {(!installed || path || status?.phase === 'manual') && <details>
-        <summary><Terminal size={15} /> {t('providers.manual') + ' · ' + t('providers.configurePath')}</summary>
+      <details key={installed ? 'installed' : 'setup'} className="provider-advanced">
+        <summary>{t('providers.advanced')}</summary>
+        <div className="settings-actions">
+          {p.version && <code>{p.version}</code>}
+          {p.docsUrl && <button type="button" className="small ghost"
+            onClick={() => void window.iipark.workspace.openExternal(p.docsUrl).catch(() => setError(translate => translate('providers.docs') + ' · ' + translate('common.unavailable')))}>
+            <ExternalLink size={15} />{t('providers.docs')}
+          </button>}
+        </div>
+        <small>{description(p)}</small>
+        {diagnostic && <small className="danger">{diagnostic}</small>}
+        {cliFailure && cliFailure !== diagnostic && <small className="danger">{cliFailure}</small>}
+        {loginIssue && <small className="danger">{loginIssue}</small>}
         {!installed && p.installCommand && <small>
           {t('settings.impact')} <code>{p.installCommand}</code>
         </small>}
         <small>{t('settings.trusted')}{!customId && ' ' + t('settings.autoPath')}</small>
         <form className="account-picker" onSubmit={e => {
           e.preventDefault()
-          handleToggleProvider(p.id, 'enable', String(new FormData(e.currentTarget).get('path') ?? '').trim())
+          const value = String(new FormData(e.currentTarget).get('path') ?? '').trim()
+          if (!customId && !isCliBinaryReference(value)) return setInvalidPath(true)
+          handleToggleProvider(p.id, 'enable', value)
         }}>
           <input key={path} aria-label={p.name + ' · ' + t('providers.path')} name="path" defaultValue={path ?? ''}
+            aria-invalid={invalidPath} onChange={() => setInvalidPath(false)}
+            placeholder={customId ? undefined : t('providers.path') + ' · ' + t('settings.autoPath')}
             required={!!customId} maxLength={512} disabled={saving || !settings} />
-          <button type="submit" className="small" disabled={saving || !settings}><Save size={15} />{t('common.save') + ' · ' + t('providers.checkEnable')}</button>
+          <button type="submit" className="small" disabled={saving || !settings}><Save size={15} />{t('common.save')}</button>
         </form>
-        {!installed && <div><button type="button" className="small ghost" disabled={saving}
-          onClick={() => handleToggleProvider(p.id, 'enable')}><RefreshCw size={15} />{t('providers.checkEnable')}</button></div>}
-      </details>}
+        {invalidPath && <small className="danger" role="alert">{t('settings.cliPathInput')}</small>}
+      </details>
     </div>
   }
 
   return (
-    <DialogLayer className="iipark-backdrop" onClick={e => { if (e.target === e.currentTarget) closeSettings() }}>
+    <DialogLayer
+      className="iipark-backdrop"
+      onEscape={closeSettings}
+      onClick={e => { if (e.target === e.currentTarget) closeSettings() }}
+    >
       <section className="iipark-dialog settings-dialog" role="dialog" aria-modal="true" aria-label={t('common.settings') + ' · ' + t('providers.model')}>
         <nav className="settings-nav" aria-label={t('common.settings')}>
           <h2><Settings size={18} />{t('common.settings')}</h2>
@@ -473,7 +523,7 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
             {tab === 'office' && <button type="submit" form="office-settings" className="primary small" disabled={saving}>
               <Save size={15} />{t('common.save')}
             </button>}
-            {(tab === 'providers' || selected) && <button type="button" className="small ghost"
+            {(tab === 'providers' || (selected && selected.cliState !== 'missing' && selected.cliState !== 'error')) && <button type="button" className="small ghost"
               disabled={refreshing || saving} onClick={() => void handleRefreshAll()}>
               <RefreshCw size={15} />{refreshing ? t('common.refreshing') : t('common.refresh')}
             </button>}
@@ -653,6 +703,23 @@ export function SettingsModal({ initialTab = 'providers', onClose, onShowGuide, 
           </div>
         </div>
       </section>
+      {pendingLeave && createPortal(
+        <DialogLayer
+          className="iipark-backdrop"
+          onEscape={() => setPendingLeave(null)}
+          onClick={e => { if (e.target === e.currentTarget) setPendingLeave(null) }}
+        >
+          <section className="iipark-dialog" role="alertdialog" aria-modal="true" aria-label={t('people.discard')} style={{ maxWidth: 420 }}>
+            <div className="iipark-dialog-head"><h2>{t('people.discardAsk')}</h2></div>
+            <p style={{ padding: '4px 20px 18px' }}>{t('people.unsaved')} · {extra.title}</p>
+            <div className="iipark-dialog-foot">
+              <button type="button" autoFocus onClick={() => setPendingLeave(null)}>{t('people.continueEdit')}</button>
+              <button type="button" className="danger-btn" onClick={confirmDiscardLeave}><Trash2 size={15} />{t('people.discard')}</button>
+            </div>
+          </section>
+        </DialogLayer>,
+        document.getElementById('root') ?? document.body
+      )}
     </DialogLayer>
   )
 }

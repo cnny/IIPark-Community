@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const tr: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · Kuruluşa bağlandı ({{nodeName}})",
@@ -110,7 +111,7 @@ export const tr: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "{{method}} gönderilemiyor. Aracı işlemi kapalı",
   "rpc.timeout": "JSON-RPC isteği zaman aşımına uğradı: {{method}} ({{timeoutMs}} ms)",
   "rpc.sessionClosed": "Aracı oturumu kapandı",
-  "engine.newChat": "Yeni sohbet",
+  "engine.newChat": NEW_CHAT_TITLES.tr,
   "engine.roleUser": "Kullanıcı",
   "engine.roleAssistant": "Asistan",
   "engine.handoffHeader": "[Sohbet devir özeti — bu bağlamdan devam et]",

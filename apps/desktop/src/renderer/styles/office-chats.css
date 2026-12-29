@@ -30,6 +30,20 @@
 }
 #secretary .speech { align-items: flex-start; }
 #secretary .speech > strong { line-height: 1.65; }
+.secretary-activity-toggle {
+  vertical-align: middle;
+  width: 24px;
+  height: 24px;
+  margin-inline-end: -8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sub);
+}
+.secretary-activity-toggle:is(:hover, [aria-expanded=true]) { color: var(--teal); }
+.secretary-activity-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.secretary-activity { --secondary: var(--sub); }
+.secretary-activity:not(:last-child) { margin-block-end: 12px; }
 #secretary .boss-line { align-items: flex-start; }
 #secretary .boss-line > small {
   flex: 0 0 auto;

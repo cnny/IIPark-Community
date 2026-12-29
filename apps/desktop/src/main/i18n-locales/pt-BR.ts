@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const ptBR: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · Enterprise conectado ({{nodeName}})",
@@ -94,7 +95,7 @@ export const ptBR: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "Não é possível enviar {{method}}: o processo do agente está fechado",
   "rpc.timeout": "Tempo esgotado na requisição JSON-RPC: {{method}} ({{timeoutMs}}ms)",
   "rpc.sessionClosed": "Sessão do agente encerrada",
-  "engine.newChat": "Novo Chat",
+  "engine.newChat": NEW_CHAT_TITLES["pt-BR"],
   "engine.roleUser": "Usuário",
   "engine.roleAssistant": "Assistente",
   "engine.handoffHeader": "[Resumo de Handoff da Conversa — continue perfeitamente com base neste contexto]",

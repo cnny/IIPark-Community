@@ -63,7 +63,6 @@ function classify(file, text, nodes) {
   if (nodes.some(n => ts.isCallExpression(n) && marked.test(n.expression.getText()))) return 'marked-original'
   if (nodes.some(n => ts.isCallExpression(n) && /^console\./.test(n.expression.getText()))) return 'log'
   if (file.startsWith('protocol/')) return 'protocol'
-  if (file.startsWith('connector/')) return 'connector'
   if (file === 'shared/main-display.ts') return 'system-template'
   if (file.startsWith('shared/')) return 'shared'
   if (/\/(skill-|.*accounts|agy-credentials|quota|external-agents|agent-environment|providers)/.test(file)) return 'skills-accounts-provider'
@@ -76,7 +75,7 @@ function classify(file, text, nodes) {
   return 'other'
 }
 for (const [scope, relative] of Object.entries({
-  main: 'src/main', shared: 'src/shared', protocol: '../../packages/protocol/src', connector: '../../packages/connector/src'
+  main: 'src/main', shared: 'src/shared', protocol: '../../packages/protocol/src'
 })) {
   const root = path.resolve(base, relative)
   const unique = new Set()

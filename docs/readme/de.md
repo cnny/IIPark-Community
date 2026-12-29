@@ -1,4 +1,4 @@
-<h1 align="center">IIPark</h1>
+<h1 align="center">IIPark Community</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> · <a href="zh-CN.md">简体中文</a> · <a href="zh-TW.md">繁體中文</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="es.md">Español</a><br>
@@ -11,18 +11,16 @@
 </p>
 
 <p align="center">
-  <strong>IIPark herunterladen v1.0.3</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-win-x64.exe">Windows x64 (EXE, nicht signiert)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-linux-x64.AppImage">Linux x64 (AppImage)</a>
+  <strong>Open-Source-Edition (AGPL-3.0-only / Apache-2.0)</strong><br>
+  Aus dem Quellcode bauen und starten mit Node.js 22+: <code>npm ci &amp;&amp; npm run build &amp;&amp; npm start</code><br>
+  Auf der Suche nach der separat lizenzierten kommerziellen Vollversion <strong>IIPark</strong>? Besuche <a href="https://iipark.work">iipark.work</a>.
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="Campus 1"> <img width="32%" src="../images/park-2.webp" alt="Campus 2"> <img width="32%" src="../images/park-3.webp" alt="Campus 3"></a>
 </p>
 
-<p align="center"><a href="#team">Team</a> · <a href="#campus">Campus</a> · <a href="#architecture">Architektur</a></p>
+<p align="center"><a href="#team">Team</a> · <a href="#editions">Editionen</a> · <a href="#architecture">Architektur</a> · <a href="#development">Entwicklung</a></p>
 
 Du vertraust Mina ein Projekt an und legst fest, woran du ein gutes Ergebnis erkennst. Sie teilt die Arbeit auf, beauftragt KI-Assistenten und prüft deren Ergebnisse. Braucht sie eine Entscheidung, kommt sie in dein Büro. Ein Klick auf ihr Studio genügt, um einen Befehl mitzuverfolgen, eine Datei zu öffnen oder die Änderungen selbst zu prüfen.
 
@@ -84,24 +82,13 @@ Wenn die Kasse **200 Personen pro Minute** bedienen kann, ergeben sich daraus zw
 | --- | --- |
 | [![Fortschritt verfolgen](../images/studio.webp)](https://iipark.work/#work) | [![Alles stimmt. Mina meldet sich bei dir.](../images/delivery.webp)](https://iipark.work/#work) |
 
-<a id="campus"></a>
+<a id="editions"></a>
 
-## Gestalte deinen Campus
+## Community Edition vs. kommerzielles IIPark
 
-| [Neue Looks fürs Team](https://iipark.work/#style) | [Den Campus umbauen](https://iipark.work/#build) |
-| --- | --- |
-| [![Anprobe eines neuen Looks im Studio](../images/style.webp)](https://iipark.work/#style) | [![Vorschau einer Raumstation](../images/build.webp)](https://iipark.work/#build) |
-| Bitte den Stylisten um zwei Entwürfe für Mina, einmal als Mondhexe und einmal als Weltraumkatze. Probiere beide aus, speichere deinen Favoriten und schau zu, wie sich Mina damit durchs Büro bewegt. Du kannst zu ihrem vorigen Look zurückkehren oder auch deine eigene Figur neu gestalten lassen. | Wähle Grundstücke aus und beschreibe deinen Wunschort. Verlege die Studios auf ein Raumschiff, verbinde sie mit Wegen und ergänze einen leuchtenden Kern. Vergleiche den Entwurf mit dem aktuellen Campus und bitte um Anpassungen. Du kannst den Umbau übernehmen und später wieder rückgängig machen. |
+Dieses Repository enthält den vollständigen Quellcode von **IIPark Community** (`com.iipark.community`) mit Fokus auf lokale KI-Team-Produktivität: Agenten-Integrationen, Kontenverwaltung, Projekte und Git-Review, Skill-Bibliothek, Sekretärinnen-Planung, Mitarbeiter-Studios, Meetings, Aufgabenübergabe sowie lokale `soul.md`- / `memory.md`-Notizbücher.
 
-| [Wetter und Atmosphäre](https://iipark.work/#weather) | [Das Leben zwischen den Aufträgen](https://iipark.work/#life) |
-| --- | --- |
-| [![Wetter und Atmosphäre](../images/weather.webp)](https://iipark.work/#weather) | [![Das Leben zwischen den Aufträgen](../images/life.webp)](https://iipark.work/#life) |
-| Lass das Wetter an deinem Standort die Szenerie bestimmen. Bitte dann den Designer, die Regentropfen in leuchtende Sterne zu verwandeln. Schau dir an, wie die goldenen und blauen Reflexe auf den Wegen wirken, bevor du dich für den Effekt entscheidest. | Während du auf Ergebnisse wartest, lädt Mina dich vielleicht ein, auf dem Dach Sternschnuppen zu beobachten. Deine Antwort kann Zuneigung und Vertrauen beeinflussen. Wenn du eine Einladung ignorierst, kann die Zuneigung sinken. In ihrem Profil findest du eure Verabredungen und gemeinsamen Erinnerungen wieder. |
-
-| [Auf der Neonrennstrecke fahren](https://iipark.work/#venues) | [Eine Runde Werwölfe verfolgen](https://iipark.work/#werewolf) |
-| --- | --- |
-| [![Nachtrennen auf der Strecke des Campus](../images/venue.webp)](https://iipark.work/#venues) | [![Spieltisch mit zwölf Personen](../images/wolf-game.webp)](https://iipark.work/#werewolf) |
-| Lass den Designer eine Rennstrecke entwerfen, bestätige ihren Standort und betrete die Anlage, um selbst zu fahren. | Bau eine Hütte im Mondschein und lass Iris eine Runde mit zwölf Teammitgliedern leiten. Beobachte die nächtlichen Aktionen und vergleiche die Aussagen am Tag mit dem Abstimmungsverhalten. Am Ende werden alle Rollen aufgedeckt. |
+Die separat vertriebene kommerzielle Edition **IIPark** (verfügbar über [iipark.work](https://iipark.work)) ist proprietäre Software unter einer eigenen kommerziellen Endbenutzer-Lizenzvereinbarung (`LICENSE-COMMERCIAL.md`) und nicht unter AGPL-3.0 lizenziert. Optionale Erweiterungen für Campus-Umbau, Styling, Alltag/Beziehungen, interaktive Venues und Cloud-Konten sind ausschließlich Teil der kommerziellen Edition und nicht Bestandteil dieses Repositories.
 
 ## Einen Agenten verbinden
 
@@ -187,20 +174,31 @@ company/
 
 Das [Notizbuch][notes] speichert Arbeitsanweisungen in `soul.md` und Hintergrundinformationen in `memory.md`. Keine der beiden Dateien erteilt Berechtigungen für Werkzeuge. Behandle das Profil vertraulich. Entferne Zugangsdaten, Prompts und Projektinhalte, bevor du Diagnosedaten weitergibst.
 
+<a id="development"></a>
+
 ## Entwicklung
 
-`npm run build` baut nacheinander die [Protokolltypen und Schemata][protocol], die [Konnektoren][connector] und die Desktop-App. Beim Desktop-Build wird der TypeScript-Code des Hauptprozesses kompiliert, das Preload-Skript mit esbuild gebündelt und die React-Oberfläche mit Vite erstellt.
+`npm run build` baut nacheinander die [Protokolltypen und Schemata][protocol] und die Desktop-App. Beim Desktop-Build wird der TypeScript-Code des Hauptprozesses kompiliert, das Preload-Skript mit esbuild gebündelt und die React-Oberfläche mit Vite erstellt.
 
 | Befehl | Zweck |
 | --- | --- |
+| `npm run build` | `@iipark/protocol` und die Community-Desktop-App bauen. |
 | `npm run typecheck` | Typen in den Workspaces prüfen, einschließlich Hauptprozess, Preload und Renderer. |
 | `npm test` | Desktop-Tests mit dem Test-Runner von Node und `tsx` ausführen. |
+| `npm run check:boundary` | Prüfen, dass keine Closed-Source- oder entfernten Paketreferenzen in die Community-Edition gelangen. |
+| `npm start` | Die lokale IIPark-Community-Desktop-App starten. |
 
 **Einstiegspunkte für Änderungen.** Beginne für eine neue Unternehmensaktion bei [`CompanyCommand`][types], verfolge sie im [Dienst][service] und binde sie an den [Renderer-Store][store] an. Für eine Agentenanbindung sieh dir die [Anbieterdefinitionen][providers] und die [ACP-Konfiguration][acp] an. Für Sprachänderungen sind [`SUPPORTED_LOCALES`][locales] und die [Textkataloge][messages] die ersten Anlaufstellen.
 
 ## Lizenz
 
-Für die Desktop-App und den übrigen projekteigenen Code gilt [AGPL-3.0-only][license]. Die Pakete [protocol][protocol-license] und [connector][connector-license] stehen unter Apache-2.0. Beachte die Hinweise zu [ORCA][orca] und [agent-browser][agent-browser].
+**IIPark Community** ist Open-Source-Software:
+
+- [AGPL-3.0-only][license] gilt für die Desktop-App `IIPark-Community` (`apps/desktop`) und den übrigen projekteigenen Code dieses Repositories.
+- [Apache-2.0][protocol-license] gilt für [`@iipark/protocol`][protocol].
+- Siehe die Drittanbieter-Hinweise für [ORCA][orca] und [agent-browser][agent-browser].
+
+Die separat vertriebene kommerzielle Edition **IIPark** unterliegt einer eigenen proprietären Lizenz und ist von diesem AGPL-3.0-only-Community-Repository getrennt.
 
 [bridge]: ../../apps/desktop/src/preload/index.ts
 [ipc]: ../../apps/desktop/src/main/company/ipc.ts
@@ -213,7 +211,6 @@ Für die Desktop-App und den übrigen projekteigenen Code gilt [AGPL-3.0-only][l
 [git]: ../../apps/desktop/src/main/workspace/git-review.ts
 [notes]: ../../apps/desktop/src/main/company/notebook-repo.ts
 [protocol]: ../../packages/protocol/src
-[connector]: ../../packages/connector/src
 [service]: ../../apps/desktop/src/main/company/service-base.ts
 [store]: ../../apps/desktop/src/renderer/state/store.ts
 [providers]: ../../apps/desktop/src/main/agents/providers.ts
@@ -222,6 +219,5 @@ Für die Desktop-App und den übrigen projekteigenen Code gilt [AGPL-3.0-only][l
 [messages]: ../../apps/desktop/src/shared/messages
 [license]: ../../LICENSE
 [protocol-license]: ../../packages/protocol/LICENSE
-[connector-license]: ../../packages/connector/LICENSE
 [orca]: ../../apps/desktop/ORCA-LICENSE
 [agent-browser]: ../../apps/desktop/AGENT-BROWSER-LICENSE

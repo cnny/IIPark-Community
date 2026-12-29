@@ -1,4 +1,4 @@
-<h1 align="center">IIPark</h1>
+<h1 align="center">IIPark Community</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> · <a href="zh-CN.md">简体中文</a> · <a href="zh-TW.md">繁體中文</a> · <a href="ja.md">日本語</a> · <strong>한국어</strong> · <a href="es.md">Español</a><br>
@@ -11,18 +11,16 @@
 </p>
 
 <p align="center">
-  <strong>IIPark 다운로드 v1.0.3</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-win-x64.exe">Windows x64 (EXE, 서명되지 않음)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-linux-x64.AppImage">Linux x64 (AppImage)</a>
+  <strong>오픈소스 커뮤니티 에디션 (AGPL-3.0-only / Apache-2.0)</strong><br>
+  Node.js 22+ 환경에서 소스로부터 빌드 및 실행: <code>npm ci &amp;&amp; npm run build &amp;&amp; npm start</code><br>
+  별도 상용 라이선스로 배포되는 정식 상용판 <strong>IIPark</strong>는 <a href="https://iipark.work">iipark.work</a>에서 확인하세요.
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="캠퍼스 투어 1"> <img width="32%" src="../images/park-2.webp" alt="캠퍼스 투어 2"> <img width="32%" src="../images/park-3.webp" alt="캠퍼스 투어 3"></a>
 </p>
 
-<p align="center"><a href="#team">팀</a> · <a href="#campus">캠퍼스</a> · <a href="#architecture">구조</a></p>
+<p align="center"><a href="#team">팀</a> · <a href="#editions">에디션</a> · <a href="#architecture">구조</a> · <a href="#development">개발 가이드</a></p>
 
 Mina에게 프로젝트를 맡기고 어떤 결과를 원하는지 알려 주세요. Mina는 일을 나누고 AI 어시스턴트에게 실행을 맡긴 뒤 결과물을 직접 검토합니다. 결정이 필요한 일이 생기면 대표실로 찾아옵니다. Mina의 작업실에 들어가면 어떤 명령을 실행하는지 살펴보고, 파일을 열어 보거나 코드 변경 사항을 직접 확인할 수 있습니다.
 
@@ -84,24 +82,13 @@ Mina에게 프로젝트를 맡기고 어떤 결과를 원하는지 알려 주세
 | --- | --- |
 | [![진행 상황 보기](../images/studio.webp)](https://iipark.work/#work) | [![확인을 마친 Mina가 먼저 보고하러 와요.](../images/delivery.webp)](https://iipark.work/#work) |
 
-<a id="campus"></a>
+<a id="editions"></a>
 
-## 나만의 캠퍼스 꾸미기
+## 커뮤니티 에디션과 상용 IIPark 비교
 
-| [팀 스타일 바꾸기](https://iipark.work/#style) | [캠퍼스 다시 설계하기](https://iipark.work/#build) |
-| --- | --- |
-| [![작업실에서 새 스타일을 입어 보는 모습](../images/style.webp)](https://iipark.work/#style) | [![우주 정거장 설계 미리 보기](../images/build.webp)](https://iipark.work/#build) |
-| 스타일리스트에게 Mina를 위해 달의 마녀와 우주 고양이 두 가지 스타일을 만들어 달라고 해 보세요. 하나씩 입혀 본 뒤 마음에 드는 모습을 저장하고 사무실을 걸어 다니는 모습도 확인하세요. 이전 모습으로 돌아가거나 자신의 캐릭터를 새로 디자인해 달라고 요청할 수도 있습니다. | 구역을 선택하고 원하는 공간을 설명해 보세요. 작업실을 우주선으로 옮기고 통로로 연결한 다음 빛나는 코어를 추가할 수 있습니다. 제안된 설계를 지금의 배치와 비교하고 수정을 요청한 뒤 적용하세요. 공사가 끝난 뒤에도 이전 상태로 되돌릴 수 있습니다. |
+이 저장소에는 로컬 AI 팀 생산성에 초점을 맞춘 **IIPark Community**(`com.iipark.community`)의 전체 소스 코드가 담겨 있습니다: 에이전트 연동, 다중 계정 관리, 프로젝트 및 Git 리뷰, 스킬 라이브러리, 비서 일정/계획 수립, 직원 작업실, 회의, 작업 결과물 인수, 로컬 `soul.md` / `memory.md` 노트북.
 
-| [날씨와 분위기](https://iipark.work/#weather) | [업무 사이의 일상](https://iipark.work/#life) |
-| --- | --- |
-| [![날씨와 분위기](../images/weather.webp)](https://iipark.work/#weather) | [![업무 사이의 일상](../images/life.webp)](https://iipark.work/#life) |
-| 캠퍼스에 지역 날씨를 반영한 다음, 디자이너에게 빗방울을 빛나는 별처럼 바꿔 달라고 해 보세요. 금빛과 푸른빛이 산책로에 어떻게 비치는지 확인한 뒤 효과를 결정하세요. | 업무 결과를 기다리는 동안 Mina가 옥상에서 함께 유성우를 보자고 할지도 모릅니다. 어떻게 답하느냐에 따라 호감도와 신뢰가 달라지며, 초대를 무시하면 호감도가 낮아질 수 있습니다. 프로필을 열면 서로 나눈 약속과 함께한 추억을 다시 볼 수 있습니다. |
-
-| [네온 서킷에서 달리기](https://iipark.work/#venues) | [늑대인간 게임 관전하기](https://iipark.work/#werewolf) |
-| --- | --- |
-| [![캠퍼스 서킷에서 펼쳐지는 야간 레이스](../images/venue.webp)](https://iipark.work/#venues) | [![테이블에 둘러앉은 참가자 12명](../images/wolf-game.webp)](https://iipark.work/#werewolf) |
-| 디자이너에게 레이싱 트랙을 요청하세요. 설치할 위치를 승인하고 경기장에 들어가 직접 운전할 수 있습니다. | 달빛이 비치는 오두막을 짓고 Iris에게 직원 12명이 참여하는 게임의 진행을 맡겨 보세요. 밤에 누가 어떤 행동을 했는지 살펴보고, 낮의 발언과 투표 결과를 비교한 뒤 마지막에 모두의 정체를 확인하세요. |
+별도로 배포되는 상용 에디션 **IIPark**([iipark.work](https://iipark.work)에서 제공)는 자체 상용 최종 사용자 라이선스 계약(`LICENSE-COMMERCIAL.md`)이 적용되는 독점 소프트웨어이며 AGPL-3.0의 적용을 받지 않습니다. 스타일링, 캠퍼스 리모델링, 일상/호감도, 인터랙티브 시설 및 클라우드 계정 확장 기능은 상용 에디션에만 포함되며 이 저장소에는 포함되지 않습니다.
 
 ## 에이전트 연결하기
 
@@ -187,20 +174,31 @@ company/
 
 [직원 노트][notes]는 업무 지침을 `soul.md`에, 참고용 메모를 `memory.md`에 저장합니다. 두 파일 모두 도구 실행 권한을 부여하지 않습니다. 프로필은 비공개로 관리하고, 진단 정보를 공유할 때는 인증 정보, 프롬프트, 프로젝트 내용을 먼저 제거하세요.
 
+<a id="development"></a>
+
 ## 개발 가이드
 
-`npm run build`는 [프로토콜 타입과 스키마][protocol], [커넥터][connector], 데스크톱 앱을 차례로 빌드합니다. 데스크톱 앱 빌드 과정에서는 TypeScript로 작성한 메인 프로세스를 컴파일하고, esbuild로 프리로드 스크립트를 번들링한 다음 Vite로 React 인터페이스를 빌드합니다.
+`npm run build`는 [프로토콜 타입과 스키마][protocol]와 데스크톱 앱을 차례로 빌드합니다. 데스크톱 앱 빌드 과정에서는 TypeScript로 작성한 메인 프로세스를 컴파일하고, esbuild로 프리로드 스크립트를 번들링한 다음 Vite로 React 인터페이스를 빌드합니다.
 
 | 명령 | 용도 |
 | --- | --- |
+| `npm run build` | `@iipark/protocol`과 Community 데스크톱 앱을 빌드합니다. |
 | `npm run typecheck` | 메인 프로세스, 프리로드, 렌더러를 포함한 각 워크스페이스의 타입을 검사합니다. |
 | `npm test` | Node 테스트 러너와 `tsx`를 사용해 데스크톱 앱 테스트를 실행합니다. |
+| `npm run check:boundary` | 비공개 소스나 제거된 패키지 참조가 Community에 유입되지 않았는지 검증합니다. |
+| `npm start` | 로컬 IIPark Community 데스크톱 앱을 실행합니다. |
 
 **코드 수정은 어디서 시작할까요?** 회사에 새 동작을 추가하려면 [`CompanyCommand`][types]에서 시작해 [서비스 계층][service]의 처리를 따라간 다음 [렌더러 스토어][store]에 연결하세요. 에이전트를 연동할 때는 [제공업체 정의][providers]와 [ACP 설정][acp]을 확인하세요. 언어 지원을 수정할 때는 [`SUPPORTED_LOCALES`][locales]와 [메시지 카탈로그][messages]부터 살펴보세요.
 
 ## 라이선스
 
-데스크톱 애플리케이션과 프로젝트에서 자체 작성한 나머지 코드에는 [AGPL-3.0-only][license]가 적용됩니다. 단, [protocol][protocol-license]과 [connector][connector-license]에는 Apache-2.0이 적용됩니다. 서드 파티 라이선스 고지는 [ORCA][orca]와 [agent-browser][agent-browser]에서 확인하세요.
+**IIPark Community**는 오픈소스 소프트웨어입니다:
+
+- [AGPL-3.0-only][license]는 `IIPark-Community` 데스크톱 앱(`apps/desktop`) 및 이 저장소의 자체 작성 코드에 적용됩니다.
+- [Apache-2.0][protocol-license]는 [`@iipark/protocol`][protocol]에 적용됩니다.
+- 서드 파티 라이선스 고지는 [ORCA][orca]와 [agent-browser][agent-browser]에서 확인하세요.
+
+별도로 배포되는 상용 **IIPark** 에디션은 자체 독점 라이선스를 따르며, 이 AGPL-3.0-only 커뮤니티 저장소와 구분됩니다.
 
 [bridge]: ../../apps/desktop/src/preload/index.ts
 [ipc]: ../../apps/desktop/src/main/company/ipc.ts
@@ -213,7 +211,6 @@ company/
 [git]: ../../apps/desktop/src/main/workspace/git-review.ts
 [notes]: ../../apps/desktop/src/main/company/notebook-repo.ts
 [protocol]: ../../packages/protocol/src
-[connector]: ../../packages/connector/src
 [service]: ../../apps/desktop/src/main/company/service-base.ts
 [store]: ../../apps/desktop/src/renderer/state/store.ts
 [providers]: ../../apps/desktop/src/main/agents/providers.ts
@@ -222,6 +219,5 @@ company/
 [messages]: ../../apps/desktop/src/shared/messages
 [license]: ../../LICENSE
 [protocol-license]: ../../packages/protocol/LICENSE
-[connector-license]: ../../packages/connector/LICENSE
 [orca]: ../../apps/desktop/ORCA-LICENSE
 [agent-browser]: ../../apps/desktop/AGENT-BROWSER-LICENSE

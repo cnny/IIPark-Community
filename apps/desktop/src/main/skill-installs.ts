@@ -1,31 +1,50 @@
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { cp, lstat, mkdtemp, rename, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, rename, rm } from 'node:fs/promises'
+import { z } from 'zod'
 import type { SkillInstall, SkillInstallAction, SkillInstallResult, SkillLibraryItem } from '../shared/skill-library.js'
 import { writeAtomicFile } from './company/store-base.js'
 import { directoryExists, readPrivate } from './agents/orca-accounts/private-path.js'
 import { stableDirectory } from './agents/project-mount-guard.js'
 import { ORCHESTRATION_SKILL } from './agents/orchestration.js'
 import type { SkillLibrary } from './skill-library.js'
-import { managedFolder } from './skill-files.js'
+import { copySkillTree, managedFolder } from './skill-files.js'
 import { snapshotSkill } from './skill-bundle.js'
 
-interface Revision {
-  version: number
-  fingerprint: string
-  source?: string
-}
-interface Installation extends Revision {
-  id: string
-  folder: string
-  name: string
-  target: { scope: 'company' } | { scope: 'employee'; botId: string }
-  history: (Revision & { backup: string; backupDigest?: string })[]
-}
+const RevisionSchema = z.object({
+  version: z.number().int().positive(),
+  fingerprint: z.string().min(1).max(256),
+  source: z.string().min(1).max(4096).optional()
+})
+
+const HistoryEntrySchema = RevisionSchema.extend({
+  backup: z.string().min(1).max(4096),
+  backupDigest: z.string().min(1).max(256).optional()
+})
+
+const InstallationSchema = RevisionSchema.extend({
+  id: z.string().min(1).max(128),
+  folder: z.string().min(1).max(4096),
+  name: z.string().min(1).max(256),
+  target: z.union([
+    z.object({ scope: z.literal('company') }),
+    z.object({ scope: z.literal('employee'), botId: z.string().min(1).max(128) })
+  ]),
+  history: z.array(HistoryEntrySchema)
+})
+
+const InstallRegistrySchema = z.array(InstallationSchema)
+
+type Installation = z.infer<typeof InstallationSchema>
 
 const registry = (root: string) => path.join(root, '.installs.json')
 function load(root: string): Installation[] {
-  return JSON.parse(readPrivate(registry(root)) ?? '[]') as Installation[]
+  const raw = readPrivate(registry(root))
+  if (raw === null) return []
+  const parsed: unknown = JSON.parse(raw)
+  const validated = InstallRegistrySchema.safeParse(parsed)
+  if (!validated.success) throw new Error('技能安装记录格式无效。')
+  return validated.data
 }
 async function save(root: string, installs: Installation[]) {
   directoryExists(root, true)
@@ -155,7 +174,7 @@ export async function manageSkillInstalls(
   let installed = false
   try {
     if (source) {
-      await cp(source, stage, { recursive: true, filter: file => path.basename(file) !== '.git' })
+      await copySkillTree(source, stage)
       const copy = await snapshotSkill(stage)
       if (copy.name !== name || copy.digest !== expected) throw changed()
     }

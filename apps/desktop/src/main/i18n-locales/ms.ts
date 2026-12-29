@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const ms: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · Bersambung ke perusahaan ({{nodeName}})",
@@ -110,7 +111,7 @@ export const ms: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "Tidak dapat menghantar {{method}} kerana proses ejen ditutup",
   "rpc.timeout": "Permintaan JSON-RPC tamat masa: {{method}} ({{timeoutMs}} ms)",
   "rpc.sessionClosed": "Sesi ejen ditutup",
-  "engine.newChat": "Sembang baharu",
+  "engine.newChat": NEW_CHAT_TITLES.ms,
   "engine.roleUser": "Pengguna",
   "engine.roleAssistant": "Pembantu",
   "engine.handoffHeader": "[Ringkasan serahan perbualan — teruskan berdasarkan konteks ini]",

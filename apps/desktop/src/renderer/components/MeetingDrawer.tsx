@@ -8,7 +8,7 @@ import {
   Archive, ArchiveRestore, ArrowDown, ClipboardCheck, FileText, Folder, ListChecks, ListTodo,
   MessagesSquare, Pause, Play, Plus, Presentation, RefreshCw, Send, UserPlus, X
 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { MAX_MEETING_PEOPLE, defaultMeetingSpeaker, type Meeting, type MeetingActionItem, type MeetingConclusion, type MeetingMessage, type MeetingSummary } from '../../shared/company.js'
 import type { PromptSelection } from '../../shared/employees.js'
@@ -20,6 +20,7 @@ import { meetingPeople, selectMounts, shortTime, toggleMount, type MeetingPerson
 import { useHud, useIIParkState, useIIParkStore } from '../state/store.js'
 import { AgentText } from './AgentText.js'
 import { WorkBlocks } from './WorkTrace.js'
+import { VirtualList } from './VirtualList.js'
 import { TaskProgress } from './TaskProgress.js'
 import { DialogLayer } from './DialogLayer.js'
 import { ChatComposer, ChatImages, ChatReferences, contextUsageLabel, type ChatDraft } from './ChatComposer.js'
@@ -125,26 +126,32 @@ function mentionPattern(tokens: string[]) {
   return new RegExp('@(' + alternatives.join('|') + ')(?=$|[\\s,，。！？；：()（）【】\\[\\].,!?:;])', 'gi')
 }
 
-function MentionText({ message, names }: { message: MeetingMessage; names: Map<string, string> }) {
-  if (!message.mentions.length) return <AgentText text={message.text} imagePaths={message.response?.imagePaths} />
-  const tokens = message.mentions.flatMap(id => [names.get(id) || id, id])
-  tokens.push('所有人', '全体', '大家', 'all')
-  const re = mentionPattern(tokens)
-  const highlight = (text: string) => {
+const MentionText = memo(function MentionText({ message, names }: { message: MeetingMessage; names: Map<string, string> }) {
+  const mentionKey = message.mentions.join('\0')
+  const re = useMemo(() => {
+    if (!message.mentions.length) return null
+    const tokens = message.mentions.flatMap(id => [names.get(id) || id, id])
+    tokens.push('所有人', '全体', '大家', 'all')
+    return mentionPattern(tokens)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentionKey, names])
+  const highlight = useCallback((text: string) => {
+    if (!re) return text
     const parts: ReactNode[] = []
     let index = 0
     for (const match of text.matchAll(re)) {
-      parts.push(text.slice(index, match.index), <mark key={match.index}>@{names.get(match[1]) ?? match[1]}</mark>)
+      parts.push(text.slice(index, match.index), <mark key={match.index}>@{names.get(match[1]!) ?? match[1]}</mark>)
       index = match.index! + match[0].length
     }
     parts.push(text.slice(index))
     return parts
-  }
+  }, [re, names])
+  if (!re) return <AgentText text={message.text} imagePaths={message.response?.imagePaths} />
   const mentions = !message.text.match(re) && message.mentions.map(id => <mark key={id}>@{names.get(id) ?? id}</mark>)
   return <><AgentText text={message.text} imagePaths={message.response?.imagePaths} renderText={highlight} />{mentions}</>
-}
+})
 
-export function Speech({ message, parent, names }: {
+export const Speech = memo(function Speech({ message, parent, names }: {
   message: MeetingMessage
   parent?: MeetingMessage
   names: Map<string, string>
@@ -164,7 +171,7 @@ export function Speech({ message, parent, names }: {
     <ChatReferences selection={message.agentPrompt} />
     <ChatImages attachments={message.attachments} />
   </>
-}
+})
 
 interface ActionDraft {
   excluded: string[]
@@ -242,7 +249,7 @@ function ConclusionCard({ conclusion, archived, busy, dispatch, memory }: {
   dispatch: (items: MeetingActionItem[]) => void
 }) {
   const { t, locale, intlLocale } = useLanguage()
-  const number = new Intl.NumberFormat(intlLocale).format
+  const number = useMemo(() => new Intl.NumberFormat(intlLocale).format, [intlLocale])
   const employees = useHud('roster').filter(p => !p.retired)
   const projects = useHud('projects')
   const tasks = useHud('tasks')
@@ -336,7 +343,7 @@ interface DrawerProps {
 
 export function MeetingDrawer(props: DrawerProps) {
   const { t, locale, intlLocale, dir } = useLanguage()
-  const number = new Intl.NumberFormat(intlLocale).format
+  const number = useMemo(() => new Intl.NumberFormat(intlLocale).format, [intlLocale])
   const { meetingId, onSelect, onNew, onClose } = props
   const meetings = useHud('meetings')
   const openTabs = meetings.filter(m => !m.archived)
@@ -398,7 +405,7 @@ function MeetingPanel({ meetingId: id, summary: live, tools, memory, onNotify, o
 }) {
   const store = useIIParkStore()
   const { t, locale, intlLocale, dir } = useLanguage()
-  const number = new Intl.NumberFormat(intlLocale).format
+  const number = useMemo(() => new Intl.NumberFormat(intlLocale).format, [intlLocale])
   const { detail, readError, reload, changeView } = useMeetingDetail(id)
   // A secretary card can reference a meeting older than the recent archives in the HUD.
   const custom = customControls(detail)
@@ -417,14 +424,28 @@ function MeetingPanel({ meetingId: id, summary: live, tools, memory, onNotify, o
   const roster = useHud('roster')
   const secretary = useHud('secretary')
   const projects = useHud('projects')
-  const people: MeetingPerson[] = meetingPeople(roster, secretary)
-  const names = new Map(roster.map(p => [p.botId, p.name]))
-  names.set(secretary.id, secretary.name)
   const extra = useAdditionalParticipant(detail)
-  if (extra) {
-    people.push(extra)
-    names.set(extra.botId, extra.name)
-  }
+  const people: MeetingPerson[] = useMemo(() => {
+    const list: MeetingPerson[] = [...meetingPeople(roster, secretary)]
+    if (extra) list.push(extra)
+    return list
+  }, [roster, secretary, extra])
+  const names = useMemo(() => {
+    const map = new Map(roster.map(p => [p.botId, p.name]))
+    map.set(secretary.id, secretary.name)
+    if (extra) map.set(extra.botId, extra.name)
+    return map
+  }, [roster, secretary.id, secretary.name, extra])
+  const avatarById = useMemo(() => {
+    const map = new Map(roster.map(p => [p.botId, p.avatar]))
+    map.set(secretary.id, secretary.avatar)
+    return map
+  }, [roster, secretary.id, secretary.avatar])
+  const messagesById = useMemo(() => {
+    const map = new Map<string, MeetingMessage>()
+    for (const msg of detail?.messages ?? []) map.set(msg.id, msg)
+    return map
+  }, [detail?.messages])
   const busy = !!operation
   const messages = detail?.messages
   const lastId = messages?.at(-1)?.id
@@ -559,7 +580,7 @@ function MeetingPanel({ meetingId: id, summary: live, tools, memory, onNotify, o
     {!showRecord ? <MeetingStage meeting={detail} summary={summary} room={room} participants={participants} names={names}
       selectedId={selectedTurn} select={selectTurn} busy={busy} remove={archived ? undefined : remove}
       speech={msg => <Speech message={msg} names={names}
-        parent={msg.replyToId ? detail.messages.find(m => m.id === msg.replyToId) : undefined} />} /> :
+        parent={msg.replyToId ? messagesById.get(msg.replyToId) : undefined} />} /> :
     <div className="meeting-feed" ref={scroll} aria-label={t('meetings.record')} aria-live="polite"
       onLoadCapture={() => { if (memory.scroll === undefined) bottom() }}
       onScroll={e => {
@@ -573,16 +594,23 @@ function MeetingPanel({ meetingId: id, summary: live, tools, memory, onNotify, o
         {detail.projectIds.map(pid => <span key={pid} className="iipark-project-chip"><Folder size={15} />{projects.find(p => p.id === pid)?.name ?? pid}</span>)}
       </div>}
       {!detail.messages.length && !detail.conclusion && <div className="iipark-empty">{t('meetings.empty')}</div>}
-      {detail.messages.map(msg => {
-        if (msg.senderRole === 'system') return <p className="meeting-notice" key={msg.id}>{displayMeetingNotice(locale, msg)}</p>
-        const owner = msg.senderRole === 'boss'
-        const parent = msg.replyToId ? detail.messages.find(m => m.id === msg.replyToId) : undefined
-        const avatar = msg.senderId === secretary.id ? secretary.avatar : roster.find(p => p.botId === msg.senderId)?.avatar
-        return <article className={`meeting-message${owner ? ' is-boss' : ''}`} key={msg.id}>
-          {!owner && <PixelAvatar avatar={avatar} size={32} />}
-          <div><Speech message={msg} parent={parent} names={names} /></div>
-        </article>
-      })}
+      <VirtualList
+        items={detail.messages}
+        scrollRef={scroll}
+        estimateHeight={120}
+        pinLast
+        getKey={msg => msg.id}
+        renderItem={msg => {
+          if (msg.senderRole === 'system') return <p className="meeting-notice">{displayMeetingNotice(locale, msg)}</p>
+          const owner = msg.senderRole === 'boss'
+          const parent = msg.replyToId ? messagesById.get(msg.replyToId) : undefined
+          const avatar = avatarById.get(msg.senderId)
+          return <article className={`meeting-message${owner ? ' is-boss' : ''}`}>
+            {!owner && <PixelAvatar avatar={avatar} size={32} />}
+            <div><Speech message={msg} parent={parent} names={names} /></div>
+          </article>
+        }}
+      />
       {operation === 'send' && <div className="meeting-typing" role="status">{t('meetings.sending')}</div>}
       {!!thinking.length && !creatingSummary && !archived && <div className="meeting-typing" role="status">
         <span><i /><i /><i /></span>{t('campus.thinking')} · {new Intl.ListFormat(intlLocale).format(thinking.map(name => isolate(name!)))}

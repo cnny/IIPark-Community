@@ -2,13 +2,14 @@ import { appearanceError } from './tools-base.js'
 import { uiError } from '../ui-error.js'
 import { validProfile, validateRevisions, newProfileFields, rosterFields,
   storedProps, checkSpace, type EditionStorePort } from './edition-profiles.js'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { AgentKindSchema, ReasoningEffortSchema, redactSecretsInText } from '@iipark/protocol'
 import {
   COMPANY_PRESETS,
   COMPANY_SCHEMA,
+  DEFAULT_LOOK_AROUND_CONFIG,
+  LOOK_AROUND_INTERVALS,
   MEETING_ROOM_ID,
   MEETING_ROOM_SEATS,
   DEFAULT_EMPLOYEE_AVATAR,
@@ -22,8 +23,11 @@ import {
   type AvatarSpec,
   type CompanyLayout,
   type DeskProp,
+  type EmployeeDefaultsUpdate,
   type EmployeeFeedback,
+  type EmployeeFeedbackPatchRef,
   type EmployeeProfile,
+  type LookAroundConfig,
   type PresetId,
   type RoomId,
   type RoomSlot,
@@ -31,10 +35,11 @@ import {
   type SecretaryEntry,
   type SecretaryProfile
 } from '../../shared/company.js'
-import { isChatAutoArchiveDays, type EmployeeConfig } from '../../shared/employees.js'
+import { employeeModelSettings, isChatAutoArchiveDays, type EmployeeConfig } from '../../shared/employees.js'
 import { PERMISSION_MODES, resolvePermissionMode } from '../../shared/types.js'
 import { validateAvatar, validateDeskProps } from '../../shared/company-logic.js'
-import { readJsonFileWithPresence, type JsonFileReadResult } from './store.js'
+import { CompanyStoreBase, writeAtomicFile, type JsonFileReadResult } from './store-base.js'
+import { TOPIC_MEMORY_SLUG_RE } from './soul.js'
 import { MAX_DESK_PROPS, employeePersonaSchema, validateShortLabel } from './tools.js'
 
 export interface PeopleState {
@@ -55,6 +60,13 @@ export interface StudioPlacement {
   save(rooms: RoomSlot[], savePeople: () => Promise<void>): Promise<void>
 }
 
+export interface ActiveColleagueSummary {
+  botId: string
+  name: string
+  title: string
+  purpose: string
+}
+
 /** Read-only access to active employees and their profiles. */
 export interface PeopleLookup {
   getEmployee(botId: string): {
@@ -63,9 +75,11 @@ export interface PeopleLookup {
     title: string
     purpose?: string
     config?: EmployeeConfig
+    lookAround?: LookAroundConfig
     retired: boolean
   } | null
   listActiveIds(): string[]
+  listActiveColleagues?(excludeBotId?: string): ActiveColleagueSummary[]
   withBotLifecycleLock?<T>(botId: string, fn: () => Promise<T>): Promise<T>
 }
 
@@ -92,11 +106,8 @@ export interface PeopleRegistryDeps {
   validateSelection?: (selection: AgentModelSelection) => AgentModelSelection
 }
 
-async function writeAtomicJson(filePath: string, payload: unknown): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-  await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  await rename(tmp, filePath)
+async function writeAtomicJson(filePath: string, payload: unknown, rootDir?: string): Promise<void> {
+  await writeAtomicFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, rootDir ? { rootDir } : undefined)
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -112,6 +123,33 @@ const VALID_SERVICE_TIERS = new Set(['default', 'priority'])
 const VALID_PERMISSION_MODES = new Set<string>(PERMISSION_MODES)
 const MODEL_SELECTION_KEYS = new Set(['agentType', 'modelId', 'reasoningEffort', 'serviceTier'])
 const EMPLOYEE_CONFIG_KEYS = new Set(['agentType', 'modelId', 'reasoningEffort', 'serviceTier', 'permissionMode'])
+const VALID_LOOK_AROUND_INTERVALS = new Set<string>(LOOK_AROUND_INTERVALS)
+const LOOK_AROUND_KEYS = new Set([
+  'enabled',
+  'interval',
+  'weekdaysOnly',
+  'focus',
+  'lastRunAt',
+  'consecutiveFailures',
+  'turnedOffReason'
+])
+
+function isValidLookAroundConfig(raw: unknown): raw is LookAroundConfig {
+  if (!isPlainObject(raw) || !hasOnlyAllowedKeys(raw, LOOK_AROUND_KEYS)) return false
+  if (typeof raw.enabled !== 'boolean') return false
+  if (typeof raw.interval !== 'string' || !VALID_LOOK_AROUND_INTERVALS.has(raw.interval)) return false
+  if (raw.weekdaysOnly !== undefined && typeof raw.weekdaysOnly !== 'boolean') return false
+  if (raw.focus !== undefined && (typeof raw.focus !== 'string' || raw.focus.length > 500)) return false
+  if (raw.lastRunAt !== undefined && (typeof raw.lastRunAt !== 'string' || !raw.lastRunAt.trim())) return false
+  if (raw.consecutiveFailures !== undefined && !isNonNegativeInt(raw.consecutiveFailures)) return false
+  if (
+    raw.turnedOffReason !== undefined &&
+    (typeof raw.turnedOffReason !== 'string' || !raw.turnedOffReason.trim() || raw.turnedOffReason.length > 500)
+  ) {
+    return false
+  }
+  return true
+}
 
 function isNonNegativeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
@@ -143,6 +181,58 @@ function isValidEmployeeConfig(raw: unknown): boolean {
   return true
 }
 
+export const MAX_FEEDBACK_PATCH_SOURCES = 50
+const MAX_FEEDBACK_PATCHES_PER_SOURCE = 50
+const VALID_NOTE_TARGETS = new Set<string>(['soul', 'memory'])
+const FEEDBACK_PATCH_KEYS = new Set(['target', 'topic', 'patchId'])
+
+function isValidFeedbackPatchRef(raw: unknown): raw is EmployeeFeedbackPatchRef {
+  if (!isPlainObject(raw) || !hasOnlyAllowedKeys(raw, FEEDBACK_PATCH_KEYS)) return false
+  if (typeof raw.target !== 'string' || !VALID_NOTE_TARGETS.has(raw.target)) return false
+  if (typeof raw.patchId !== 'string' || !raw.patchId.trim()) return false
+  if (raw.topic !== undefined) {
+    if (raw.target !== 'memory' || typeof raw.topic !== 'string' || !TOPIC_MEMORY_SLUG_RE.test(raw.topic)) {
+      return false
+    }
+  }
+  return true
+}
+
+function isValidFeedbackPatches(raw: unknown): raw is Record<string, EmployeeFeedbackPatchRef[]> {
+  if (!isPlainObject(raw)) return false
+  const keys = Object.keys(raw)
+  if (keys.length > MAX_FEEDBACK_PATCH_SOURCES) return false
+  for (const key of keys) {
+    if (!key.trim()) return false
+    const list = raw[key]
+    if (!Array.isArray(list) || list.length > MAX_FEEDBACK_PATCHES_PER_SOURCE || !list.every(isValidFeedbackPatchRef)) {
+      return false
+    }
+  }
+  return true
+}
+
+function isValidFeedbackEntry(entry: unknown): entry is EmployeeFeedback {
+  return (
+    isPlainObject(entry) &&
+    (entry.type === 'praise' || entry.type === 'revise') &&
+    (entry.undone === undefined || typeof entry.undone === 'boolean') &&
+    [entry.sessionId, entry.sourceId, entry.targetId, entry.reason, entry.at].every(
+      value => typeof value === 'string' && value.trim().length > 0
+    ) &&
+    isOptionalNonEmptyString(entry.ownerMessageId) &&
+    (entry.delivery === undefined || isNonNegativeInt(entry.delivery))
+  )
+}
+
+function isValidRoomLighting(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+}
+
+function isValidRoomCurtains(value: unknown): value is 'open' | 'closed' {
+  return value === 'open' || value === 'closed'
+}
+
 function isOptionalNonEmptyString(value: unknown): boolean {
   return value === undefined || (typeof value === 'string' && value.trim().length > 0)
 }
@@ -171,8 +261,8 @@ function validatePeopleState(raw: unknown): PeopleState {
       !room.createdAt.trim() ||
       (room.botId !== undefined && room.botId !== null && (typeof room.botId !== 'string' || !room.botId.trim())) ||
       (room.seats !== undefined && !isNonNegativeInt(room.seats)) ||
-      (room.lighting !== undefined && (typeof room.lighting !== 'number' || room.lighting < 0 || room.lighting > 1)) ||
-      (room.curtains !== undefined && room.curtains !== 'open' && room.curtains !== 'closed') ||
+      (room.lighting !== undefined && !isValidRoomLighting(room.lighting)) ||
+      (room.curtains !== undefined && !isValidRoomCurtains(room.curtains)) ||
       (room.name !== undefined && (typeof room.name !== 'string' || !room.name.trim() || room.name.trim().length > 24)) ||
       (room.meetingId !== undefined && room.meetingId !== null && (typeof room.meetingId !== 'string' || !room.meetingId.trim()))
     ) {
@@ -210,6 +300,7 @@ function validatePeopleState(raw: unknown): PeopleState {
       (emp.skillProjects !== undefined && (!Array.isArray(emp.skillProjects) ||
         emp.skillProjects.some(id => typeof id !== 'string' || !id.trim()))) ||
       (emp.chatAutoArchiveDays !== undefined && !isChatAutoArchiveDays(emp.chatAutoArchiveDays)) ||
+      (emp.lookAround !== undefined && !isValidLookAroundConfig(emp.lookAround)) ||
       (emp.inheritedPermissionMode !== undefined &&
         (typeof emp.inheritedPermissionMode !== 'string' || !VALID_PERMISSION_MODES.has(emp.inheritedPermissionMode))) ||
       !isOptionalNonEmptyString(emp.retired) ||
@@ -220,11 +311,8 @@ function validatePeopleState(raw: unknown): PeopleState {
       !validateAvatar(emp.avatar).ok ||
       !Array.isArray(emp.deskProps) ||
       !validateDeskProps(emp.deskProps, { maxProps: MAX_DESK_PROPS, ...storedProps }).ok ||
-      (emp.feedback !== undefined && (!Array.isArray(emp.feedback) || !emp.feedback.every(entry =>
-        isPlainObject(entry) && (entry.type === 'praise' || entry.type === 'revise') &&
-        (entry.undone === undefined || typeof entry.undone === 'boolean') &&
-        [entry.sessionId, entry.sourceId, entry.targetId, entry.reason, entry.at].every(value => typeof value === 'string' && value) &&
-        (entry.delivery === undefined || isNonNegativeInt(entry.delivery))))) ||
+      (emp.feedback !== undefined && (!Array.isArray(emp.feedback) || !emp.feedback.every(isValidFeedbackEntry))) ||
+      (emp.feedbackPatches !== undefined && !isValidFeedbackPatches(emp.feedbackPatches)) ||
       !isPlainObject(emp.stats) ||
       !isNonNegativeInt(emp.stats.praised) ||
       !isNonNegativeInt(emp.stats.revised) ||
@@ -250,6 +338,7 @@ function validatePeopleState(raw: unknown): PeopleState {
     !validateAvatar(raw.secretary.avatar).ok ||
     (raw.secretary.presetId != null && !VALID_SECRETARY_PRESET_IDS.has(raw.secretary.presetId)) ||
     (raw.secretary.persona !== undefined && !employeePersonaSchema.safeParse(raw.secretary.persona).success) ||
+    (raw.secretary.delivered !== undefined && !isNonNegativeInt(raw.secretary.delivered)) ||
     (raw.secretary.config !== undefined &&
       raw.secretary.config !== null &&
       !isValidAgentModelSelection(raw.secretary.config))
@@ -260,23 +349,22 @@ function validatePeopleState(raw: unknown): PeopleState {
 }
 
 function createDefaultPeopleStore(root: string): PeopleStorePort {
-  const companyDir = path.join(root, 'company')
-  const filePath = path.join(companyDir, 'people.json')
+  const store = new CompanyStoreBase(root)
+  const filePath = store.peoplePath()
   return {
     async readPeople() {
-      const res = await readJsonFileWithPresence<unknown>(filePath)
+      const res = await store.readPeopleWithPresence()
       if (!res.exists) return null
       if (res.value === null || typeof res.value !== 'object' || Array.isArray(res.value)) {
         throw uiError('peopleData', new Error('Corrupted people.json: root must be a JSON object.'))
       }
       return res.value as PeopleState
     },
-    async readJsonWithPresence<T = unknown>(relPath: string) {
-      const target = path.resolve(companyDir, relPath)
-      return readJsonFileWithPresence<T>(target)
+    readJsonWithPresence<T = unknown>(relPath: string) {
+      return store.readJsonWithPresence<T>(relPath)
     },
     async writePeople(state) {
-      await writeAtomicJson(filePath, state)
+      await writeAtomicJson(filePath, state, store.companyDir)
     }
   }
 }
@@ -519,6 +607,7 @@ export class PeopleRegistryBase {
   }
 
   protected async commit(next: PeopleState): Promise<void> {
+    validatePeopleState(next)
     await this.store.writePeople(next)
     this.state = next
   }
@@ -552,15 +641,16 @@ export class PeopleRegistryBase {
     }))
   }
 
-  public setEmployeeDefaults(botId: string, settings: {
-    config: EmployeeConfig | null
-    inheritedPermissionMode?: EmployeeConfig['permissionMode']
-    workerConfig: AgentModelSelection | null
-    chatAutoArchiveDays?: number
-  }) {
+  public setEmployeeDefaults(botId: string, settings: EmployeeDefaultsUpdate) {
     return this.withBotLifecycleLock(botId, () => this.editEmployee(botId, draft => {
       if (draft.retired) throw uiError('retired', new Error(this.msg('员工已离任。', 'Employee has retired.')))
-      const { config, inheritedPermissionMode, workerConfig, chatAutoArchiveDays } = settings
+      // A quick change can come from an older roster. Resolve permissions from the locked profile.
+      const modelOnly = 'model' in settings
+      if (modelOnly && settings.model !== null && !isValidAgentModelSelection(settings.model)) {
+        throw uiError('employeeSettings', new Error(this.msg('请检查员工设置。', 'Invalid employee configuration.')))
+      }
+      const { config, inheritedPermissionMode } = modelOnly ? employeeModelSettings(draft, settings.model) : settings
+      const chatAutoArchiveDays = modelOnly ? undefined : settings.chatAutoArchiveDays
       if (chatAutoArchiveDays !== undefined) {
         if (!isChatAutoArchiveDays(chatAutoArchiveDays)) {
           throw uiError('days', new Error(this.msg('自动归档天数必须为正整数。', 'Enter a positive whole number of days.')))
@@ -569,47 +659,266 @@ export class PeopleRegistryBase {
       }
       if ((config !== null && !isValidEmployeeConfig(config)) ||
           (inheritedPermissionMode !== undefined && !VALID_PERMISSION_MODES.has(inheritedPermissionMode)) ||
-          (workerConfig !== null && !isValidAgentModelSelection(workerConfig))) {
+          (!modelOnly && settings.workerConfig !== null && !isValidAgentModelSelection(settings.workerConfig))) {
         throw uiError('workSettings', new Error(this.msg('请检查员工和机器人的设置。', 'Check employee and worker settings.')))
       }
       if (config) draft.config = this.deps.validateConfig?.(config) ?? structuredClone(config)
       else delete draft.config
       if (!config && inheritedPermissionMode) draft.inheritedPermissionMode = inheritedPermissionMode
       else delete draft.inheritedPermissionMode
-      if (workerConfig) draft.workerConfig = this.deps.validateSelection?.(workerConfig) ?? structuredClone(workerConfig)
-      else delete draft.workerConfig
+      if (!modelOnly) {
+        const { workerConfig } = settings
+        if (workerConfig) draft.workerConfig = this.deps.validateSelection?.(workerConfig) ?? structuredClone(workerConfig)
+        else delete draft.workerConfig
+      }
       return draft
     }))
   }
 
-  /** Persist the receipt and the count together, including concurrent or replayed calls. */
-  public recordFeedback(botId: string, input: EmployeeFeedback): Promise<boolean> {
-    return this.withLock(async () => {
-      const next = structuredClone(this.requireState())
-      const employee = next.employees.find(e => e.botId === botId && !e.retired)
-      if (!employee) throw uiError('employee', new Error(this.msg('员工已不可用。', 'Employee unavailable.')))
-      const history = employee.feedback ??= []
-      if (history.some(entry => entry.sourceId === input.sourceId ||
-          (!entry.undone && entry.targetId === input.targetId && entry.delivery === input.delivery && entry.type === input.type))) {
-        return false
-      }
-      history.push(input)
-      if (input.type === 'praise') employee.stats.praised++
-      else employee.stats.revised++
-      await this.commit(next)
-      return true
+  public setLookAround(botId: string, patch: Partial<LookAroundConfig>): Promise<LookAroundConfig> {
+    if (!isPlainObject(patch) || !hasOnlyAllowedKeys(patch, LOOK_AROUND_KEYS)) {
+      throw uiError('employeeSettings', new Error(this.msg('请检查巡查设置。', 'Invalid look-around configuration.')))
+    }
+    return this.withBotLifecycleLock(botId, async () => {
+      const updated = await this.editEmployee(botId, draft => {
+        if (draft.retired) throw uiError('retired', new Error(this.msg('员工已离任。', 'Employee has retired.')))
+        const base: LookAroundConfig = draft.lookAround
+          ? { ...draft.lookAround }
+          : { ...DEFAULT_LOOK_AROUND_CONFIG }
+        const wasEnabled = base.enabled
+        const next: LookAroundConfig = {
+          ...base,
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(patch.interval !== undefined ? { interval: patch.interval } : {}),
+          ...(patch.weekdaysOnly !== undefined ? { weekdaysOnly: patch.weekdaysOnly } : {}),
+          ...(patch.lastRunAt !== undefined ? { lastRunAt: patch.lastRunAt } : {}),
+          ...(patch.consecutiveFailures !== undefined ? { consecutiveFailures: patch.consecutiveFailures } : {})
+        }
+        if ('focus' in patch) {
+          if (patch.focus === undefined) {
+            delete next.focus
+          } else {
+            if (typeof patch.focus !== 'string') {
+              throw uiError('employeeSettings', new Error(this.msg('请检查巡查关注点设置。', 'Invalid look-around focus.')))
+            }
+            const trimmed = patch.focus.trim()
+            if (trimmed) {
+              if (trimmed.length > 500) {
+                throw uiError('employeeSettings', new Error(this.msg('巡查关注点过长。', 'Look-around focus is too long.')))
+              }
+              next.focus = redactSecretsInText(trimmed)
+            } else {
+              delete next.focus
+            }
+          }
+        }
+        if ('turnedOffReason' in patch) {
+          if (patch.turnedOffReason === undefined) {
+            delete next.turnedOffReason
+          } else {
+            if (typeof patch.turnedOffReason !== 'string') {
+              throw uiError('employeeSettings', new Error(this.msg('请检查巡查关闭原因。', 'Invalid look-around reason.')))
+            }
+            const trimmed = patch.turnedOffReason.trim()
+            if (trimmed) next.turnedOffReason = redactSecretsInText(trimmed).slice(0, 500)
+            else delete next.turnedOffReason
+          }
+        } else if (patch.enabled === true && !wasEnabled) {
+          delete next.turnedOffReason
+        }
+        if (patch.enabled === true && !wasEnabled && patch.consecutiveFailures === undefined) {
+          next.consecutiveFailures = 0
+        }
+        if (!isValidLookAroundConfig(next)) {
+          throw uiError('employeeSettings', new Error(this.msg('请检查巡查设置。', 'Invalid look-around configuration.')))
+        }
+        draft.lookAround = next
+        return draft
+      })
+      return structuredClone(updated.lookAround!)
     })
   }
 
+  /** Persist the receipt and the count together, including concurrent or replayed calls. */
+  public async recordFeedback(botId: string, input: EmployeeFeedback): Promise<boolean> {
+    if (input.ownerMessageId !== undefined && typeof input.ownerMessageId !== 'string') {
+      throw uiError('feedback', new Error(this.msg('评价信息不完整或无效。', 'Invalid or incomplete employee feedback.')))
+    }
+    const trimmedOwnerMessageId = input.ownerMessageId?.trim()
+    const normalizedInput: EmployeeFeedback = {
+      ...input,
+      sessionId: typeof input.sessionId === 'string' ? input.sessionId.trim() : input.sessionId,
+      sourceId: typeof input.sourceId === 'string' ? input.sourceId.trim() : input.sourceId,
+      targetId: typeof input.targetId === 'string' ? input.targetId.trim() : input.targetId,
+      reason: typeof input.reason === 'string' ? input.reason.trim() : input.reason,
+      at: typeof input.at === 'string' ? input.at.trim() : input.at
+    }
+    if (trimmedOwnerMessageId) {
+      normalizedInput.ownerMessageId = trimmedOwnerMessageId
+    } else {
+      delete normalizedInput.ownerMessageId
+    }
+    if (!isValidFeedbackEntry(normalizedInput)) {
+      throw uiError('feedback', new Error(this.msg('评价信息不完整或无效。', 'Invalid or incomplete employee feedback.')))
+    }
+    await this.ensureLoaded()
+    return this.withBotLifecycleLock(botId, () =>
+      this.withLock(async () => {
+        const next = structuredClone(this.requireState())
+        const employee = next.employees.find(e => e.botId === botId && !e.retired)
+        if (!employee) throw uiError('employee', new Error(this.msg('员工已不可用。', 'Employee unavailable.')))
+        const history = employee.feedback ??= []
+        if (history.some(entry => entry.sourceId === normalizedInput.sourceId ||
+            (!entry.undone && entry.targetId === normalizedInput.targetId && entry.delivery === normalizedInput.delivery && entry.type === normalizedInput.type))) {
+          return false
+        }
+        history.push(normalizedInput)
+        if (normalizedInput.type === 'praise') employee.stats.praised++
+        else employee.stats.revised++
+        await this.commit(next)
+        return true
+      })
+    )
+  }
+
+  public async recordFeedbackPatch(
+    botId: string,
+    sourceId: string,
+    entry: EmployeeFeedbackPatchRef
+  ): Promise<void> {
+    const cleanSourceId = sourceId.trim()
+    const normalizedEntry: EmployeeFeedbackPatchRef = {
+      target: entry.target,
+      patchId: typeof entry.patchId === 'string' ? entry.patchId.trim() : entry.patchId,
+      ...(entry.topic !== undefined ? { topic: entry.topic } : {})
+    }
+    if (!cleanSourceId || !isValidFeedbackPatchRef(normalizedEntry)) {
+      throw uiError('feedback', new Error(this.msg('评价关联记录无效。', 'Invalid feedback patch reference.')))
+    }
+    await this.ensureLoaded()
+    await this.withBotLifecycleLock(botId, () =>
+      this.withLock(async () => {
+        const current = this.requireState()
+        const idx = current.employees.findIndex(e => e.botId === botId)
+        if (idx < 0) throw uiError('employeeMissing', new Error(this.msg('找不到该员工档案。', 'Employee profile not found.')))
+        const existingEmp = current.employees[idx]!
+        if (existingEmp.retired) throw uiError('retired', new Error(this.msg('员工已离任。', 'Employee has retired.')))
+        if (existingEmp.feedback?.some(f => f.sourceId === cleanSourceId && f.undone)) {
+          return
+        }
+        const next = structuredClone(current)
+        const draft = next.employees[idx]!
+        const map: Record<string, EmployeeFeedbackPatchRef[]> = { ...(draft.feedbackPatches ?? {}) }
+        const existing = map[cleanSourceId] ? [...map[cleanSourceId]!] : []
+        const duplicate = existing.some(
+          item =>
+            item.target === normalizedEntry.target &&
+            item.topic === normalizedEntry.topic &&
+            item.patchId === normalizedEntry.patchId
+        )
+        if (!duplicate) {
+          existing.push(normalizedEntry)
+          if (existing.length > MAX_FEEDBACK_PATCHES_PER_SOURCE) {
+            existing.splice(0, existing.length - MAX_FEEDBACK_PATCHES_PER_SOURCE)
+          }
+        }
+        // Re-insert so key order tracks most recently recorded sourceIds for bounded retention.
+        delete map[cleanSourceId]
+        map[cleanSourceId] = existing
+        const keys = Object.keys(map)
+        while (keys.length > MAX_FEEDBACK_PATCH_SOURCES) {
+          const oldest = keys.shift()!
+          delete map[oldest]
+        }
+        draft.feedbackPatches = map
+        await this.commit(next)
+      })
+    )
+  }
+
+  public async takeFeedbackPatches(botId: string, sourceId: string): Promise<EmployeeFeedbackPatchRef[]> {
+    const cleanSourceId = sourceId.trim()
+    if (!cleanSourceId) return []
+    await this.ensureLoaded()
+    return this.withBotLifecycleLock(botId, () =>
+      this.withLock(async () => {
+        const current = this.requireState()
+        const idx = current.employees.findIndex(e => e.botId === botId)
+        if (idx < 0) return []
+        const emp = current.employees[idx]!
+        const existing = emp.feedbackPatches?.[cleanSourceId]
+        if (!existing?.length) return []
+        const next = structuredClone(current)
+        const draft = next.employees[idx]!
+        const taken = (draft.feedbackPatches?.[cleanSourceId] ?? []).map(entry => ({ ...entry }))
+        if (draft.feedbackPatches) {
+          delete draft.feedbackPatches[cleanSourceId]
+          if (Object.keys(draft.feedbackPatches).length === 0) {
+            delete draft.feedbackPatches
+          }
+        }
+        await this.commit(next)
+        return taken
+      })
+    )
+  }
+
   public async undoFeedback(botId: string, sourceId: string): Promise<void> {
-    await this.editEmployee(botId, employee => {
-      const entry = employee.feedback?.find(f => f.sourceId === sourceId && !f.undone)
-      if (!entry) throw uiError('feedback', new Error(this.msg('该评价不存在或已撤销。', 'Feedback missing or already undone.')))
-      // Retain the source ID so a repeated tool call cannot undo the owner's choice.
-      entry.undone = true
-      const counter = entry.type === 'praise' ? 'praised' : 'revised'
-      if (employee.stats[counter] > 0) employee.stats[counter]--
-      return employee
+    await this.withBotLifecycleLock(botId, () =>
+      this.editEmployee(botId, employee => {
+        if (employee.retired) throw uiError('retired', new Error(this.msg('员工已离任。', 'Employee has retired.')))
+        const entry = employee.feedback?.find(f => f.sourceId === sourceId && !f.undone)
+        if (!entry) throw uiError('feedback', new Error(this.msg('该评价不存在或已撤销。', 'Feedback missing or already undone.')))
+        // Retain the source ID so a repeated tool call cannot undo the owner's choice.
+        entry.undone = true
+        const counter = entry.type === 'praise' ? 'praised' : 'revised'
+        if (employee.stats[counter] > 0) employee.stats[counter]--
+        return employee
+      })
+    )
+  }
+
+  public getSecretaryDelivered(): number {
+    const sec = this.state?.secretary as (SecretaryProfile & { delivered?: number }) | undefined
+    return typeof sec?.delivered === 'number' && Number.isInteger(sec.delivered) && sec.delivered >= 0
+      ? sec.delivered
+      : 0
+  }
+
+  /** Monotonically persist cumulative delivery counts so deleting chats never regresses totals. */
+  public async recordDelivered(
+    floors: ReadonlyMap<string, number>,
+    secretaryFloor?: number
+  ): Promise<boolean> {
+    const cleanSecFloor = secretaryFloor !== undefined && Number.isFinite(secretaryFloor)
+      ? Math.max(0, Math.floor(secretaryFloor))
+      : undefined
+    if (!floors.size && cleanSecFloor === undefined) return false
+    await this.ensureLoaded()
+    return this.withLock(async () => {
+      const current = this.requireState()
+      let changed = false
+      const next = structuredClone(current)
+      for (const emp of next.employees) {
+        const floor = Math.max(0, Math.floor(floors.get(emp.botId) ?? 0))
+        if (floor > emp.stats.delivered) {
+          emp.stats.delivered = floor
+          changed = true
+        }
+      }
+      if (cleanSecFloor !== undefined) {
+        const sec = next.secretary as SecretaryProfile & { delivered?: number }
+        const prevSec = typeof sec.delivered === 'number' && Number.isInteger(sec.delivered) && sec.delivered >= 0
+          ? sec.delivered
+          : 0
+        if (cleanSecFloor > prevSec) {
+          sec.delivered = cleanSecFloor
+          changed = true
+        }
+      }
+      if (!changed) return false
+      await this.commit(next)
+      return true
     })
   }
 
@@ -632,6 +941,17 @@ export class PeopleRegistryBase {
     return this.requireState().employees.map(e => structuredClone(e))
   }
 
+  public listActiveColleagues(excludeBotId?: string): ActiveColleagueSummary[] {
+    return (this.state?.employees ?? [])
+      .filter(emp => !emp.retired && (!excludeBotId || emp.botId !== excludeBotId))
+      .map(emp => ({
+        botId: emp.botId,
+        name: emp.name,
+        title: emp.title,
+        purpose: emp.purpose ?? ''
+      }))
+  }
+
   public getSecretaryProfile(): SecretaryProfile {
     return structuredClone(this.requireState().secretary)
   }
@@ -647,18 +967,25 @@ export class PeopleRegistryBase {
           title: found.title,
           ...(found.purpose ? { purpose: found.purpose } : {}),
           ...(found.config ? { config: structuredClone(found.config) } : {}),
+          ...(found.lookAround ? { lookAround: { ...found.lookAround } } : {}),
           retired: Boolean(found.retired)
         }
       },
       listActiveIds: () =>
         (this.state?.employees ?? []).filter(e => !e.retired).map(e => e.botId),
+      listActiveColleagues: excludeBotId => this.listActiveColleagues(excludeBotId),
       withBotLifecycleLock: <T>(botId: string, fn: () => Promise<T>) =>
         this.withBotLifecycleLock(botId, fn)
     }
   }
 
   public getRoster(
-    notebookBytes?: (botId: string) => { soulBytes: number; memoryBytes: number }
+    notebookBytes?: (botId: string) => {
+      soulBytes: number
+      memoryBytes: number
+      soulSha?: string
+      memorySha?: string
+    }
   ): RosterEntry[] {
     const s = this.requireState()
     return s.employees.map(emp => {
@@ -679,12 +1006,15 @@ export class PeopleRegistryBase {
         ...(emp.inheritedPermissionMode ? { inheritedPermissionMode: emp.inheritedPermissionMode } : {}),
         ...(emp.workerConfig ? { workerConfig: structuredClone(emp.workerConfig) } : {}),
         ...(emp.chatAutoArchiveDays !== undefined && { chatAutoArchiveDays: emp.chatAutoArchiveDays }),
+        ...(emp.lookAround ? { lookAround: { ...emp.lookAround } } : {}),
         ...(emp.config?.agentType ? { agentType: emp.config.agentType } : {}),
         ...(emp.config !== undefined ? { modelId: emp.config.modelId } : {}),
         stats: { ...emp.stats },
         soulBytes: nb.soulBytes,
         ...rosterFields(emp),
-        memoryBytes: nb.memoryBytes
+        memoryBytes: nb.memoryBytes,
+        ...(nb.soulSha ? { soulSha: nb.soulSha } : {}),
+        ...(nb.memorySha ? { memorySha: nb.memorySha } : {})
       }
     })
   }
@@ -692,6 +1022,8 @@ export class PeopleRegistryBase {
   public getSecretaryEntry(extra?: {
     soulBytes?: number
     memoryBytes?: number
+    soulSha?: string
+    memorySha?: string
     busyThreads?: number
   }): SecretaryEntry {
     const sec = this.requireState().secretary
@@ -705,6 +1037,8 @@ export class PeopleRegistryBase {
       config: sec.config ?? null,
       soulBytes: extra?.soulBytes ?? 0,
       memoryBytes: extra?.memoryBytes ?? 0,
+      ...(extra?.soulSha ? { soulSha: extra.soulSha } : {}),
+      ...(extra?.memorySha ? { memorySha: extra.memorySha } : {}),
       busyThreads: extra?.busyThreads ?? 0
     }
   }
@@ -841,29 +1175,38 @@ export class PeopleRegistryBase {
   public async completeQuickHire(botId: string, profile: {
     title: string; purpose: string; persona: NonNullable<EmployeeProfile['persona']>
   }): Promise<boolean> {
-    return this.withLock(async () => {
-      const next = structuredClone(this.requireState())
-      const employee = next.employees.find(e => e.botId === botId)
-      if (!employee?.awaitingProfile || employee.retired || employee.persona) return false
-      if (employee.awaitingProfile === 'full') employee.title = profile.title
-      if (!employee.purpose) employee.purpose = profile.purpose
-      employee.persona = profile.persona
-      delete employee.awaitingProfile
-      await this.commit(next)
-      return true
-    })
+    const title = profile.title?.trim() ?? ''
+    if (!title || title.length > 24 || redactSecretsInText(title) !== title) {
+      throw uiError('employeeData', new Error(this.msg('员工职位无效。', 'Invalid employee title.')))
+    }
+    const persona = employeePersonaSchema.parse(profile.persona)
+    await this.ensureLoaded()
+    return this.withBotLifecycleLock(botId, () =>
+      this.withLock(async () => {
+        const next = structuredClone(this.requireState())
+        const employee = next.employees.find(e => e.botId === botId)
+        if (!employee?.awaitingProfile || employee.retired || employee.persona) return false
+        if (employee.awaitingProfile === 'full') employee.title = title
+        if (!employee.purpose && typeof profile.purpose === 'string') employee.purpose = profile.purpose
+        employee.persona = persona
+        delete employee.awaitingProfile
+        await this.commit(next)
+        return true
+      })
+    )
   }
 
   public async retire(
     botId: string,
-    hasActiveConversation: (botId: string) => boolean
+    hasActiveConversation: (botId: string) => boolean,
+    afterRetire?: () => Promise<void>
   ): Promise<{ botId: string; studioId: RoomId | null }> {
     if (botId === SECRETARY_ID) {
       throw uiError('chief', new Error(this.msg('首席秘书不可辞退。', 'The chief secretary cannot be retired.')))
     }
     await this.ensureLoaded()
-    return this.withBotLifecycleLock(botId, () =>
-      this.withLock(async () => {
+    return this.withBotLifecycleLock(botId, async () => {
+      const retired = await this.withLock(async () => {
         const current = this.requireState()
         const idx = current.employees.findIndex(e => e.botId === botId)
         if (idx < 0) throw uiError('employeeMissing', new Error(this.msg('找不到该员工。', 'Employee not found.')))
@@ -882,7 +1225,9 @@ export class PeopleRegistryBase {
         await this.commit(next)
         return { botId, studioId }
       })
-    )
+      if (afterRetire) await afterRetire()
+      return retired
+    })
   }
 
   public async rehire(botId: string, placement?: StudioPlacement): Promise<{ botId: string; studioId: RoomId }> {
@@ -952,6 +1297,15 @@ export class PeopleRegistryBase {
   }
 
   public async setRoom(roomId: string, patch: Pick<RoomSlot, 'lighting'|'curtains'>) {
+    if (patch.lighting !== undefined && !isValidRoomLighting(patch.lighting)) {
+      throw uiError('roomData', new Error(this.msg('房间亮度必须在 0 到 1 之间。', 'Room lighting must be a finite number between 0 and 1.')))
+    }
+    if (patch.curtains !== undefined && !isValidRoomCurtains(patch.curtains)) {
+      throw uiError('roomData', new Error(this.msg('窗帘状态只能为 open 或 closed。', 'Room curtains must be "open" or "closed".')))
+    }
+    if (patch.lighting === undefined && patch.curtains === undefined) {
+      throw uiError('roomData', new Error(this.msg('请指定要调整的房间属性。', 'Specify lighting or curtains to update.')))
+    }
     await this.ensureLoaded()
     return this.withLock(async () => {
       const next = structuredClone(this.requireState())

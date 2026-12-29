@@ -6,6 +6,7 @@ import {
   BOSS_ID,
   COMPANY_PRESETS,
   COMPANY_SCHEMA,
+  DEFAULT_LOOK_AROUND_CONFIG,
   MAX_SECRETARY_THREADS,
   MEETING_ROOM_ID,
   type CompanyCommandResult,
@@ -30,6 +31,7 @@ import {
   createMockCommands, checkMockSpace, mockCandidateAvatar, mockMeetingFields, mockHireFields, mockHireResult, applyMockPreferences
 } from './edition-mock.js'
 import { meetingLastText } from '../../shared/main-display.js'
+import { employeeModelSettings } from '../../shared/employees.js'
 import { recruitmentSummary, type InterviewInput } from './recruitment.js'
 import { interviewInput, interviewPlan } from './edition-secretary.js'
 import { dismissPendingDispatchPlans, dismissSecretaryCard } from './secretary-proposal.js'
@@ -456,12 +458,16 @@ export function createMockCompanyService(
           return { ok: true, frame: structuredClone({ spaceKey, seq, actors, robots }) }
         }
         case 'set_employee_defaults':
-          return editMockProfile(snap, cmd, member => {
-            member.inheritedPermissionMode = cmd.inheritedPermissionMode
-            member.workerConfig = cmd.workerConfig ?? undefined
-            if (cmd.chatAutoArchiveDays !== undefined) member.chatAutoArchiveDays = cmd.chatAutoArchiveDays
-            member.agentType = cmd.config?.agentType
-            member.modelId = cmd.config?.modelId
+          return editMockProfile(snap, { botId: cmd.botId }, member => {
+            const { config, inheritedPermissionMode } = 'model' in cmd ? employeeModelSettings(member, cmd.model) : cmd
+            member.config = config ?? undefined
+            member.inheritedPermissionMode = inheritedPermissionMode
+            if (!('model' in cmd)) {
+              member.workerConfig = cmd.workerConfig ?? undefined
+              if (cmd.chatAutoArchiveDays !== undefined) member.chatAutoArchiveDays = cmd.chatAutoArchiveDays
+            }
+            member.agentType = config?.agentType
+            member.modelId = config?.modelId
           })
         case 'soul': {
           const nb = await getOrLoadNotebook(cmd.botId)
@@ -980,6 +986,49 @@ export function createMockCompanyService(
           refreshMeetingsSummary(snap)
           emitMock({ type: 'meeting', spaceKey, seq: nextSeq(snap), meeting: summarizeMockMeeting(meeting) })
           return { ok: true, meetingId: meeting.id, meeting: structuredClone(meeting), meetings: structuredClone(snap.meetings) }
+        }
+        case 'reassign_work_item':
+          return { ok: true, itemId: cmd.itemId, ...(cmd.toBotId ? { botId: cmd.toBotId } : {}) }
+        case 'set_look_around': {
+          const emp = snap.roster.find(r => r.botId === cmd.botId)
+          if (!emp) throw new Error(`Unknown mock employee: ${cmd.botId}`)
+          emp.lookAround = {
+            ...DEFAULT_LOOK_AROUND_CONFIG,
+            ...emp.lookAround,
+            ...cmd.config
+          }
+          emitMock({ type: 'roster', spaceKey, seq: nextSeq(snap), roster: structuredClone(snap.roster), layout: structuredClone(snap.layout) })
+          return { ok: true, botId: cmd.botId, lookAround: { ...emp.lookAround } }
+        }
+        case 'run_look_around':
+          return { ok: true, botId: cmd.botId }
+        case 'start_suggestion': {
+          const suggestion = snap.suggestions?.find(s => s.id === cmd.suggestionId)
+          if (suggestion) {
+            suggestion.status = 'started'
+            suggestion.updatedAt = now
+            emitMock({
+              type: 'suggestions',
+              spaceKey,
+              seq: nextSeq(snap),
+              suggestions: structuredClone(snap.suggestions ?? [])
+            })
+          }
+          return { ok: true, suggestionId: cmd.suggestionId }
+        }
+        case 'dismiss_suggestion': {
+          const suggestion = snap.suggestions?.find(s => s.id === cmd.suggestionId)
+          if (suggestion) {
+            suggestion.status = 'dismissed'
+            suggestion.updatedAt = now
+            emitMock({
+              type: 'suggestions',
+              spaceKey,
+              seq: nextSeq(snap),
+              suggestions: structuredClone(snap.suggestions ?? [])
+            })
+          }
+          return { ok: true, suggestionId: cmd.suggestionId }
         }
         default: return extensionCommand(cmd, snap)
       }

@@ -3,12 +3,41 @@
   "version": "0.1.2",
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./i18n": {
+      "types": "./dist/i18n.d.ts",
+      "import": "./dist/i18n.js"
+    },
+    "./agents": {
+      "types": "./dist/agents.d.ts",
+      "import": "./dist/agents.js"
+    },
+    "./secret-scanner": {
+      "types": "./dist/secret-scanner.d.ts",
+      "import": "./dist/secret-scanner.js"
+    },
+    "./knowledge-sanitizer": {
+      "types": "./dist/knowledge-sanitizer.d.ts",
+      "import": "./dist/knowledge-sanitizer.js"
+    },
+    "./server-url": {
+      "types": "./dist/server-url.d.ts",
+      "import": "./dist/server-url.js"
+    },
+    "./usage-metrics": {
+      "types": "./dist/usage-metrics.d.ts",
+      "import": "./dist/usage-metrics.js"
+    },
+    "./ed25519": {
+      "types": "./dist/ed25519.d.ts",
+      "import": "./dist/ed25519.js"
     }
   },
   "scripts": {

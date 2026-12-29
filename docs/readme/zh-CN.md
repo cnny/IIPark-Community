@@ -1,4 +1,4 @@
-<h1 align="center">IIPark</h1>
+<h1 align="center">IIPark Community</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> · <strong>简体中文</strong> · <a href="zh-TW.md">繁體中文</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="es.md">Español</a><br>
@@ -11,18 +11,16 @@
 </p>
 
 <p align="center">
-  <strong>下载 IIPark v1.0.3</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-arm64.zip">macOS · Apple 芯片 (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-win-x64.exe">Windows x64 (EXE，未签名)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-linux-x64.AppImage">Linux x64 (AppImage)</a>
+  <strong>开源社区版（AGPL-3.0-only / Apache-2.0）</strong><br>
+  使用 Node.js 22+ 从源码构建并运行：<code>npm ci &amp;&amp; npm run build &amp;&amp; npm start</code><br>
+  如需了解独立商业授权的官方完整版 <strong>IIPark</strong>，请访问 <a href="https://iipark.work">iipark.work</a>。
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="园区漫游 1"> <img width="32%" src="../images/park-2.webp" alt="园区漫游 2"> <img width="32%" src="../images/park-3.webp" alt="园区漫游 3"></a>
 </p>
 
-<p align="center"><a href="#team">团队协作</a> · <a href="#campus">园区玩法</a> · <a href="#architecture">技术架构</a></p>
+<p align="center"><a href="#team">团队协作</a> · <a href="#editions">版本说明</a> · <a href="#architecture">技术架构</a> · <a href="#development">开发指南</a></p>
 
 你把项目交给工程师 Mina，和她说清楚做到什么程度算完成。Mina 负责拆任务、调度 AI 助手、检查成果。遇到需要你定夺的事，她会来办公室找你。想知道工作进展，随时可以走进工作室，看看助手跑了什么命令、动了哪些文件，点开改动逐行检查。
 
@@ -84,24 +82,13 @@
 | --- | --- |
 | [![在工作室查看两名 AI 助手的分工和进度。](../images/studio.webp)](https://iipark.work/#work) | [![复查通过，Mina 主动来找你汇报。](../images/delivery.webp)](https://iipark.work/#work) |
 
-<a id="campus"></a>
+<a id="editions"></a>
 
-## 设计自己的园区
+## 社区版与商业完整版说明
 
-| [找化妆师设计造型](https://iipark.work/#style) | [找装修师改造园区](https://iipark.work/#build) |
-| --- | --- |
-| [![在工作室试穿太空猫造型](../images/style.webp)](https://iipark.work/#style) | [![预览太空站装修方案](../images/build.webp)](https://iipark.work/#build) |
-| 让化妆师给 Mina 设计一套月亮女巫和一套太空猫。逐套试装，保存喜欢的造型，再回到工作室看看她走动时的样子。想换回去，可以恢复上次装扮。老板本人想变身，也去找化妆师。 | 选中要改造的地块，告诉装修师想把工作室搬上飞船、用道路连起来，再放一颗发光的星核。预览时对比改造前后，哪里不合适就继续提要求。满意后应用方案，改完也能撤销。 |
+本仓库包含 **IIPark Community**（`com.iipark.community`）的全部开源源码，聚焦本地 AI 团队协作与生产力：AI 代理接入与多账号管理、项目与 Git 审阅、技能库、秘书规划、员工工作室、会议协作、工作交付验收，以及本地 `soul.md` / `memory.md` 工作记忆。
 
-| [天气与特效](https://iipark.work/#weather) | [工作之余的相处](https://iipark.work/#life) |
-| --- | --- |
-| [![天气与特效](../images/weather.webp)](https://iipark.work/#weather) | [![工作之余的相处](../images/life.webp)](https://iipark.work/#life) |
-| 让园区跟随当地天气，再请装修师把雨滴换成发光的星星。看看金色和蓝色的星雨映在路面上时，能不能看清通往工作室的路，再决定保留哪种效果。 | 等待工作结果时，Mina 可能来邀你上屋顶看流星。你怎么回应，会影响她对你的好感和信任。忽略邀请也可能降低好感。打开她的档案，可以翻看之前的约定和共同回忆。 |
-
-| [开一圈霓虹赛车](https://iipark.work/#venues) | [旁观一局狼人杀](https://iipark.work/#werewolf) |
-| --- | --- |
-| [![园区里的霓虹赛车场](../images/venue.webp)](https://iipark.work/#venues) | [![十二位员工围坐在狼人杀桌前](../images/wolf-game.webp)](https://iipark.work/#werewolf) |
-| 让装修师设计一条赛道，确认位置和造型，把赛车场建进园区。走进场馆就能亲自试驾。 | 建一座月下小屋，邀请 12 位员工入座，让秘书 Iris 主持。夜里看各自行动，白天听发言，对照投票记录找破绽，终局再核对所有人的身份。 |
+独立分发的商业完整版 **IIPark**（通过 [iipark.work](https://iipark.work) 提供）属于专有闭源软件，受其独立商业最终用户许可协议（`LICENSE-COMMERCIAL.md`）约束，不适用 AGPL-3.0 授权。装扮造型、园区改造、生活事件与关系、互动场馆及云端账号等可选扩展仅存在于商业完整版中，不包含在本开源仓库内。
 
 ## 接入 AI 代理
 
@@ -187,20 +174,31 @@ company/
 
 [员工笔记模块][notes] 将工作准则写在 `soul.md`，把可供参考的经验留在 `memory.md`。这两个文件都不能授予工具权限。数据目录可能包含私人信息，对外分享诊断资料前请移除凭据、对话和项目内容。
 
+<a id="development"></a>
+
 ## 开发指南
 
-`npm run build` 依次构建[协议类型与校验规则][protocol]、[连接器][connector]和桌面应用。桌面端用 TypeScript 编译主进程，esbuild 打包预加载脚本，Vite 构建 React 界面。
+`npm run build` 依次构建[协议类型与校验规则][protocol]和桌面应用。桌面端用 TypeScript 编译主进程，esbuild 打包预加载脚本，Vite 构建 React 界面。
 
 | 命令 | 用途 |
 | --- | --- |
+| `npm run build` | 构建 `@iipark/protocol` 和 Community 桌面应用。 |
 | `npm run typecheck` | 检查各工作区的类型，覆盖主进程、预加载脚本和渲染进程。 |
 | `npm test` | 使用 Node 测试运行器和 `tsx` 执行桌面端测试。 |
+| `npm run check:boundary` | 检查开源社区版中是否泄漏了闭源代码或已移除包的引用。 |
+| `npm start` | 启动本地 IIPark Community 桌面应用。 |
 
 **改功能时从哪里读起？** 新增公司操作，先看 [`CompanyCommand`][types]，顺着[公司服务][service]找到[界面状态管理][store]。接入新代理，从[代理定义][providers]和 [ACP 配置][acp] 开始。增加界面语言，先看 [`SUPPORTED_LOCALES`][locales] 和[文案词库][messages]。
 
 ## 许可证
 
-桌面应用和仓库中其余自有代码采用 [AGPL-3.0-only][license]，[协议][protocol-license]和[连接器][connector-license]采用 Apache-2.0。第三方声明见 [ORCA][orca] 和 [agent-browser][agent-browser]。
+**IIPark Community** 为开源软件：
+
+- [AGPL-3.0-only][license] 适用于 `IIPark-Community` 桌面应用（`apps/desktop`）及本仓库其余自有代码。
+- [Apache-2.0][protocol-license] 适用于 [`@iipark/protocol`][protocol]。
+- 第三方许可声明请参见 [ORCA][orca] 和 [agent-browser][agent-browser]。
+
+独立分发的商业完整版 **IIPark** 遵循其独立的专有商业许可，与本 AGPL-3.0-only 开源社区仓库相互独立。
 
 [bridge]: ../../apps/desktop/src/preload/index.ts
 [ipc]: ../../apps/desktop/src/main/company/ipc.ts
@@ -213,7 +211,6 @@ company/
 [git]: ../../apps/desktop/src/main/workspace/git-review.ts
 [notes]: ../../apps/desktop/src/main/company/notebook-repo.ts
 [protocol]: ../../packages/protocol/src
-[connector]: ../../packages/connector/src
 [service]: ../../apps/desktop/src/main/company/service-base.ts
 [store]: ../../apps/desktop/src/renderer/state/store.ts
 [providers]: ../../apps/desktop/src/main/agents/providers.ts
@@ -222,6 +219,5 @@ company/
 [messages]: ../../apps/desktop/src/shared/messages
 [license]: ../../LICENSE
 [protocol-license]: ../../packages/protocol/LICENSE
-[connector-license]: ../../packages/connector/LICENSE
 [orca]: ../../apps/desktop/ORCA-LICENSE
 [agent-browser]: ../../apps/desktop/AGENT-BROWSER-LICENSE

@@ -1,4 +1,4 @@
-<h1 align="center">IIPark</h1>
+<h1 align="center">IIPark Community</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> · <a href="zh-CN.md">简体中文</a> · <a href="zh-TW.md">繁體中文</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="es.md">Español</a><br>
@@ -10,19 +10,17 @@
   <a href="https://iipark.work">الموقع</a> · <a href="https://iipark.work/#work">شاهد مهمة من البداية حتى التسليم</a> · <a href="https://linux.do/">LINUX DO</a>
 </p>
 
-<p align="center">
-  <strong>تنزيل IIPark v1.0.3</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-win-x64.exe">Windows x64 (EXE, غير موقّع)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-linux-x64.AppImage">Linux x64 (AppImage)</a>
+<p align="center" dir="rtl">
+  <strong>النسخة المجتمعية مفتوحة المصدر (AGPL-3.0-only / Apache-2.0)</strong><br>
+  ابنِ التطبيق وشغّله من الشفرة المصدرية باستخدام Node.js 22+: <code>npm ci &amp;&amp; npm run build &amp;&amp; npm start</code><br>
+  تبحث عن النسخة التجارية الكاملة والمرخّصة بشكل منفصل <strong>IIPark</strong>؟ تفضّل بزيارة <a href="https://iipark.work">iipark.work</a>.
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="جولة في المقرات 1"> <img width="32%" src="../images/park-2.webp" alt="جولة في المقرات 2"> <img width="32%" src="../images/park-3.webp" alt="جولة في المقرات 3"></a>
 </p>
 
-<p align="center"><a href="#team">الفريق</a> · <a href="#campus">المجمّع</a> · <a href="#architecture">البنية</a></p>
+<p align="center"><a href="#team">الفريق</a> · <a href="#editions">الإصدارات</a> · <a href="#architecture">البنية</a> · <a href="#development">التطوير</a></p>
 
 تسلّم مينا مشروعًا وتحدّد لها كيف ستحكم على النتيجة. تقسّم مينا العمل وتكلّف مساعدين من الذكاء الاصطناعي بتنفيذه، ثم تراجع ما أنجزوه وتزور مكتبك حين تحتاج إلى قرار منك. يمكنك دخول الاستوديو الخاص بها في أي وقت لترى الأوامر التي نفّذها المساعدون وتفتح الملفات وتراجع التغييرات سطرًا بسطر.
 
@@ -84,24 +82,13 @@
 | --- | --- |
 | [![تابع التقدم](../images/studio.webp)](https://iipark.work/#work) | [![نجح الفحص. تأتيك Mina بالنتيجة.](../images/delivery.webp)](https://iipark.work/#work) |
 
-<a id="campus"></a>
+<a id="editions"></a>
 
-## صمّم مجمّعك
+## النسخة المجتمعية مقابل IIPark التجاري
 
-| [غيّر إطلالة الفريق](https://iipark.work/#style) | [أعِد تصميم المجمّع](https://iipark.work/#build) |
-| --- | --- |
-| [![تجربة إطلالة في الاستوديو](../images/style.webp)](https://iipark.work/#style) | [![معاينة تصميم محطة فضائية](../images/build.webp)](https://iipark.work/#build) |
-| اطلب من خبير الأزياء تصميم إطلالتين لمينا، ساحرة القمر وقطّة الفضاء. جرّبهما واحفظ ما يعجبك، ثم شاهدها تتحرك في المكتب. يمكنك استعادة الإطلالة السابقة أو طلب تصميم شخصيتك أنت. | اختر قطع الأرض وصِف المكان الذي تتخيله. انقل الاستوديوهات إلى سفينة فضائية واربطها بممرات وأضف نواة مضيئة. قارن المعاينة بالتصميم الحالي واطلب تعديلات، ثم طبّق المخطط. ويمكنك التراجع عن التجديد لاحقًا. |
+يحتوي هذا المستودع على الشفرة المصدرية الكاملة لـ **IIPark Community** (`com.iipark.community`) التي تركّز على إنتاجية فريق الذكاء الاصطناعي المحلي: دمج الوكلاء، إدارة الحسابات المتعددة، المشاريع ومراجعة Git، مكتبة المهارات، تخطيط السكرتيرة، استوديوهات الموظفين، الاجتماعات، تسليم المهام، ودفاتر الملاحظات المحلية `soul.md` / `memory.md`.
 
-| [الطقس والمؤثرات](https://iipark.work/#weather) | [الحياة بين المهام](https://iipark.work/#life) |
-| --- | --- |
-| [![الطقس والمؤثرات](../images/weather.webp)](https://iipark.work/#weather) | [![الحياة بين المهام](../images/life.webp)](https://iipark.work/#life) |
-| دع المجمّع يتبع طقس منطقتك، ثم اطلب من المصمم تحويل قطرات المطر إلى نجوم متوهجة. عاين انعكاسات الأزرق والذهبي على الممرات قبل اعتمادها. | أثناء انتظار نتائج العمل قد تدعوك مينا لمشاهدة الشهب من فوق السطح. يؤثر ردك في الود والثقة بينكما، وقد يؤدي تجاهل الدعوة إلى تراجع الود. افتح ملفها لتتذكر الوعود واللحظات التي شاركتماها. |
-
-| [قد سيارتك على حلبة النيون](https://iipark.work/#venues) | [شاهد جولة المستذئبين](https://iipark.work/#werewolf) |
-| --- | --- |
-| [![سباق ليلي في حلبة المجمّع](../images/venue.webp)](https://iipark.work/#venues) | [![اثنا عشر لاعبًا حول طاولة](../images/wolf-game.webp)](https://iipark.work/#werewolf) |
-| اطلب تصميم حلبة سباق، ووافق على موقعها، ثم ادخل الحلبة وجرّب القيادة بنفسك. | ابنِ كوخًا تحت ضوء القمر ودع آيريس تدير اللعبة لاثني عشر موظفًا. تابع تحركات الليل وقارن أقوال النهار بالتصويت، ثم اكتشف أدوار الجميع في النهاية. |
+أما النسخة التجارية الموزّعة بشكل منفصل **IIPark** (المتاحة عبر [iipark.work](https://iipark.work)) فهي برمجية مملوكة خاضعة لاتفاقية ترخيص تجارية مستقلة (`LICENSE-COMMERCIAL.md`) وليست مشمولة بترخيص AGPL-3.0. الإضافات الاختيارية الخاصة بالحياة اليومية، إعادة تصميم المجمّع، تخصيص المظهر، المرافق التفاعلية، وحسابات السحابة متوفرة فقط في النسخة التجارية وليست جزءًا من هذا المستودع.
 
 ## ربط وكيل ذكاء اصطناعي
 
@@ -187,20 +174,31 @@ company/
 
 يحفظ [دفتر الموظف][notes] تعليمات العمل في `soul.md` والملاحظات المرجعية في `memory.md`. لا يمنح أي منهما صلاحيات للأدوات. تعامل مع المجلد على أنه خاص واحذف بيانات الاعتماد والمحادثات ومحتويات المشروع قبل مشاركة معلومات التشخيص.
 
+<a id="development"></a>
+
 ## التطوير
 
-يبني `npm run build` أولًا [أنواع البروتوكول ومخططاته][protocol] ثم [الموصّلات][connector] ثم تطبيق سطح المكتب. تُترجم العملية الرئيسية باستخدام TypeScript، وتُحزّم شفرة التحميل المسبق باستخدام esbuild، وتُبنى واجهة React باستخدام Vite.
+يبني `npm run build` أولًا [أنواع البروتوكول ومخططاته][protocol] ثم تطبيق سطح المكتب. تُترجم العملية الرئيسية باستخدام TypeScript، وتُحزّم شفرة التحميل المسبق باستخدام esbuild، وتُبنى واجهة React باستخدام Vite.
 
 | الأمر | الغرض |
 | --- | --- |
+| `npm run build` | بناء حزمة `@iipark/protocol` وتطبيق سطح المكتب لإصدار المجتمع. |
 | `npm run typecheck` | فحص الأنواع في مساحات العمل بما فيها العملية الرئيسية والتحميل المسبق وواجهة العرض. |
 | `npm test` | تشغيل اختبارات سطح المكتب باستخدام مشغّل اختبارات Node و`tsx`. |
+| `npm run check:boundary` | التحقق من عدم تسرّب أي إشارات إلى الشفرة المغلقة أو الحزم المحذوفة إلى إصدار المجتمع. |
+| `npm start` | تشغيل تطبيق سطح المكتب المحلي IIPark Community. |
 
 **أين تبدأ بالتعديل؟** لإضافة عملية للشركة، ابدأ من [`CompanyCommand`][types] واتبع مسارها عبر [الخدمة][service] إلى [مخزن حالة الواجهة][store]. لربط وكيل جديد راجع [تعريفات المزوّدين][providers] و[إعدادات ACP][acp]. لإضافة لغة، ابدأ من [`SUPPORTED_LOCALES`][locales] و[ملفات النصوص][messages].
 
 ## الترخيص
 
-يسري ترخيص [AGPL-3.0-only][license] على تطبيق سطح المكتب وبقية الشفرة الخاصة بالمشروع، باستثناء حزمتَي [البروتوكول][protocol-license] و[الموصّل][connector-license] المرخصتين وفق Apache-2.0. راجع إشعارات [ORCA][orca] و[agent-browser][agent-browser].
+**IIPark Community** برمجية مفتوحة المصدر:
+
+- يسري ترخيص [AGPL-3.0-only][license] على تطبيق سطح المكتب `IIPark-Community` (`apps/desktop`) وبقية الشفرة الخاصة بهذا المستودع.
+- يسري ترخيص [Apache-2.0][protocol-license] على حزمة [`@iipark/protocol`][protocol].
+- راجع إشعارات الطرف الثالث لكل من [ORCA][orca] و[agent-browser][agent-browser].
+
+أما النسخة التجارية الموزّعة بشكل منفصل **IIPark** فتخضع لترخيصها التجاري المستقل وتختلف عن هذا المستودع المجتمعي المرخّص بموجب AGPL-3.0-only.
 
 [bridge]: ../../apps/desktop/src/preload/index.ts
 [ipc]: ../../apps/desktop/src/main/company/ipc.ts
@@ -213,7 +211,6 @@ company/
 [git]: ../../apps/desktop/src/main/workspace/git-review.ts
 [notes]: ../../apps/desktop/src/main/company/notebook-repo.ts
 [protocol]: ../../packages/protocol/src
-[connector]: ../../packages/connector/src
 [service]: ../../apps/desktop/src/main/company/service-base.ts
 [store]: ../../apps/desktop/src/renderer/state/store.ts
 [providers]: ../../apps/desktop/src/main/agents/providers.ts
@@ -222,6 +219,5 @@ company/
 [messages]: ../../apps/desktop/src/shared/messages
 [license]: ../../LICENSE
 [protocol-license]: ../../packages/protocol/LICENSE
-[connector-license]: ../../packages/connector/LICENSE
 [orca]: ../../apps/desktop/ORCA-LICENSE
 [agent-browser]: ../../apps/desktop/AGENT-BROWSER-LICENSE

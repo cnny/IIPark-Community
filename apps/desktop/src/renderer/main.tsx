@@ -28,17 +28,16 @@ if (rootEl) {
     disconnect()
   }, { once: true })
 
-  // Read the preference before mounting. Subsequent switches update subscribers
-  // in place, without remounting the application or replacing input elements.
-  void refresh().then(() => {
-    createRoot(rootEl).render(
-      <StrictMode>
-        <IIParkErrorBoundary>
-          <IIParkProvider store={store}>
-            <TaskBrowser><App /></TaskBrowser>
-          </IIParkProvider>
-        </IIParkErrorBoundary>
-      </StrictMode>
-    )
-  })
+  // Start language preference sync concurrently with React mount and store.bootstrap().
+  // Subsequent switches update subscribers in place without remounting or replacing inputs.
+  void refresh()
+  createRoot(rootEl).render(
+    <StrictMode>
+      <IIParkErrorBoundary>
+        <IIParkProvider store={store}>
+          <TaskBrowser><App /></TaskBrowser>
+        </IIParkProvider>
+      </IIParkErrorBoundary>
+    </StrictMode>
+  )
 }

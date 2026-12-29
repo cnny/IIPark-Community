@@ -15,6 +15,8 @@ import { createMockCompanyService } from '../src/main/company/mock.js'
 import { CompanyServiceBase, type CompanyDeps } from '../src/main/company/service-base.js'
 import type { SecretaryDelegateItem } from '../src/main/company/secretary.js'
 import type { CompanyCommand, CompanyCommandResult, CompanyQuery, CompanyStreamEvent, SecretaryThread } from '../src/shared/company.js'
+import { IIParkStore } from '../src/renderer/state/store.js'
+import type { IIParkDesktopApi } from '../src/shared/iipark-api.js'
 import { IPC_CHANNELS } from '../src/shared/types.js'
 
 const followUp = '太丑了！显示区域还小'
@@ -33,7 +35,7 @@ class TestCompany extends CompanyServiceBase {
   protected async editionCommand(): Promise<never> { throw new Error('Unexpected edition command') }
 }
 
-async function office(t: TestContext) {
+async function office(t: TestContext, isAgentEnabled?: CompanyDeps['isAgentEnabled']) {
   const root = await mkdtemp(join(tmpdir(), 'iipark-secretary-dispatch-'))
   const events: Extract<CompanyStreamEvent, { type: 'secretary' }>[] = []
   const deliveries: SecretaryDelegateItem[] = []
@@ -45,7 +47,7 @@ async function office(t: TestContext) {
     send: async (_item: SecretaryDelegateItem) => 'task-' + deliveries.length
   }
   const open = () => new TestCompany({
-    root, spaceKey: 'personal', zh: () => true, canUse: () => true, now: () => Date.parse(at),
+    root, spaceKey: 'personal', zh: () => true, canUse: () => true, now: () => Date.parse(at), isAgentEnabled,
     broadcast(event) { if (event.type === 'secretary') events.push(event) },
     autoTitleEnabled: () => hooks.autoTitle,
     listProjects: () => mounts.map(({ projectId }) => ({
@@ -109,12 +111,131 @@ async function office(t: TestContext) {
     deliveries, get company() { return company }, get store() { return company.store } }
 }
 
+async function connectStore(t: TestContext, o: Awaited<ReturnType<typeof office>>) {
+  const store = new IIParkStore('personal')
+  const loaded = gate()
+  const stop = store.subscribe(() => { if (store.ready) loaded.release() })
+  // Drop the roster event to exercise the store's snapshot fallback as well.
+  const disconnect = store.connect({
+    providers: {},
+    company: {
+      onEvent: () => () => {},
+      snapshot: () => o.company.snapshot(),
+      command: (input: CompanyQuery) => o.command(input)
+    }
+  } as unknown as IIParkDesktopApi)
+  t.after(disconnect)
+  await loaded.wait
+  stop()
+  return store
+}
+
+test('dispatch uses the saved employee defaults and leaves the worker, access and archive settings intact', async t => {
+  const o = await office(t)
+  const worker = { agentType: 'codex', modelId: 'worker', reasoningEffort: null, serviceTier: 'default' } as const
+  const chosen = { ...worker, modelId: 'chosen' }
+  await o.command({ action: 'set_employee_defaults', botId: o.botId, config: null,
+    inheritedPermissionMode: 'ask', workerConfig: worker, chatAutoArchiveDays: 7 })
+  const card = await o.plan()
+  const store = await connectStore(t, o)
+  const employee = () => store.hud!.roster.find(r => r.botId === o.botId)!
+  assert.equal(employee().inheritedPermissionMode, 'ask')
+  const saving = store.saveEmployeeDefaults(employee(), chosen)
+  assert.equal(store.savingEmployeeId, o.botId)
+  await assert.rejects(store.saveEmployeeDefaults(employee(), null))
+  await saving
+  assert.equal(store.savingEmployeeId, null)
+  const expected = { ...chosen, permissionMode: 'ask' }
+  assert.deepEqual(employee().config, expected)
+  assert.equal(o.deliveries.length, 0)
+  // Stop at the delivery dependency, before any employee session or provider starts.
+  o.hooks.send = async ({ botId }) => {
+    assert.equal(botId, o.botId)
+    assert.deepEqual(o.company.people.getEmployee(botId)!.config, expected)
+    return 'saved-model-task'
+  }
+  assert.deepEqual((await o.confirm(card.id)).taskIds, ['saved-model-task'])
+  const persisted = async () => (await o.company.snapshot()).roster.find(r => r.botId === o.botId)!
+  await o.reopen()
+  const after = await persisted()
+  assert.deepEqual(after.config, expected)
+  assert.deepEqual(after.workerConfig, worker)
+  assert.equal(after.chatAutoArchiveDays, 7)
+  await store.saveEmployeeDefaults(after, null)
+  const inherited = await persisted()
+  assert.equal(inherited.inheritedPermissionMode, 'ask')
+  assert.equal(inherited.config, undefined)
+})
+
+test('a stale quick change preserves current access, archive days and a cleared or disabled worker', async t => {
+  let enabled = true
+  const o = await office(t, kind => kind !== 'antigravity' || enabled)
+  const botId = o.botId
+  const worker = { agentType: 'antigravity', modelId: 'helper', reasoningEffort: null, serviceTier: 'default' } as const
+  const model = { ...worker, agentType: 'codex', modelId: 'stable' } as const
+  const store = await connectStore(t, o)
+  const employee = () => store.hud!.roster.find(r => r.botId === botId)!
+  await store.saveEmployeeDefaults(employee(), model, { permission: 'full_auto', worker, days: 7 })
+  const stale = employee()
+  assert.equal(stale.config?.permissionMode, 'full_auto')
+  assert.deepEqual(stale.workerConfig, worker)
+  enabled = false
+  const changed = { ...model, modelId: 'new' }
+  await store.saveEmployeeDefaults(stale, changed)
+  assert.deepEqual(employee().workerConfig, worker)
+  assert.equal(employee().config?.modelId, 'new')
+  await assert.rejects(store.saveEmployeeDefaults(employee(), worker))
+  await assert.rejects(o.command({ action: 'set_employee_defaults', botId, model: stale.config! }))
+
+  // A different window commits new settings while the first still holds the old roster.
+  const update = o.command({ action: 'set_employee_defaults', botId, config: null,
+    inheritedPermissionMode: 'ask', workerConfig: null, chatAutoArchiveDays: 17 })
+  await Promise.all([update, store.saveEmployeeDefaults(stale, model)])
+  assert.equal(employee().config?.permissionMode, 'ask')
+  assert.equal(employee().workerConfig, undefined)
+  const profile = () => o.company.people.getEmployee(botId)!
+  assert.deepEqual(profile().config, { ...model, permissionMode: 'ask' })
+  assert.equal(profile().workerConfig, undefined)
+  assert.equal(profile().chatAutoArchiveDays, 17)
+  await store.saveEmployeeDefaults(stale, null)
+  assert.equal(employee().inheritedPermissionMode, 'ask')
+  await o.reopen()
+  assert.equal(profile().config, undefined)
+  assert.equal(profile().inheritedPermissionMode, 'ask')
+  assert.equal(profile().workerConfig, undefined)
+})
+
+test('a confirmation during a failed model save is rejected without scheduling delivery', async t => {
+  const o = await office(t)
+  const card = await o.plan()
+  const store = await connectStore(t, o)
+  const blocked = gate(), release = gate()
+  const write = t.mock.method(o.store, 'writePeople', async () => {
+    blocked.release()
+    await release.wait
+    throw new Error('write failed')
+  })
+  const saving = store.saveEmployeeDefaults(store.hud!.roster.find(r => r.botId === o.botId)!, {
+    agentType: 'codex', modelId: 'stable', reasoningEffort: null, serviceTier: 'default'
+  })
+  await blocked.wait
+  const confirmation = store.command({ action: 'secretary_confirm', threadId: o.threadId, cardId: card.id })
+  release.release()
+  await Promise.all([assert.rejects(confirmation), assert.rejects(saving, /write failed/)])
+  write.mock.restore()
+  assert.equal(store.savingEmployeeId, null)
+  await o.idle()
+  assert.equal((await o.read()).cards.at(-1)?.status, 'pending')
+  assert.deepEqual(o.deliveries, [])
+})
+
 test('secretary_send commits the follow-up and dismissal together, then accepts only the new plan after reopen', async t => {
   const o = await office(t)
   const reviewer = (await o.command({ action: 'hire', preset: 'qa' })).botId!
   const old = await o.plan()
   assert.equal(old.action.kind, 'dispatch_plan')
-  assert.deepEqual(old.action.items[0]!.mounts, mounts)
+  // Hardened CMP-01 boundary: LLM-proposed mounts always default to read-only until boss edits/confirms.
+  assert.deepEqual(old.action.items[0]!.mounts, mounts.map(m => ({ ...m, access: 'read' as const })))
   const reply = gate()
   o.hooks.reply = async input => { await reply.wait; await o.propose(input, ['扩大面板', '验证滚动']) }
   const sent = await o.send(followUp)
@@ -563,4 +684,84 @@ test('secretary previews also distinguish explicit and generated copies of the s
   const summaries = (await mock.snapshot()).threads
   assert.equal(summaries.find(s => s.id === placeholder.id)?.titleKind, 'new')
   assert.equal(summaries.find(s => s.id === custom.id)?.titleKind, undefined)
+})
+
+test('public activity survives a proposal and never replaces the card, answer or next prompt', async t => {
+  const o = await office(t)
+  o.hooks.reply = async input => {
+    input.review!.office!.onProgress!({ type: 'thinking_delta', blockId: 'summary', delta: '仅在过程展示' })
+    await o.propose(input)
+  }
+  await o.send('拟一份分工')
+  const thread = await o.reopen()
+  const reply = thread.messages.at(-1)!
+  assert.equal(reply.text, '收到。')
+  assert.equal(reply.cardId, thread.cards[0]?.id)
+  assert.equal(thread.cards[0]?.status, 'pending')
+  assert.deepEqual(reply.activity?.map(block => block.type === 'thinking' && block.done), [true])
+  assert.equal(o.deliveries.length, 0)
+  o.hooks.reply = async () => {}
+  await o.send('换个方案')
+  await o.idle()
+  assert.doesNotMatch(o.turns.at(-1)!.prompt, /仅在过程展示/)
+})
+
+test('a gap resync cannot acknowledge a newer secretary update than its snapshot contains', { timeout: 5000 }, async t => {
+  const o = await office(t)
+  const store = new IIParkStore('personal')
+  let emit!: (event: CompanyStreamEvent) => void
+  let reads = 0
+  const disconnect = store.connect({
+    providers: {},
+    company: {
+      onEvent(listener: typeof emit) { emit = listener; return () => {} },
+      snapshot: () => { reads++; return o.company.snapshot() }
+    }
+  } as unknown as IIParkDesktopApi)
+  t.after(disconnect)
+  await new Promise(resolve => setImmediate(resolve))
+  const before = store.seq
+  const started = gate()
+  const finish = gate()
+  o.hooks.reply = async () => { started.release(); await finish.wait }
+  await o.send('核对进度')
+  await started.wait
+  const officeTurn = o.turns.at(-1)!.review!.office!
+  const secretary = o.company.secretary
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const publish = (delta: string) => {
+    officeTurn.onProgress!({ type: 'thinking_delta', blockId: 'same', delta })
+    t.mock.timers.tick(100)
+    return o.events.at(-1)!
+  }
+  const first = publish('核对')
+  // Drop the owner event. While the store is fetching the missing snapshot,
+  // flush a second real throttled update just after its summary was captured.
+  const summarize = secretary.summarizeThread.bind(secretary)
+  t.mock.method(secretary, 'summarizeThread', (thread: SecretaryThread) => {
+    const row = summarize(thread)
+    queueMicrotask(() => emit(publish('清单')))
+    return row
+  }, { times: 1 })
+  assert.ok(first.seq > before + 1)
+  emit(first)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.reset()
+  const live = o.events.at(-1)!
+  const pending = await o.company.snapshot()
+  finish.release()
+  await o.idle()
+  assert.equal(reads, 2)
+  assert.equal(store.seq, live.seq)
+  assert.equal(store.secretaryReplies.size, 0)
+  assert.deepEqual(store.secretaryProgress.get(o.threadId), live.progress)
+  assert.match(JSON.stringify(live.progress), /核对清单/)
+  const after = o.events.filter(e => e.seq > live.seq)
+  after.forEach(emit)
+  emit(first)
+  store.restore(pending)
+  assert.equal(store.secretaryProgress.size, 0)
+  assert.equal(store.secretaryReplies.get(o.threadId)?.id, live.progress!.id)
+  assert.equal(store.hud!.threads.find(s => s.id === o.threadId)?.pending, false)
+  assert.equal((await o.reopen()).messages.filter(m => m.id === live.progress!.id).length, 1)
 })

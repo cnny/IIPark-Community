@@ -1,8 +1,11 @@
 import { redactSecretsInText } from '@iipark/protocol'
 import { isDefaultNewChatTitle } from '../i18n.js'
 import type { AgentKind, LocalAttachment, LocalMessageBlock, PromptNativeCommandRef } from '../../shared/types.js'
+import { sliceAtCodeUnitLimit, sliceTailAtCodeUnitLimit } from './orca-transport/surrogate-safe-text-slice.js'
 
-export const MAX_TITLE_PROMPT_CHARS = 16_000
+export const MAX_REQUEST_CHARS = 2_000
+export const MAX_REPLY_CHARS = 2_000
+export const MAX_TITLE_PROMPT_CHARS = MAX_REQUEST_CHARS
 export const MAX_SESSION_TITLE_CHARS = 48
 
 const NAMING_ONLY_GUARD =
@@ -34,17 +37,28 @@ export function buildTitleSeedFromInput(input: {
   return [command && '/' + command, input.text?.trim(), ...names].filter(Boolean).join(' ')
 }
 
+const EXCERPT_SEPARATOR = '\n…\n'
+
 // Reserve space for both sides, including the conclusion of a long answer.
-function excerpt(text: string): string {
-  if (text.length <= MAX_TITLE_PROMPT_CHARS) return text
-  const half = MAX_TITLE_PROMPT_CHARS / 2
-  return text.slice(0, half) + '\n…\n' + text.slice(-half)
+function excerpt(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  if (maxChars <= EXCERPT_SEPARATOR.length) {
+    return sliceAtCodeUnitLimit(text, maxChars)
+  }
+  const budget = maxChars - EXCERPT_SEPARATOR.length
+  const headLimit = Math.ceil(budget / 2)
+  const tailLimit = budget - headLimit
+  return sliceAtCodeUnitLimit(text, headLimit) + EXCERPT_SEPARATOR + sliceTailAtCodeUnitLimit(text, tailLimit)
 }
 
 export function buildSessionTitlePrompt(request: string, reply: string): string {
   return [
     'Summarize this first exchange in one short title. Return only the title.',
-    JSON.stringify({ request: excerpt(request), reply: excerpt(reply) }),
+    JSON.stringify({
+      request: excerpt(request, MAX_REQUEST_CHARS),
+      reply: excerpt(reply, MAX_REPLY_CHARS)
+    }),
     NAMING_ONLY_GUARD
   ].join('\n')
 }

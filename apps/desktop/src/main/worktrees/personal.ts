@@ -15,10 +15,10 @@ import { runGit } from './manager.js'
 
 const baseRef = 'refs/worktree/iipark-base'
 const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-renames', '--no-color']
-const protectedDir = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg)(?:\/|$)/i
+const protectedDir = /(?:^|\/)(?:\.ssh|\.aws|\.gnupg|\.kube)(?:\/|$)/i
 const safeEnvTemplateFile = /(?:^|\/)\.env\.(?:example|sample|template|dist)$/i
 const protectedFile =
-  /(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa)|credentials(?:\.json)?|[^/]+\.(?:pem|p12|pfx|key|keystore|jks))$/i
+  /(?:^|\/)(?:\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.docker\/config\.json|id_(?:rsa|dsa|ed25519|ecdsa)|credentials(?:\.json)?|service-account[^/]*\.json|[^/]+\.(?:pem|p8|p12|pfx|key|jwk|keystore|jks))$/i
 
 export function protectedWorktreePath(file: string): boolean {
   const normalized = file.replace(/\\/g, '/')
@@ -288,6 +288,7 @@ export class PersonalWorktrees {
       await git(item.root, 'update-ref', baseRef, next.tree, from)
     } else if (action === 'remove' && !view.removalBlocked) {
       await runGit(original, ['worktree', 'remove', ...(view.dirty.length ? ['--force'] : []), item.root], 20_000, { target: item.root })
+      await runGit(original, ['branch', '-D', '--', item.branch]).catch(() => undefined)
     } else {
       throw uiError('staged', new Error(message('请先处理跳过的文件或暂存区。', 'Resolve excluded files or staged changes first.')))
     }

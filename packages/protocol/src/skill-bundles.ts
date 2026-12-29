@@ -5,6 +5,11 @@ import {
   IsoDateTimeSchema,
   SKILL_SLUG_REGEX,
 } from './common.js';
+import { getNodeCrypto } from './crypto-native.js';
+import {
+  extractEd25519RawPublicKeyFromSpkiDer,
+  verifyEd25519RawSignature,
+} from './ed25519.js';
 
 // ============================================================
 // Skill Bundle Constants & Limits
@@ -14,6 +19,7 @@ export const SKILL_BUNDLE_ENTRY_PATH = 'SKILL.md';
 export const SKILL_BUNDLE_HASH_PREFIX = 'iipark-skill-bundle-v1';
 export const SKILL_MANIFEST_SIGNING_PREFIX = 'iipark-skill-manifest-sig-v2';
 export const SKILL_BUNDLE_SIGNING_PREFIX = 'iipark-skill-bundle-sig-v2';
+export const SKILL_SIGNING_KEYSET_PREFIX = 'iipark-skill-keyset-sig-v1';
 
 export const SKILL_BUNDLE_MAX_FILES = 100;
 export const SKILL_BUNDLE_MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -93,6 +99,15 @@ export const SKILL_BUNDLE_SCRIPT_EXTENSIONS = new Set<string>([
   '.sed',
   '.jq',
   '.makefile',
+  '.mk',
+  '.dockerfile',
+  '.containerfile',
+  '.cmake',
+  '.gradle',
+  '.kts',
+  '.nix',
+  '.tf',
+  '.hcl',
 ]);
 
 export const SKILL_BUNDLE_ALLOWED_BINARY_EXTENSIONS = new Set<string>([
@@ -143,7 +158,16 @@ export const SKILL_BUNDLE_DENIED_EXTENSIONS = new Set<string>([
 
 export const SKILL_BUNDLE_ALLOWED_BASENAMES = new Set<string>([
   'Makefile',
+  'GNUmakefile',
   'Dockerfile',
+  'Containerfile',
+  'Justfile',
+  'Rakefile',
+  'Vagrantfile',
+  'Tiltfile',
+  'Earthfile',
+  'Jenkinsfile',
+  'Procfile',
   'LICENSE',
   'README',
   'NOTICE',
@@ -151,6 +175,45 @@ export const SKILL_BUNDLE_ALLOWED_BASENAMES = new Set<string>([
   '.skillignore',
   '.env.example',
 ]);
+
+const EXECUTABLE_BUILD_BASENAMES_LOWER = new Set<string>([
+  'makefile',
+  'gnumakefile',
+  'dockerfile',
+  'containerfile',
+  'justfile',
+  'rakefile',
+  'vagrantfile',
+  'tiltfile',
+  'earthfile',
+  'jenkinsfile',
+  'procfile',
+  'cmakelists.txt',
+  'taskfile.yml',
+  'taskfile.yaml',
+  'compose.yml',
+  'compose.yaml',
+  'docker-compose.yml',
+  'docker-compose.yaml',
+  'podman-compose.yml',
+  'podman-compose.yaml',
+]);
+
+const EXECUTABLE_BUILD_BASENAME_PATTERNS: ReadonlyArray<RegExp> = [
+  /^(?:docker|container)file(?:\.[a-z0-9._-]+)?$/i,
+  /^(?:gnu)?makefile(?:\.[a-z0-9._-]+)?$/i,
+  /^(?:docker-|podman-)?compose(?:\.[a-z0-9._-]+)?\.ya?ml$/i,
+  /^taskfile(?:\.[a-z0-9._-]+)?\.ya?ml$/i,
+  /^build\.(?:gradle(?:\.kts)?|sbt|xml|sh|py|js|ts|mjs|cjs)$/i,
+];
+
+export function isExecutableBuildFilename(basename: string): boolean {
+  const lower = basename.toLowerCase();
+  if (EXECUTABLE_BUILD_BASENAMES_LOWER.has(lower)) {
+    return true;
+  }
+  return EXECUTABLE_BUILD_BASENAME_PATTERNS.some((pattern) => pattern.test(basename));
+}
 
 export const SKILL_BUNDLE_RESERVED_FILENAMES = new Set<string>([
   '.iipark-managed.json',
@@ -353,14 +416,33 @@ export const SkillBlobBatchResponseSchema = z.object({
 });
 export type SkillBlobBatchResponse = z.infer<typeof SkillBlobBatchResponseSchema>;
 
+export const SkillSigningKeyRotationStatementSchema = z.object({
+  teamId: IdSchema.optional(),
+  keysetVersion: z.number().int().positive(),
+  issuedAt: IsoDateTimeSchema,
+  expiresAt: IsoDateTimeSchema,
+  keys: z.array(SkillSigningPublicKeySchema).min(1),
+  revokedKeyIds: z.array(z.string().min(4).max(128)).default([]),
+});
+export type SkillSigningKeyRotationStatement = z.infer<
+  typeof SkillSigningKeyRotationStatementSchema
+>;
+
+export const SignedSkillKeyRotationSchema = z.object({
+  statement: SkillSigningKeyRotationStatementSchema,
+  signature: SkillManifestSignatureSchema,
+});
+export type SignedSkillKeyRotation = z.infer<typeof SignedSkillKeyRotationSchema>;
+
 export const SkillSigningKeysResponseSchema = z.object({
   keys: z.array(SkillSigningPublicKeySchema),
+  rotation: SignedSkillKeyRotationSchema.nullable().optional(),
 });
 export type SkillSigningKeysResponse = z.infer<typeof SkillSigningKeysResponseSchema>;
 
 export const SkillBundlePayloadSchema = z.object({
   skillId: IdSchema,
-  slug: z.string().min(1),
+  slug: z.string().regex(SKILL_SLUG_REGEX),
   name: z.string().min(1),
   description: z.string(),
   scope: z.enum(['team', 'private']).optional(),
@@ -416,7 +498,7 @@ export type SkillBundleFileDiff = z.infer<typeof SkillBundleFileDiffSchema>;
 
 export const SkillBundleDiffResponseSchema = z.object({
   skillId: IdSchema,
-  slug: z.string().min(1),
+  slug: z.string().regex(SKILL_SLUG_REGEX),
   fromVersion: z.number().int().nonnegative(),
   toVersion: z.number().int().positive(),
   fromBundleHash: z.string().nullable().optional(),
@@ -523,10 +605,10 @@ export function utf8ByteLength(input: string): number {
 }
 
 /**
- * Pure synchronous FIPS 180-4 SHA-256 returning a 64-char lowercase hex string.
- * Works identically in Node.js, Electron renderers, and browsers.
+ * Pure-TS FIPS 180-4 SHA-256 returning a 64-char lowercase hex string.
+ * Used as the universal fallback in browsers and Electron renderers.
  */
-export function sha256Hex(input: string | Uint8Array): string {
+export function sha256HexPureTs(input: string | Uint8Array): string {
   const bytes = typeof input === 'string' ? UTF8_ENCODER.encode(input) : input;
   const byteLen = bytes.byteLength;
   const paddedLen = (((byteLen + 9) + 63) >> 6) << 6;
@@ -618,15 +700,30 @@ export function sha256Hex(input: string | Uint8Array): string {
     .join('');
 }
 
+/**
+ * Synchronous FIPS 180-4 SHA-256 returning a 64-char lowercase hex string.
+ * Delegates to native `node:crypto` on Node.js and falls back to `sha256HexPureTs`
+ * in browsers and Electron renderers.
+ */
+export function sha256Hex(input: string | Uint8Array): string {
+  const nativeCrypto = getNodeCrypto();
+  if (nativeCrypto) {
+    const hash = nativeCrypto.createHash('sha256');
+    return (typeof input === 'string' ? hash.update(input, 'utf8') : hash.update(input)).digest('hex');
+  }
+  return sha256HexPureTs(input);
+}
+
 // ============================================================
 // Path Normalization, Validation & File Classification
 // ============================================================
 
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const CONTROL_CHAR_RE =
+  /[\x00-\x1f\x7f\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]/u;
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
 const WINDOWS_FORBIDDEN_CHAR_RE = /[:*?"<>|]/;
 const WINDOWS_RESERVED_NAME_RE =
-  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+  /^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:\..*)?$/i;
 
 export type BundlePathValidationResult =
   | { ok: true; path: string }
@@ -802,10 +899,20 @@ export function isExtensionAllowedForSkillBundle(
     };
   }
 
+  // Classify container/compose/build scripts (Dockerfile, Containerfile, docker-compose, Makefile, etc.)
+  // as executable/high-risk ('script') rather than benign 'text' so docs_only strips them and review triggers.
+  if (isExecutableBuildFilename(base)) {
+    return {
+      allowed: true,
+      kind: 'script',
+      mimeType: EXTENSION_MIME_MAP[ext] ?? 'text/plain',
+    };
+  }
+
   if (SKILL_BUNDLE_ALLOWED_BASENAMES.has(base)) {
     return {
       allowed: true,
-      kind: base === 'Makefile' ? 'script' : 'text',
+      kind: 'text',
       mimeType: 'text/plain',
     };
   }
@@ -971,19 +1078,20 @@ export function validateSkillBundleManifest(
     }
     const normalizedPath = pathCheck.path;
 
-    const lowerPath = normalizedPath.toLowerCase();
-    const existing = seenLowerPaths.get(lowerPath);
+    // Normalize Unicode to NFC + lowercase so macOS/APFS NFD vs NFC equivalents and case variants collide cleanly
+    const canonicalPath = normalizedPath.normalize('NFC').toLowerCase();
+    const existing = seenLowerPaths.get(canonicalPath);
     if (existing !== undefined) {
       issues.push({
         code: 'duplicate_path',
         path: normalizedPath,
-        message: `Duplicate or case-colliding bundle path "${normalizedPath}" (conflicts with "${existing}")`,
+        message: `Duplicate, Unicode-equivalent, or case-colliding bundle path "${normalizedPath}" (conflicts with "${existing}")`,
       });
     } else {
-      seenLowerPaths.set(lowerPath, normalizedPath);
+      seenLowerPaths.set(canonicalPath, normalizedPath);
     }
 
-    const segments = lowerPath.split('/');
+    const segments = canonicalPath.split('/');
     for (let i = 1; i < segments.length; i += 1) {
       const prefix = segments.slice(0, i).join('/');
       if (!dirPrefixes.has(prefix)) {
@@ -1128,52 +1236,163 @@ export function filterDocsOnlyBundleFiles<
 }
 
 // ============================================================
-// .skillignore Matching (Gitignore-style, pure TypeScript)
+// .skillignore Matching (Gitignore-style, linear Thompson NFA)
 // ============================================================
+
+type GlobNfaStep =
+  | { kind: 'literal'; ch: string }
+  | { kind: 'qmark' }
+  | { kind: 'star' }
+  | { kind: 'globstar' }
+  | { kind: 'split'; target: number };
+
+type GlobMatchMode = 'exact' | 'any_ancestor' | 'strict_ancestor';
+
+interface CompiledGlobMatcher {
+  steps: ReadonlyArray<GlobNfaStep>;
+  test(text: string, mode?: GlobMatchMode): boolean;
+}
 
 interface CompiledIgnoreRule {
   negated: boolean;
   directoryOnly: boolean;
   anchored: boolean;
   hasSlash: boolean;
-  regex: RegExp;
+  matcher: CompiledGlobMatcher;
 }
 
-function escapeRegexChar(ch: string): string {
-  return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function appendGlobstarSlash(steps: GlobNfaStep[]): void {
+  // Collapse redundant adjacent `**/` prefixes
+  const n = steps.length;
+  if (
+    n >= 3 &&
+    steps[n - 3]?.kind === 'split' &&
+    steps[n - 2]?.kind === 'globstar' &&
+    steps[n - 1]?.kind === 'literal' &&
+    (steps[n - 1] as { kind: 'literal'; ch: string }).ch === '/'
+  ) {
+    return;
+  }
+  const splitIdx = steps.length;
+  steps.push({ kind: 'split', target: splitIdx + 3 });
+  steps.push({ kind: 'globstar' });
+  steps.push({ kind: 'literal', ch: '/' });
 }
 
-function globToRegexSource(pattern: string): string {
-  let out = '';
+function compileLinearGlob(pattern: string, prefixDirBoundary: boolean): CompiledGlobMatcher {
+  const steps: GlobNfaStep[] = [];
+  if (prefixDirBoundary) {
+    appendGlobstarSlash(steps);
+  }
+
   let i = 0;
   while (i < pattern.length) {
     const ch = pattern[i]!;
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
-        // Consume consecutive stars
+        const atSegmentStart = i === 0 || pattern[i - 1] === '/';
         while (pattern[i + 1] === '*') i += 1;
-        if (pattern[i + 1] === '/') {
-          out += '(?:.*/)?';
+        if (atSegmentStart && pattern[i + 1] === '/') {
+          appendGlobstarSlash(steps);
           i += 2;
           continue;
         }
-        out += '.*';
+        if (steps[steps.length - 1]?.kind !== 'globstar') {
+          steps.push({ kind: 'globstar' });
+        }
         i += 1;
         continue;
       }
-      out += '[^/]*';
+      if (
+        steps[steps.length - 1]?.kind !== 'star' &&
+        steps[steps.length - 1]?.kind !== 'globstar'
+      ) {
+        steps.push({ kind: 'star' });
+      }
       i += 1;
       continue;
     }
     if (ch === '?') {
-      out += '[^/]';
+      steps.push({ kind: 'qmark' });
       i += 1;
       continue;
     }
-    out += escapeRegexChar(ch);
+    steps.push({ kind: 'literal', ch });
     i += 1;
   }
-  return out;
+
+  const numStates = steps.length + 1;
+  const acceptState = steps.length;
+
+  const closeEpsilon = (states: Uint8Array): void => {
+    // All epsilon transitions strictly increase state index, so one forward pass suffices.
+    for (let s = 0; s < acceptState; s += 1) {
+      if (!states[s]) continue;
+      const step = steps[s]!;
+      if (step.kind === 'split') {
+        states[s + 1] = 1;
+        states[step.target] = 1;
+      } else if (step.kind === 'star' || step.kind === 'globstar') {
+        states[s + 1] = 1;
+      }
+    }
+  };
+
+  const bufA = new Uint8Array(numStates);
+  const bufB = new Uint8Array(numStates);
+
+  return {
+    steps,
+    test(text: string, mode: GlobMatchMode = 'exact'): boolean {
+      let current = bufA;
+      let next = bufB;
+      current.fill(0);
+      current[0] = 1;
+      closeEpsilon(current);
+
+      for (let ti = 0; ti < text.length; ti += 1) {
+        const ch = text[ti]!;
+        // Single-pass ancestor directory check right before consuming a `/` boundary
+        if (ch === '/' && mode !== 'exact' && current[acceptState] === 1) {
+          return true;
+        }
+        next.fill(0);
+        let anyActive = false;
+
+        for (let s = 0; s < acceptState; s += 1) {
+          if (!current[s]) continue;
+          const step = steps[s]!;
+          if (step.kind === 'literal') {
+            if (ch === step.ch) {
+              next[s + 1] = 1;
+              anyActive = true;
+            }
+          } else if (step.kind === 'qmark') {
+            if (ch !== '/') {
+              next[s + 1] = 1;
+              anyActive = true;
+            }
+          } else if (step.kind === 'star') {
+            if (ch !== '/') {
+              next[s] = 1;
+              anyActive = true;
+            }
+          } else if (step.kind === 'globstar') {
+            next[s] = 1;
+            anyActive = true;
+          }
+        }
+
+        if (!anyActive) return false;
+        closeEpsilon(next);
+        const tmp = current;
+        current = next;
+        next = tmp;
+      }
+
+      return mode !== 'strict_ancestor' && current[acceptState] === 1;
+    },
+  };
 }
 
 function compileIgnorePattern(rawLine: string): CompiledIgnoreRule | null {
@@ -1203,18 +1422,14 @@ function compileIgnorePattern(rawLine: string): CompiledIgnoreRule | null {
     line = line.replace(/^\/+/, '');
   }
   const hasSlash = anchored || line.includes('/');
-  const body = globToRegexSource(line);
-
-  const regex = hasSlash
-    ? new RegExp(`^${body}$`)
-    : new RegExp(`(?:^|/)${body}$`);
+  const matcher = compileLinearGlob(line, !hasSlash);
 
   return {
     negated,
     directoryOnly,
     anchored,
     hasSlash,
-    regex,
+    matcher,
   };
 }
 
@@ -1248,26 +1463,18 @@ export function parseSkillIgnore(
       if (rule.directoryOnly && !isDirectory) {
         return false;
       }
-      return rule.regex.test(normalizedPath);
+      return rule.matcher.test(normalizedPath, 'exact');
     }
 
     if (rule.directoryOnly) {
-      // Directory rule matches the directory itself OR any ancestor directory of a file path
-      const parts = normalizedPath.split('/');
-      const limit = isDirectory ? parts.length : parts.length - 1;
-      for (let i = 1; i <= limit; i += 1) {
-        const prefix = parts.slice(0, i).join('/');
-        if (rule.regex.test(prefix)) return true;
-      }
-      return false;
+      // Directory rule matches the directory itself (when isDirectory) OR any strict ancestor directory
+      return rule.matcher.test(
+        normalizedPath,
+        isDirectory ? 'any_ancestor' : 'strict_ancestor',
+      );
     }
-    // Non-directory ignore rule also matches ancestor directories (if dir ignored, contents ignored)
-    const parts = normalizedPath.split('/');
-    for (let i = 1; i <= parts.length; i += 1) {
-      const prefix = parts.slice(0, i).join('/');
-      if (rule.regex.test(prefix)) return true;
-    }
-    return false;
+    // Non-directory ignore rule matches the path itself OR any ancestor directory in a single O(m*n) pass
+    return rule.matcher.test(normalizedPath, 'any_ancestor');
   };
 
   const isHardForbiddenPath = (normalizedPath: string): boolean => {
@@ -1843,6 +2050,7 @@ export interface SkillManifestSigningInput {
   manifestHash: string;
   docsOnly?: boolean;
   generatedAt: string;
+  keysetVersion?: number | null;
   skills: ReadonlyArray<SkillManifestSigningEntryInput>;
 }
 
@@ -1940,6 +2148,7 @@ export function buildSkillManifestSigningPayload(
     manifestHash: input.manifestHash.toLowerCase(),
     docsOnly: Boolean(input.docsOnly),
     generatedAt: input.generatedAt,
+    keysetVersion: input.keysetVersion ?? null,
     skills: canonicalSkills,
   };
 
@@ -1974,10 +2183,16 @@ export function buildSkillBundleSigningPayload(
 
 const BASE64_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const BASE64_DECODE_TABLE = new Int16Array(128).fill(-1);
-for (let i = 0; i < BASE64_ALPHABET.length; i += 1) {
-  BASE64_DECODE_TABLE[BASE64_ALPHABET.charCodeAt(i)] = i;
+
+function buildBase64DecodeTable(): Int16Array {
+  const table = new Int16Array(128).fill(-1);
+  for (let i = 0; i < BASE64_ALPHABET.length; i += 1) {
+    table[BASE64_ALPHABET.charCodeAt(i)] = i;
+  }
+  return table;
 }
+
+const BASE64_DECODE_TABLE = /* @__PURE__ */ buildBase64DecodeTable();
 
 function decodeBase64Strict(b64: string): Uint8Array | null {
   if (!b64 || b64.length % 4 !== 0) return null;
@@ -2005,6 +2220,9 @@ function decodeBase64Strict(b64: string): Uint8Array | null {
     const v3 = pad3 ? 0 : c3 < 128 ? BASE64_DECODE_TABLE[c3]! : -1;
 
     if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return null;
+    // RFC 4648 §3.5: canonical base64 requires unused trailing pad bits to be zero.
+    if (pad2 && (v1 & 0x0f) !== 0) return null;
+    if (pad3 && !pad2 && (v2 & 0x03) !== 0) return null;
 
     const triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
     out[outIdx++] = (triple >>> 16) & 0xff;
@@ -2061,12 +2279,84 @@ export function computeSigningKeyIdFromPublicKeyPem(
   return computeSigningKeyIdFromSpkiDer(der);
 }
 
+/**
+ * Verifies a base64-encoded Ed25519 signature over `payload` using an SPKI PEM public key.
+ * Pure TypeScript (Node + Electron renderer + browser compatible).
+ */
+export function verifyEd25519Signature(
+  publicKeyPem: string,
+  payload: string | Uint8Array,
+  signatureBase64: string,
+): boolean {
+  const spkiDer = decodeSpkiPublicKeyPemToDer(publicKeyPem);
+  if (!spkiDer) return false;
+  const rawPubKey = extractEd25519RawPublicKeyFromSpkiDer(spkiDer);
+  if (!rawPubKey) return false;
+  const sigBytes = decodeBase64Strict(signatureBase64.trim());
+  if (!sigBytes || sigBytes.byteLength !== 64) return false;
+  return verifyEd25519RawSignature(rawPubKey, payload, sigBytes);
+}
+
+/**
+ * Deterministic canonical UTF-8 payload signed by an already-pinned active Ed25519 key
+ * to authorize a keyset rotation or revocation statement.
+ */
+export function buildSigningKeyRotationPayload(
+  statement: SkillSigningKeyRotationStatement,
+): string {
+  const canonicalKeys = [...statement.keys]
+    .map((k) => ({
+      keyId: k.keyId,
+      algorithm: k.algorithm,
+      publicKeyPem: normalizePublicKeyPem(k.publicKeyPem),
+      createdAt: k.createdAt,
+      active: Boolean(k.active),
+    }))
+    .sort((a, b) => compareCodePoint(a.keyId, b.keyId));
+
+  const canonicalRevoked = Array.from(new Set(statement.revokedKeyIds ?? [])).sort(
+    compareCodePoint,
+  );
+
+  const envelope = {
+    teamId: statement.teamId ?? null,
+    keysetVersion: statement.keysetVersion,
+    issuedAt: statement.issuedAt,
+    expiresAt: statement.expiresAt,
+    keys: canonicalKeys,
+    revokedKeyIds: canonicalRevoked,
+  };
+
+  return `${SKILL_SIGNING_KEYSET_PREFIX}\n${JSON.stringify(envelope)}\n`;
+}
+
+export type Ed25519SignatureVerifier = (
+  publicKeyPem: string,
+  payload: string,
+  signatureBase64: string,
+) => boolean;
+
 export interface SigningKeyRotationValidationOptions {
   /**
-   * When true (default), every fetched key's `keyId` must match
+   * Cryptographically signed rotation statement authorizing the new keyset.
+   * REQUIRED whenever `pinnedKeys` is non-empty — plain public-key set overlap is NEVER accepted.
+   */
+  rotation?: SignedSkillKeyRotation | null;
+  /** Expected teamId; when provided, `rotation.statement.teamId` must match exactly. */
+  expectedTeamId?: string;
+  /** Previously accepted `keysetVersion`; rotation must strictly increase (`> previousKeysetVersion`). */
+  previousKeysetVersion?: number;
+  /** Wall-clock reference time (epoch ms or Date) for `issuedAt`/`expiresAt` validation. Defaults to `Date.now()`. */
+  now?: number | Date;
+  /** Maximum allowed future clock skew for `issuedAt` in ms. Defaults to 5 minutes. */
+  maxClockSkewMs?: number;
+  /**
+   * When true (default), every key's `keyId` must match
    * `computeSigningKeyIdFromPublicKeyPem(key.publicKeyPem)` to prevent keyId spoofing.
    */
   verifyDerivedKeyId?: boolean;
+  /** Optional custom Ed25519 verifier (defaults to built-in RFC 8032 pure-TS verifier). */
+  verifySignature?: Ed25519SignatureVerifier;
 }
 
 export interface SigningKeyRotationValidationResult {
@@ -2074,20 +2364,93 @@ export interface SigningKeyRotationValidationResult {
   reason?: string;
   overlappingKeyIds: string[];
   keys: SkillSigningPublicKey[];
+  activeKeys: SkillSigningPublicKey[];
+  revokedKeyIds: string[];
+  verifiedByKeyId?: string;
+  keysetVersion?: number;
+}
+
+const DEFAULT_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+function validateSingleEd25519SigningKey(
+  key: SkillSigningPublicKey,
+  verifyDerivedKeyId: boolean,
+): { ok: true; normPem: string; derivedKeyId: string } | { ok: false; reason: string } {
+  if (!key || typeof key.keyId !== 'string' || !key.keyId.trim()) {
+    return { ok: false, reason: 'Signing key entry is missing a valid keyId' };
+  }
+  if (key.algorithm !== 'ed25519') {
+    return {
+      ok: false,
+      reason: `Unsupported signing key algorithm "${String(key.algorithm)}" for keyId "${key.keyId}"`,
+    };
+  }
+  if (!IsoDateTimeSchema.safeParse(key.createdAt).success) {
+    return {
+      ok: false,
+      reason: `Invalid ISO-8601 createdAt timestamp for keyId "${key.keyId}"`,
+    };
+  }
+  const spkiDer = decodeSpkiPublicKeyPemToDer(key.publicKeyPem);
+  if (!spkiDer || !extractEd25519RawPublicKeyFromSpkiDer(spkiDer)) {
+    return {
+      ok: false,
+      reason: `Malformed Ed25519 SPKI publicKeyPem for keyId "${key.keyId}"`,
+    };
+  }
+  const derivedKeyId = computeSigningKeyIdFromSpkiDer(spkiDer);
+  if (verifyDerivedKeyId && key.keyId !== derivedKeyId) {
+    return {
+      ok: false,
+      reason: `Signing keyId "${key.keyId}" does not match derived SPKI SHA-256 fingerprint "${derivedKeyId}"`,
+    };
+  }
+  return {
+    ok: true,
+    normPem: normalizePublicKeyPem(key.publicKeyPem),
+    derivedKeyId,
+  };
+}
+
+function sameKeyList(
+  a: ReadonlyArray<SkillSigningPublicKey>,
+  b: ReadonlyArray<SkillSigningPublicKey>,
+): boolean {
+  const toCanonicalMap = (
+    keys: ReadonlyArray<SkillSigningPublicKey>,
+  ): Map<string, string> | null => {
+    const map = new Map<string, string>();
+    for (const k of keys) {
+      const norm = `${normalizePublicKeyPem(k.publicKeyPem)}\0${Boolean(k.active)}\0${k.createdAt}`;
+      const existing = map.get(k.keyId);
+      if (existing !== undefined && existing !== norm) {
+        return null;
+      }
+      map.set(k.keyId, norm);
+    }
+    return map;
+  };
+  const mapA = toCanonicalMap(a);
+  const mapB = toCanonicalMap(b);
+  if (!mapA || !mapB || mapA.size !== mapB.size) return false;
+  for (const [id, val] of mapA) {
+    if (mapB.get(id) !== val) return false;
+  }
+  return true;
 }
 
 /**
- * Validates Ed25519 signing key rotation continuity against already-pinned keys.
+ * Cryptographically validates Ed25519 signing key rotation against already-pinned keys.
  *
  * Security invariants enforced:
- * 1. `fetchedKeys` must be non-empty, valid Ed25519 SPKI PEMs, and internally consistent
- *    (no duplicate `keyId` with differing `publicKeyPem`).
- * 2. When `verifyDerivedKeyId` is true (default), every key's `keyId` must equal
- *    `computeSigningKeyIdFromPublicKeyPem(publicKeyPem)`.
- * 3. No fetched key may overwrite an existing pinned `keyId` with a different `publicKeyPem`.
- * 4. When `pinnedKeys` is non-empty, `fetchedKeys` MUST share at least one exact
- *    `(keyId, normalized publicKeyPem)` overlap with `pinnedKeys` — preventing a MITM or
- *    rogue proxy from replacing the trust anchor with an unlinked attacker keypair.
+ * 1. Every key must be a valid RFC 8410 Ed25519 SPKI PEM with derived `keyId === sha256(spkiDer)[0..16]`.
+ * 2. When `pinnedKeys` is non-empty, plain public-key set overlap is NEVER sufficient:
+ *    a `SignedSkillKeyRotation` statement (`options.rotation`) MUST be provided and verified
+ *    using an already-pinned **`active: true`** key's Ed25519 signature over `buildSigningKeyRotationPayload()`.
+ * 3. Enforces `expectedTeamId`, `issuedAt <= now + skew`, `now <= expiresAt`, and strictly
+ *    monotonic `keysetVersion > previousKeysetVersion`.
+ * 4. Rejects any keyId PEM mutation against pinned keys and rejects contradictory active+revoked entries.
+ * 5. Prunes all `revokedKeyIds` from the returned keyset and requires at least one remaining active key.
  */
 export function validateSigningKeyRotation(
   pinnedKeys: ReadonlyArray<SkillSigningPublicKey>,
@@ -2095,124 +2458,434 @@ export function validateSigningKeyRotation(
   options?: SigningKeyRotationValidationOptions,
 ): SigningKeyRotationValidationResult {
   const verifyDerivedKeyId = options?.verifyDerivedKeyId ?? true;
+  const verifySig: Ed25519SignatureVerifier =
+    options?.verifySignature ?? verifyEd25519Signature;
+  const nowMs =
+    options?.now instanceof Date
+      ? options.now.getTime()
+      : typeof options?.now === 'number'
+        ? options.now
+        : Date.now();
+  const maxClockSkewMs = options?.maxClockSkewMs ?? DEFAULT_CLOCK_SKEW_MS;
+
+  const fail = (reason: string): SigningKeyRotationValidationResult => ({
+    ok: false,
+    reason,
+    overlappingKeyIds: [],
+    keys: [],
+    activeKeys: [],
+    revokedKeyIds: [],
+  });
 
   if (!Array.isArray(fetchedKeys) || fetchedKeys.length === 0) {
-    return {
-      ok: false,
-      reason: 'Fetched signing key list is empty',
-      overlappingKeyIds: [],
-      keys: [],
-    };
+    return fail('Fetched signing key list is empty');
   }
 
   const fetchedById = new Map<string, { key: SkillSigningPublicKey; normPem: string }>();
   const dedupedFetched: SkillSigningPublicKey[] = [];
 
   for (const key of fetchedKeys) {
-    if (!key || typeof key.keyId !== 'string' || !key.keyId.trim()) {
-      return {
-        ok: false,
-        reason: 'Fetched signing key entry is missing a valid keyId',
-        overlappingKeyIds: [],
-        keys: [],
-      };
+    const check = validateSingleEd25519SigningKey(key, verifyDerivedKeyId);
+    if (!check.ok) {
+      return fail(check.reason);
     }
-    if (key.algorithm !== 'ed25519') {
-      return {
-        ok: false,
-        reason: `Unsupported signing key algorithm "${String(key.algorithm)}" for keyId "${key.keyId}"`,
-        overlappingKeyIds: [],
-        keys: [],
-      };
-    }
-    const derivedKeyId = computeSigningKeyIdFromPublicKeyPem(key.publicKeyPem);
-    if (!derivedKeyId) {
-      return {
-        ok: false,
-        reason: `Malformed SPKI publicKeyPem for keyId "${key.keyId}"`,
-        overlappingKeyIds: [],
-        keys: [],
-      };
-    }
-    if (verifyDerivedKeyId && key.keyId !== derivedKeyId) {
-      return {
-        ok: false,
-        reason: `Signing keyId "${key.keyId}" does not match derived SPKI SHA-256 fingerprint "${derivedKeyId}"`,
-        overlappingKeyIds: [],
-        keys: [],
-      };
-    }
-
-    const normPem = normalizePublicKeyPem(key.publicKeyPem);
     const prev = fetchedById.get(key.keyId);
     if (prev) {
-      if (prev.normPem !== normPem) {
-        return {
-          ok: false,
-          reason: `Conflicting publicKeyPem entries for duplicate keyId "${key.keyId}"`,
-          overlappingKeyIds: [],
-          keys: [],
-        };
+      if (prev.normPem !== check.normPem) {
+        return fail(`Conflicting publicKeyPem entries for duplicate keyId "${key.keyId}"`);
       }
       continue;
     }
-
-    fetchedById.set(key.keyId, { key, normPem });
-    dedupedFetched.push(key);
+    const normalizedKey: SkillSigningPublicKey = {
+      ...key,
+      publicKeyPem: check.normPem,
+      active: Boolean(key.active),
+    };
+    fetchedById.set(key.keyId, { key: normalizedKey, normPem: check.normPem });
+    dedupedFetched.push(normalizedKey);
   }
 
-  if (pinnedKeys.length === 0) {
+  const hasPinnedKeys = Array.isArray(pinnedKeys) && pinnedKeys.length > 0;
+  const pinnedById = new Map<string, { key: SkillSigningPublicKey; normPem: string }>();
+
+  if (hasPinnedKeys) {
+    for (const pinned of pinnedKeys) {
+      const check = validateSingleEd25519SigningKey(pinned, verifyDerivedKeyId);
+      if (!check.ok) {
+        return fail(`Pinned signing key invalid: ${check.reason}`);
+      }
+      const prev = pinnedById.get(pinned.keyId);
+      if (prev && prev.normPem !== check.normPem) {
+        return fail(`Conflicting pinned keys for keyId "${pinned.keyId}"`);
+      }
+      pinnedById.set(pinned.keyId, {
+        key: { ...pinned, publicKeyPem: check.normPem, active: Boolean(pinned.active) },
+        normPem: check.normPem,
+      });
+    }
+  }
+
+  // Initial trust pin (no prior pinned keys)
+  if (!hasPinnedKeys) {
+    if (options?.rotation) {
+      const parsed = SignedSkillKeyRotationSchema.safeParse(options.rotation);
+      if (!parsed.success) {
+        return fail('Invalid signed rotation statement format on initial key pin');
+      }
+      const { statement, signature } = parsed.data;
+      if (!sameKeyList(dedupedFetched, statement.keys)) {
+        return fail('Fetched signing keys do not match signed rotation statement keys');
+      }
+      if (options.expectedTeamId && statement.teamId !== options.expectedTeamId) {
+        return fail('Signing key rotation teamId mismatch');
+      }
+      const issuedMs = Date.parse(statement.issuedAt);
+      const expiresMs = Date.parse(statement.expiresAt);
+      if (!Number.isFinite(issuedMs) || !Number.isFinite(expiresMs) || expiresMs <= issuedMs) {
+        return fail('Signing key rotation statement has invalid issuedAt/expiresAt bounds');
+      }
+      if (nowMs > expiresMs) {
+        return fail('Signing key rotation statement has expired');
+      }
+      if (issuedMs > nowMs + maxClockSkewMs) {
+        return fail('Signing key rotation statement issuedAt is in the future');
+      }
+      const revokedSet = new Set(statement.revokedKeyIds);
+      for (const k of dedupedFetched) {
+        if (revokedSet.has(k.keyId) && k.active) {
+          return fail(`Revoked keyId "${k.keyId}" cannot simultaneously be marked active`);
+        }
+      }
+      const signerEntry = fetchedById.get(signature.keyId);
+      if (!signerEntry || !signerEntry.key.active || revokedSet.has(signature.keyId)) {
+        return fail(`Initial rotation signer "${signature.keyId}" is not an active unrevoked key`);
+      }
+      const payload = buildSigningKeyRotationPayload(statement);
+      if (!verifySig(signerEntry.normPem, payload, signature.value)) {
+        return fail('Initial rotation statement signature verification failed');
+      }
+      const prunedKeys = dedupedFetched.filter((k) => !revokedSet.has(k.keyId));
+      const activeKeys = prunedKeys.filter((k) => k.active);
+      if (activeKeys.length === 0) {
+        return fail('Signing keyset must retain at least one active unrevoked key');
+      }
+      return {
+        ok: true,
+        overlappingKeyIds: [],
+        keys: prunedKeys,
+        activeKeys,
+        revokedKeyIds: Array.from(revokedSet).sort(compareCodePoint),
+        verifiedByKeyId: signature.keyId,
+        keysetVersion: statement.keysetVersion,
+      };
+    }
+
+    const activeKeys = dedupedFetched.filter((k) => k.active);
+    if (activeKeys.length === 0) {
+      return fail('Initial signing keyset must contain at least one active key');
+    }
     return {
       ok: true,
       overlappingKeyIds: [],
       keys: dedupedFetched,
+      activeKeys,
+      revokedKeyIds: [],
     };
   }
 
-  const pinnedById = new Map<string, string>();
-  for (const pinned of pinnedKeys) {
-    if (!pinned?.keyId || !pinned?.publicKeyPem) continue;
-    pinnedById.set(pinned.keyId, normalizePublicKeyPem(pinned.publicKeyPem));
+  // Rotation / update against existing pinned trust anchors:
+  // ALWAYS require cryptographic proof signed by an already-pinned ACTIVE key.
+  const activePinnedCount = Array.from(pinnedById.values()).filter((p) => p.key.active).length;
+  if (activePinnedCount === 0) {
+    return fail('Signing key rotation rejected: no active pinned signing keys available to authorize rotation');
   }
 
-  if (pinnedById.size === 0) {
-    return {
-      ok: true,
-      overlappingKeyIds: [],
-      keys: dedupedFetched,
-    };
-  }
-
+  // Reject any attempt to mutate the PEM of an existing pinned keyId before signature check
   const overlappingKeyIds: string[] = [];
   for (const [keyId, entry] of fetchedById) {
-    const pinnedPem = pinnedById.get(keyId);
-    if (pinnedPem !== undefined) {
-      if (pinnedPem !== entry.normPem) {
-        return {
-          ok: false,
-          reason: `Signing key rotation rejected: keyId "${keyId}" changed publicKeyPem`,
-          overlappingKeyIds: [],
-          keys: [],
-        };
+    const pinnedEntry = pinnedById.get(keyId);
+    if (pinnedEntry !== undefined) {
+      if (pinnedEntry.normPem !== entry.normPem) {
+        return fail(`Signing key rotation rejected: keyId "${keyId}" changed publicKeyPem`);
       }
       overlappingKeyIds.push(keyId);
     }
   }
 
-  if (overlappingKeyIds.length === 0) {
+  if (!options?.rotation) {
+    return fail(
+      'Signing key rotation rejected: missing cryptographic rotation proof signed by an active pinned key',
+    );
+  }
+
+  const parsedRotation = SignedSkillKeyRotationSchema.safeParse(options.rotation);
+  if (!parsedRotation.success) {
+    return fail('Signing key rotation rejected: malformed rotation statement or signature');
+  }
+
+  const { statement, signature } = parsedRotation.data;
+  if (!sameKeyList(dedupedFetched, statement.keys)) {
+    return fail(
+      'Signing key rotation rejected: fetched keys do not match signed rotation statement keys',
+    );
+  }
+
+  if (options.expectedTeamId && statement.teamId !== options.expectedTeamId) {
+    return fail(
+      `Signing key rotation rejected: expected teamId "${options.expectedTeamId}", received "${statement.teamId ?? ''}"`,
+    );
+  }
+
+  if (
+    options.previousKeysetVersion !== undefined &&
+    statement.keysetVersion <= options.previousKeysetVersion
+  ) {
+    return fail(
+      `Signing key rotation rejected: non-monotonic keysetVersion ${statement.keysetVersion} (previous ${options.previousKeysetVersion})`,
+    );
+  }
+
+  const issuedMs = Date.parse(statement.issuedAt);
+  const expiresMs = Date.parse(statement.expiresAt);
+  if (!Number.isFinite(issuedMs) || !Number.isFinite(expiresMs) || expiresMs <= issuedMs) {
+    return fail('Signing key rotation rejected: invalid issuedAt/expiresAt timestamps');
+  }
+  if (nowMs > expiresMs) {
+    return fail('Signing key rotation rejected: rotation statement has expired');
+  }
+  if (issuedMs > nowMs + maxClockSkewMs) {
+    return fail('Signing key rotation rejected: rotation statement issuedAt is in the future');
+  }
+
+  // Cryptographic authorization: signer MUST be an already-pinned ACTIVE key
+  const pinnedSigner = pinnedById.get(signature.keyId);
+  if (!pinnedSigner) {
+    return fail(
+      `Signing key rotation rejected: signer keyId "${signature.keyId}" is not in pinned trust anchors`,
+    );
+  }
+  if (!pinnedSigner.key.active) {
+    return fail(
+      `Signing key rotation rejected: pinned signer keyId "${signature.keyId}" is inactive/revoked`,
+    );
+  }
+
+  const payload = buildSigningKeyRotationPayload(statement);
+  if (!verifySig(pinnedSigner.normPem, payload, signature.value)) {
+    return fail(
+      `Signing key rotation rejected: invalid Ed25519 signature from pinned keyId "${signature.keyId}"`,
+    );
+  }
+
+  // Revocation pruning: revoked keys cannot remain active and are pruned from the trusted set
+  const revokedSet = new Set(statement.revokedKeyIds);
+  for (const k of dedupedFetched) {
+    if (revokedSet.has(k.keyId) && k.active) {
+      return fail(
+        `Signing key rotation rejected: revoked keyId "${k.keyId}" cannot simultaneously be marked active`,
+      );
+    }
+  }
+
+  const prunedKeys = dedupedFetched.filter((k) => !revokedSet.has(k.keyId));
+  const activeKeys = prunedKeys.filter((k) => k.active);
+  if (activeKeys.length === 0) {
+    return fail(
+      'Signing key rotation rejected: rotated keyset must contain at least one active unrevoked key',
+    );
+  }
+
+  const prunedOverlap = overlappingKeyIds
+    .filter((id) => !revokedSet.has(id))
+    .sort(compareCodePoint);
+
+  return {
+    ok: true,
+    overlappingKeyIds: prunedOverlap,
+    keys: prunedKeys,
+    activeKeys,
+    revokedKeyIds: Array.from(revokedSet).sort(compareCodePoint),
+    verifiedByKeyId: signature.keyId,
+    keysetVersion: statement.keysetVersion,
+  };
+}
+
+export interface VerifySignedSkillPayloadOptions {
+  revokedKeyIds?: ReadonlySet<string>;
+  /** When true (default), only keys with `active === true` are accepted for signature verification. */
+  requireActiveKey?: boolean;
+  verifyDerivedKeyId?: boolean;
+  verifySignature?: Ed25519SignatureVerifier;
+}
+
+export interface VerifySignedSkillPayloadResult {
+  ok: boolean;
+  reason?: string;
+  verifiedByKeyId?: string;
+}
+
+/**
+ * Verifies a canonical skill manifest or bundle payload signature against pinned keys.
+ * Fails closed when `trustedKeys` is non-empty and `signature` is missing, signed by an
+ * inactive/revoked key, or cryptographically invalid.
+ */
+export function verifySignedSkillPayload(
+  payload: string,
+  signature: SkillManifestSignature | null | undefined,
+  trustedKeys: ReadonlyArray<SkillSigningPublicKey>,
+  options?: VerifySignedSkillPayloadOptions,
+): VerifySignedSkillPayloadResult {
+  const requireActiveKey = options?.requireActiveKey ?? true;
+  const verifyDerivedKeyId = options?.verifyDerivedKeyId ?? true;
+  const verifySig: Ed25519SignatureVerifier =
+    options?.verifySignature ?? verifyEd25519Signature;
+
+  if (!Array.isArray(trustedKeys) || trustedKeys.length === 0) {
+    return { ok: false, reason: 'No trusted signing keys configured' };
+  }
+  if (!signature) {
     return {
       ok: false,
-      reason:
-        'Signing key rotation rejected: fetched keys share no matching (keyId, publicKeyPem) continuity with pinned keys',
-      overlappingKeyIds: [],
-      keys: [],
+      reason: 'Missing Ed25519 signature (unsigned downgrade rejected while signing keys are pinned)',
+    };
+  }
+  const parsedSig = SkillManifestSignatureSchema.safeParse(signature);
+  if (!parsedSig.success) {
+    return { ok: false, reason: 'Malformed Ed25519 signature object' };
+  }
+
+  if (options?.revokedKeyIds?.has(parsedSig.data.keyId)) {
+    return {
+      ok: false,
+      reason: `Signing key "${parsedSig.data.keyId}" has been revoked`,
     };
   }
 
-  overlappingKeyIds.sort(compareCodePoint);
-  return {
-    ok: true,
-    overlappingKeyIds,
-    keys: dedupedFetched,
-  };
+  const key = trustedKeys.find((k) => k.keyId === parsedSig.data.keyId);
+  if (!key) {
+    return {
+      ok: false,
+      reason: `Unknown signing keyId "${parsedSig.data.keyId}"`,
+    };
+  }
+  if (requireActiveKey && !key.active) {
+    return {
+      ok: false,
+      reason: `Signing key "${key.keyId}" is inactive`,
+    };
+  }
+
+  const keyCheck = validateSingleEd25519SigningKey(key, verifyDerivedKeyId);
+  if (!keyCheck.ok) {
+    return { ok: false, reason: keyCheck.reason };
+  }
+
+  if (!verifySig(keyCheck.normPem, payload, parsedSig.data.value)) {
+    return {
+      ok: false,
+      reason: `Ed25519 signature verification failed for keyId "${key.keyId}"`,
+    };
+  }
+
+  return { ok: true, verifiedByKeyId: key.keyId };
+}
+
+export interface ManifestFreshnessState {
+  lastGeneratedAt?: string | null;
+  lastManifestHash?: string | null;
+  lastKeysetVersion?: number | null;
+}
+
+export interface ManifestFreshnessOptions {
+  now?: number | Date;
+  maxFutureSkewMs?: number;
+}
+
+export interface ManifestFreshnessResult {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Enforces monotonic manifest freshness and rollback protection across sync cycles:
+ * rejects unparseable timestamps, far-future timestamps, timestamp rollback,
+ * conflicting hashes at an identical timestamp, and keysetVersion rollback.
+ */
+export function validateManifestFreshness(
+  manifest: {
+    generatedAt: string;
+    manifestHash?: string | null;
+    keysetVersion?: number | null;
+  },
+  previous: ManifestFreshnessState | null | undefined,
+  options?: ManifestFreshnessOptions,
+): ManifestFreshnessResult {
+  const nowMs =
+    options?.now instanceof Date
+      ? options.now.getTime()
+      : typeof options?.now === 'number'
+        ? options.now
+        : Date.now();
+  const maxFutureSkewMs = options?.maxFutureSkewMs ?? DEFAULT_CLOCK_SKEW_MS;
+
+  const currentMs = Date.parse(manifest.generatedAt);
+  if (!Number.isFinite(currentMs)) {
+    return { ok: false, reason: 'Manifest generatedAt is not a valid ISO-8601 timestamp' };
+  }
+  if (currentMs > nowMs + maxFutureSkewMs) {
+    return { ok: false, reason: 'Manifest generatedAt is unreasonably far in the future' };
+  }
+
+  if (previous?.lastGeneratedAt) {
+    const prevMs = Date.parse(previous.lastGeneratedAt);
+    if (Number.isFinite(prevMs)) {
+      if (currentMs < prevMs) {
+        return {
+          ok: false,
+          reason: `Manifest rollback rejected: generatedAt (${manifest.generatedAt}) predates last applied (${previous.lastGeneratedAt})`,
+        };
+      }
+      if (
+        currentMs === prevMs &&
+        manifest.manifestHash &&
+        previous.lastManifestHash &&
+        manifest.manifestHash.toLowerCase() !== previous.lastManifestHash.toLowerCase()
+      ) {
+        return {
+          ok: false,
+          reason: 'Manifest replay/equivocation rejected: manifestHash changed at identical generatedAt',
+        };
+      }
+    }
+  }
+
+  if (typeof previous?.lastKeysetVersion === 'number') {
+    if (
+      typeof manifest.keysetVersion !== 'number' ||
+      !Number.isInteger(manifest.keysetVersion) ||
+      manifest.keysetVersion < 1
+    ) {
+      return {
+        ok: false,
+        reason: `Manifest keysetVersion is required once pinned (previous ${previous.lastKeysetVersion})`,
+      };
+    }
+    if (manifest.keysetVersion < previous.lastKeysetVersion) {
+      return {
+        ok: false,
+        reason: `Manifest keysetVersion rollback rejected (${manifest.keysetVersion} < ${previous.lastKeysetVersion})`,
+      };
+    }
+  } else if (
+    manifest.keysetVersion !== undefined &&
+    manifest.keysetVersion !== null &&
+    (!Number.isInteger(manifest.keysetVersion) || manifest.keysetVersion < 1)
+  ) {
+    return {
+      ok: false,
+      reason: 'Manifest keysetVersion must be a positive integer',
+    };
+  }
+
+  return { ok: true };
 }

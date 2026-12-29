@@ -23,10 +23,12 @@ export interface HireModalProps {
 export function HireModal({ onClose, initialMode, onQuickHired, onInterview, onReview, onRehired, interview }: HireModalProps) {
   const { intlLocale } = useLanguage()
   const store = useIIParkStore()
-  const hud = useIIParkState(s => s.hud)
-  const secretary = hud?.secretary.name ?? '林汐'
-  const retired = hud?.roster.filter(member => member.retired) ?? []
-  const people = hud ? [hud.secretary, ...hud.roster] : []
+  const secretaryObj = useIIParkState(s => s.hud?.secretary)
+  const roster = useIIParkState(s => s.hud?.roster)
+  const soundEnabled = useIIParkState(s => s.hud?.config.ui.soundEnabled ?? true)
+  const secretary = secretaryObj?.name ?? '林汐'
+  const retired = roster?.filter(member => member.retired) ?? []
+  const people = secretaryObj && roster ? [secretaryObj, ...roster] : []
   const [candidate, setCandidate] = useState(() => initialMode === 'quick' ? quickCandidate(people) : undefined)
   const [custom, setCustom] = useState(false)
   const preview = useRef<HTMLDivElement>(null)
@@ -62,7 +64,7 @@ export function HireModal({ onClose, initialMode, onQuickHired, onInterview, onR
     try {
       const result = await store.command({ action: 'confirm_quick_hire', candidate })
       if (!result.botId) throw new Error()
-      playIIParkCue('hire', hud?.config.ui.soundEnabled ?? true)
+      playIIParkCue('hire', soundEnabled)
       onQuickHired(candidate.name)
     } catch (err) {
       confirming.current = false
@@ -78,7 +80,7 @@ export function HireModal({ onClose, initialMode, onQuickHired, onInterview, onR
     try {
       if (rehireId) {
         await store.command({ action: 'rehire', botId: rehireId })
-        playIIParkCue('hire', hud?.config.ui.soundEnabled ?? true)
+        playIIParkCue('hire', soundEnabled)
         onRehired(rehireId)
       } else {
         const result = await store.command({ action: 'recruit', request: request.trim() })

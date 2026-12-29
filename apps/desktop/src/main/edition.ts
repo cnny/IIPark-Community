@@ -1,8 +1,13 @@
 import path from 'node:path'
+import type { CustomScheme } from 'electron'
 
 export const productName = 'IIPark Community'
 export const profileDirectory = '.iipark-community'
 export const profileVariable = 'IIPARK_COMMUNITY_DATA_DIR'
+
+export function editionPrivilegedSchemes(): CustomScheme[] {
+  return []
+}
 
 export function selectProfile(home: string, env: NodeJS.ProcessEnv,
   within: (file: string, root: string) => boolean, unsafe: string) {

@@ -172,13 +172,15 @@ export async function getSessionWorkspaceChanges(session: GitWorkspace | null, b
     return { isGitRepo: false, branch: null, changes: (session?.changedFiles ?? []).map(file => ({ ...file, area: 'working' })) }
   }
   const root = rootOf(session)
-  const status = await getStatus(root)
-  const [remote] = await Promise.all([
-    remoteInfo(root),
+  const [status, remote] = await Promise.all([
+    getStatus(root),
+    remoteInfo(root)
+  ])
+  Object.assign(status.repository!, remote)
+  await Promise.all([
     branchChanges(root, status, base),
     base !== undefined && localStats(root, status.changes)
   ])
-  Object.assign(status.repository!, remote)
   return status
 }
 
@@ -306,17 +308,39 @@ export async function commitSelection(session: GitWorkspace | null, input: GitCo
   }
 }
 
+const UNSAFE_GIT_BRANCH_CHAR_RE = /[\u0000-\u001f\u007f\s~^:?*[\\]/
+
+/**
+ * Validates that a Git branch name is safe to pass to `git` and `gh` CLI commands,
+ * rejecting leading `-` option injection (e.g. `--web`, `-R=attacker/repo`) as well
+ * as control characters, whitespace, and malformed Git ref syntax.
+ */
+export function isSafeGitBranchRef(branch: unknown): branch is string {
+  if (typeof branch !== 'string') return false
+  if (branch.length === 0 || branch.length > 255) return false
+  if (branch.startsWith('-') || branch === '@') return false
+  if (branch.startsWith('/') || branch.endsWith('/') || branch.startsWith('.') || branch.endsWith('.')) return false
+  if (UNSAFE_GIT_BRANCH_CHAR_RE.test(branch)) return false
+  if (branch.includes('..') || branch.includes('//') || branch.includes('@{')) return false
+  for (const segment of branch.split('/')) {
+    if (!segment || segment.startsWith('.') || segment.endsWith('.lock')) return false
+  }
+  return true
+}
+
 export async function gitRemote(session: GitWorkspace | null, input: ReviewRemoteInput): Promise<ReviewRemoteResult> {
+  if (!isSafeGitBranchRef(input.branch)) throw stale()
   const root = rootOf(session)
   const [status, remote] = await Promise.all([getStatus(root), remoteInfo(root)])
-  if (!status.branch || status.branch !== input.branch || !status.repository?.head || status.repository.head !== input.head ||
+  if (!status.branch || !isSafeGitBranchRef(status.branch) || status.branch !== input.branch ||
+    !status.repository?.head || status.repository.head !== input.head ||
     !remote.pushTarget || remote.pushTarget !== input.target) throw stale()
   if (input.action === 'push') {
     if (session?.primaryAccess === 'read') throw uiError('readOnly', new Error('Read-only workspace'))
     await git(root, ['push', 'origin', input.head + ':refs/heads/' + input.branch])
     return {}
   }
-  if (input.action !== 'checks' || !remote.github) throw stale()
+  if (input.action !== 'checks' || !remote.github || remote.github.startsWith('-')) throw stale()
   const data = JSON.parse(await git(root, [
     'pr', 'view', input.branch, '--repo', remote.github, '--json', 'url,state,reviewDecision,statusCheckRollup,latestReviews'
   ], { gh: true }))

@@ -17,7 +17,7 @@ export function stageSeats(_background: Background, _ids: string[], _host?: stri
 export function stageLayout(_count: number) {
   return {
     viewProps: {}, style: { '--seat-scale': 1 }, allowZoom: true, maskTable: true,
-    bubbleNudge: (_x: number) => 0
+    bubbleNudge: (_x: number, _y: number) => 0
   }
 }
 

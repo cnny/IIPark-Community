@@ -10,7 +10,7 @@ const help = `iipark browser <command> [--page <id>]
   scroll --direction up|down [--amount <pixels>]
   get --property title|url|text [--element @e1]
   back  |  forward  |  reload
-  screenshot [--path <new-file.png>]
+  screenshot [--path <new-file.jpg>]
   help`
 
 const methods = {
@@ -80,13 +80,26 @@ async function main(args) {
   if (method === 'get' && !['title', 'url', 'text'].includes(params.property)) {
     throw new Error('--property 支持 title、url 或 text')
   }
+  if (method === 'screenshot' && path && /\.png$/i.test(path)) {
+    params.format = 'png'
+  }
   const result = await request(method, params)
   if (method === 'screenshot') {
     const { writeFile } = await import('node:fs/promises')
     const { resolve } = await import('node:path')
     const { tmpdir } = await import('node:os')
     const { randomUUID } = await import('node:crypto')
-    const file = path ? resolve(path) : resolve(tmpdir(), 'iipark-' + randomUUID() + '.png')
+    const isPng = result?.mimeType === 'image/png'
+    const ext = isPng ? '.png' : '.jpg'
+    let targetPath = path
+    if (targetPath) {
+      if (!isPng && /\.png$/i.test(targetPath)) {
+        targetPath = targetPath.replace(/\.png$/i, '.jpg')
+      } else if (isPng && /\.jpe?g$/i.test(targetPath)) {
+        targetPath = targetPath.replace(/\.jpe?g$/i, '.png')
+      }
+    }
+    const file = targetPath ? resolve(targetPath) : resolve(tmpdir(), 'iipark-' + randomUUID() + ext)
     if (!result?.image) throw new Error('未收到网页截图')
     await writeFile(file, Buffer.from(result.image, 'base64'), { flag: 'wx', mode: 0o600 })
     console.log(file)

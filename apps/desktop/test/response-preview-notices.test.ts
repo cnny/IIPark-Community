@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import fs, { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
+import fs, { mkdir, mkdtemp, realpath, rm, truncate, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -218,7 +218,7 @@ test('workspace panel detects file changes after validation and leaves identical
   const previous = getMainLocale()
   t.after(() => { setMainLocale(previous) })
   setMainLocale('en')
-  const dir = await mkdtemp(join(tmpdir(), 'panel-notices-'))
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'panel-notices-')))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const engine = { panelProjectRoot: () => dir } as unknown as LocalAgentEngine
   const panel = desktopBridge(engine, { spaceManager: { getActiveSpaceKey: () => 'personal' },

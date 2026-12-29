@@ -3,7 +3,7 @@ import { ChevronRight, File, FolderOpen, GitBranch, GitPullRequest, History, Max
 import { useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { WorkspaceChangesResult } from '../../shared/types.js'
 import type { WorkspaceRoot, WorkspaceScope } from '../../shared/workspace-panel.js'
-import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { ipcError, subscribeWorkSession, useLocalizedError } from '../state/useLocalizedError.js'
 import { IIParkSelect } from './IIParkSelect.js'
 import { WorkspaceContext, useWorkspacePanel, type ComposerReference, type WorkspaceRequest, type WorkspaceTab } from './workspaceContext.js'
 import { WorkspaceFiles } from './WorkspaceFiles.js'
@@ -35,10 +35,17 @@ export function WorkspaceHost({ scope, children, compose, dispatch }: {
 
 export function ItemScope({ sessionId, itemId, children }: { sessionId?: string; itemId?: string; children: ReactNode }) {
   const panel = useWorkspacePanel()
-  if (!panel || !sessionId || !itemId) return <>{children}</>
-  return <WorkspaceContext.Provider value={{ ...panel, openFile: (path, line, owner) => panel.open({
-    scope: { sessionId, workItemId: itemId }, tab: 'files', file: { path, line, sessionId: owner }
-  }) }}>{children}</WorkspaceContext.Provider>
+  const value = useMemo(() => {
+    if (!panel || !sessionId || !itemId) return null
+    return {
+      ...panel,
+      openFile: (path: string, line?: number, owner?: string) => panel.open({
+        scope: { sessionId, workItemId: itemId }, tab: 'files', file: { path, line, sessionId: owner }
+      })
+    }
+  }, [panel, sessionId, itemId])
+  if (!value) return <>{children}</>
+  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>
 }
 
 export function WorkspaceButton({ scope, tab = 'files', label, compact = false }: {
@@ -61,19 +68,58 @@ export function WorkspaceButton({ scope, tab = 'files', label, compact = false }
   </button>
 }
 
+const itemRootsCache = new Map<string, WorkspaceRoot[]>()
+const MAX_ITEM_ROOTS_CACHE = 128
+
 /** Only this item's execution references are relevant, even if multiple items share one chat. */
 export function ItemFiles({ sessionId, workItemId, version }: { sessionId: string; workItemId: string; version: number }) {
   const { t, intlLocale } = useLanguage()
   const panel = useWorkspacePanel()
-  const [roots, setRoots] = useState<WorkspaceRoot[]>([])
-  const scope = { sessionId, workItemId }
+  const cacheKey = `${sessionId}:${workItemId}:${version}`
+  const [roots, setRoots] = useState<WorkspaceRoot[]>(() => itemRootsCache.get(cacheKey) ?? [])
+  const [visible, setVisible] = useState(() => itemRootsCache.has(cacheKey) || typeof IntersectionObserver === 'undefined')
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const scope = useMemo(() => ({ sessionId, workItemId }), [sessionId, workItemId])
+
   useEffect(() => {
+    if (visible) return
+    const node = anchorRef.current
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '200px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible) return
+    const cached = itemRootsCache.get(cacheKey)
+    if (cached) {
+      setRoots(cached)
+      return
+    }
     let live = true
     if (window.iipark?.panel) void window.iipark.panel.roots({ sessionId, workItemId })
-      .then(items => { if (live) setRoots(items) }, () => { if (live) setRoots([]) })
+      .then(items => {
+        if (itemRootsCache.size >= MAX_ITEM_ROOTS_CACHE) {
+          const oldest = itemRootsCache.keys().next().value
+          if (oldest !== undefined) itemRootsCache.delete(oldest)
+        }
+        itemRootsCache.set(cacheKey, items)
+        if (live) setRoots(items)
+      }, () => { if (live) setRoots([]) })
     return () => { live = false }
-  }, [sessionId, workItemId, version])
-  if (!panel || !roots.some(root => root.related.length || root.isolated || root.outputs?.length)) return null
+  }, [visible, cacheKey, sessionId, workItemId, version])
+  if (!panel) return null
+  if (!visible) return <div ref={anchorRef} className="ws-delivery-sentinel" aria-hidden="true" />
+  if (!roots.some(root => root.related.length || root.isolated || root.outputs?.length)) return null
   const outputs = roots.flatMap(root => (root.outputs ?? []).map(path => ({ path, root })))
   const count = roots.reduce((sum, root) => sum + root.related.length, 0)
   return <div className="ws-delivery">
@@ -151,7 +197,7 @@ function Panel({ scope, request, cite, dispatch, close, onView }: {
   }, [scope.sessionId, scope.projectId, scope.workItemId, scope.robotId, revision])
   useEffect(() => {
     if (!scope.sessionId) return
-    return window.iipark.sessions.onEvent(event => {
+    return subscribeWorkSession(event => {
       if (event.type === 'session_config_updated' && event.sessionId === scope.sessionId && event.permissionMode === 'full_auto') {
         setRevision(n => n + 1)
       }

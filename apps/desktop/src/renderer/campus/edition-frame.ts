@@ -13,11 +13,12 @@ type Interactions = {
   reset(scene: object): void
   visit(scope: string, actor: 'employee' | 'boss', point: Point, entered: boolean): void
   end(): void
-  hit(x: number, y: number): string | undefined
+  hit(x: number, y: number, isOccluded?: (hit: { key: string; scope: string; entryId?: string; origin: Point }) => boolean): string | undefined
   entryOf(key: string): string | undefined
   scopeOf(key: string): string | undefined
   hover(key?: string): void
   click(key: string): void
+  dispose?(): void
 }
 
 export function sceneBounds(_view: View) {
@@ -37,7 +38,7 @@ export class CharacterStage {
 }
 export function createAnimation(): {
   builder: { draw(ctx: CanvasRenderingContext2D): void }
-  cache: { beginFrame(): void }
+  cache: { beginFrame(): void; clear(): void; readonly cachedPixels: number }
   cadence: { sample(ms: number): number; painted(duration: number): void }
 } | undefined { return undefined }
 
@@ -73,3 +74,34 @@ export function drawPublicLayer(_ctx: CanvasRenderingContext2D, _next: ReturnTyp
 
 export function drawRoomFloor(_ctx: CanvasRenderingContext2D, _office: boolean, _floor: undefined,
   _frame: object, _roomId: string) {}
+
+export function isSurfaceCurrent(_surface: WalkSurface | undefined): boolean { return true }
+export function isRulesResetError(_error: unknown): boolean { return false }
+export function clearEditionCaches() {}
+
+export function drawDecorationSite(
+  _ctx: CanvasRenderingContext2D,
+  _view: View,
+  _pod: import('./edition-scene.js').SceneryPoint,
+  _frame: object,
+  _stage: number,
+  _options: object
+) { return false }
+
+export function pickWorldPlace(_view: View, _cell: CampusCell | undefined, _selectedRoomId?: string): { type: 'place'; id: string } | undefined {
+  return undefined
+}
+
+export function isInsideSpaceFloor(_view: View, _cell: CampusCell | undefined, _selectedRoomId?: string): boolean {
+  return false
+}
+
+export function hasCustomRoomFurniture(_view: View, _roomId: string): boolean {
+  return false
+}
+
+export function createArtOcclusionPredicate(
+  _view: View, _x: number, _y: number, _selectedRoomId?: string
+): ((hit: { key: string; scope: string; entryId?: string; origin: Point }) => boolean) | undefined {
+  return undefined
+}

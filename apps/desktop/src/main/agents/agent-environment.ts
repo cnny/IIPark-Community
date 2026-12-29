@@ -21,13 +21,15 @@ export function mergeSearchPaths(
     '/usr/local/bin'
   ]
   const rawCombined = [
-    extraPath ?? '',
     loginShellPath ?? '',
     commonBins.join(delimiter),
     ...(process.platform === 'win32'
       ? [path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'), process.env.SystemRoot,
           path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs'), path.join(homeDir, 'AppData', 'Roaming', 'npm')]
-      : ['/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+      : ['/usr/bin', '/bin', '/usr/sbin', '/sbin']),
+    // Always append user-configured extraPath AFTER trusted system directories so
+    // custom PATH entries cannot shadow core OS or system toolchain executables.
+    extraPath ?? ''
   ]
     .filter(Boolean)
     .join(delimiter)

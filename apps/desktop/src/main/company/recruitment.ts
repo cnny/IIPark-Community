@@ -50,10 +50,21 @@ const candidateSchema = profileSchema.extend({
 })
 const personaInstructions = 'persona = {"age":integer 18–99,"gender":"male"|"female"|"nonbinary","personality":"1–100 characters including a concrete collaboration habit"}. title is a short job title (1–24 characters), purpose is an enduring professional specialty (1–1000 characters).'
 
-async function secretaryTurn(deps: SecretaryDeps, selection: AgentModelSelection | undefined,
-  lane: string, signal: AbortSignal, instructions: string, data: object) {
+async function secretaryTurn(
+  deps: SecretaryDeps,
+  explicitSelection: AgentModelSelection | undefined,
+  fallbackSelection: AgentModelSelection | undefined,
+  lane: string,
+  signal: AbortSignal,
+  instructions: string,
+  data: object
+) {
+  const selection = explicitSelection ?? fallbackSelection
+  const hasPinnedModel = typeof explicitSelection?.modelId === 'string' && explicitSelection.modelId.trim().length > 0
   const result = await deps.runFastUtilityTurn({
-    spaceKey: deps.spaceKey, preferredAgentType: selection?.agentType, modelId: selection?.modelId,
+    spaceKey: deps.spaceKey,
+    preferredAgentType: selection?.agentType,
+    modelId: hasPinnedModel ? explicitSelection!.modelId : undefined,
     serviceTier: selection?.serviceTier,
     systemContext: [
       'You are the company secretary. Return one strictly valid JSON object, no Markdown. Use single-line strings.',
@@ -62,7 +73,13 @@ async function secretaryTurn(deps: SecretaryDeps, selection: AgentModelSelection
       instructions
     ].join('\n'),
     prompt: JSON.stringify(data),
-    review: { reasoningEffort: selection?.reasoningEffort ?? null, signal, lane, conversation: false }
+    review: {
+      reasoningEffort: explicitSelection?.reasoningEffort ?? null,
+      ...(!hasPinnedModel ? { useFastModel: true } : {}),
+      signal,
+      lane,
+      conversation: false
+    }
   })
   if (!result.ok) throw result.error ? utilityError(result) : uiError('candidate', new Error('秘书暂时无法生成员工资料。'))
   return extractJsonObject(result.text)
@@ -70,7 +87,10 @@ async function secretaryTurn(deps: SecretaryDeps, selection: AgentModelSelection
 
 export async function completeQuickProfile(deps: SecretaryDeps, employee: EmployeeProfile, task: string, signal: AbortSignal) {
   const secretary = await deps.getSecretaryProfile()
-  const data = await secretaryTurn(deps, secretary.config ?? deps.getDefaultSelection?.(),
+  const data = await secretaryTurn(
+    deps,
+    secretary.config ?? undefined,
+    deps.getDefaultSelection?.(),
     'secretary-profile:' + employee.botId, signal,
     'Based on the first assignment, design a fictional employee profile. Return {title,purpose,persona}. ' +
     personaInstructions + ' If this is only casual conversation without an assignment, return {"assigned":false}.',
@@ -84,10 +104,12 @@ export async function screenCandidate(deps: SecretaryDeps, threadId: string, pla
   const active = (await deps.listRoster()).filter(p => !p.retired)
   const secretary = await deps.getSecretaryProfile()
   const avatar = randomAvatar([secretary.avatar])
-  const model = selection ?? secretary.config ?? deps.getDefaultSelection?.()
+  const explicitSelection = selection ?? secretary.config ?? undefined
+  const fallbackSelection = deps.getDefaultSelection?.()
+  const model = explicitSelection ?? fallbackSelection
   let proposal = plan.proposal
   if (!proposal) {
-    const result = await secretaryTurn(deps, model, 'secretary-candidate:' + threadId, signal, [
+    const result = await secretaryTurn(deps, explicitSelection, fallbackSelection, 'secretary-candidate:' + threadId, signal, [
       'Screen one new fictional candidate matching the hiring brief. Honor explicit character traits. Choose a distinct name.',
       'Return {name,title,purpose,persona,soulSeed:[{text}],reason,introduction' + (deps.designCandidate ? '' : ',avatar') + '}.',
       personaInstructions,

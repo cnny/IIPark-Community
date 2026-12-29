@@ -36,9 +36,8 @@ export function AudienceModal({
 }: AudienceModalProps) {
   const { t, locale, intlLocale, dir } = useLanguage()
   const store = useIIParkStore()
-  const hud = useIIParkState(s => s.hud)
-  const queue = hud?.queue ?? []
-  const roster = hud?.roster ?? []
+  const queue = useIIParkState(s => s.hud?.queue) ?? []
+  const roster = useIIParkState(s => s.hud?.roster) ?? []
   const [receipt, setReceipt] = useState<{ id: string; text: (translate: Translate) => string }>()
   const [error, setError] = useLocalizedError()
   const [submittingId, setSubmittingId] = useState<string>()

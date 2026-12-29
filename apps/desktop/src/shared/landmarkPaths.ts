@@ -66,6 +66,8 @@ export interface LandmarkPaths {
   edges: Map<string, { u: number; v: number; points: Point[] }[]>
   roadStops: Point[][]
   blocked: Set<string>
+  /** Vacant plots reachable only from a right-facing (v-edge) entrance. */
+  rightOnlyPlots?: Set<string>
   unreachable: string[]
   /** Reachable corners and intermediate approaches for each plot. */
   entries: Pick<Corner, 'points' | 'distance'>[][][]
@@ -73,6 +75,11 @@ export interface LandmarkPaths {
 
 const step = 74
 const half = step / 2
+const GATE_GRID_U = 0
+const GATE_GRID_V = 2
+const OFFICE_GRID_U = 0
+const OFFICE_GRID_V = 1
+export const STUDIO_DOOR_OFFSET = 12
 export const OFFICE_JUNCTION: Point = [-half, 26]
 export const GATE_JUNCTION: Point = [-half, step + half]
 export const GATE = { u: -97, v: GATE_JUNCTION[1] } as const
@@ -226,18 +233,52 @@ export function buildLandmarkPaths(
   // The gate serves arrivals. Ordinary meetings, visits and strolls keep their
   // office-side origin. Solve both over the same edges, inclines and streets.
   function routeFrom(start: Corner, origin: Point) {
-    const queue = new Set<Corner>()
+    type HeapEntry = { corner: Corner; distance: number; seq: number }
+    const heap: HeapEntry[] = []
+    let seq = 0
+    const before = (a: HeapEntry, b: HeapEntry) =>
+      a.distance !== b.distance ? a.distance < b.distance : a.seq < b.seq
+    const pushHeap = (corner: Corner, distance: number) => {
+      let i = heap.length
+      heap.push({ corner, distance, seq: seq++ })
+      while (i > 0) {
+        const parent = (i - 1) >> 1
+        if (!before(heap[i], heap[parent])) break
+        ;[heap[i], heap[parent]] = [heap[parent], heap[i]]
+        i = parent
+      }
+    }
+    const popHeap = (): HeapEntry => {
+      const top = heap[0]
+      const last = heap.pop()!
+      if (heap.length > 0) {
+        heap[0] = last
+        let i = 0
+        for (;;) {
+          const left = (i << 1) + 1
+          const right = left + 1
+          let best = i
+          if (left < heap.length && before(heap[left], heap[best])) best = left
+          if (right < heap.length && before(heap[right], heap[best])) best = right
+          if (best === i) break
+          ;[heap[i], heap[best]] = [heap[best], heap[i]]
+          i = best
+        }
+      }
+      return top
+    }
+
     const reached: Corner[] = []
     const office = origin === OFFICE_JUNCTION
     if (!start.closed) {
       start.distance = start.v - origin[1]
       start.points = office ? [origin, [start.u, start.v]] : [origin]
-      queue.add(start)
+      pushHeap(start, start.distance)
     }
-    while (queue.size) {
-      let current = queue.values().next().value!
-      for (const candidate of queue) if (candidate.distance < current.distance) current = candidate
-      queue.delete(current)
+    while (heap.length) {
+      const entry = popHeap()
+      const current = entry.corner
+      if (entry.distance > current.distance) continue
       reached.push(current)
       if (current === officeRear) continue
       for (const next of current.neighbors) {
@@ -250,7 +291,7 @@ export function buildLandmarkPaths(
         if (cost >= next.distance) continue
         next.distance = cost
         next.points = [...current.points, [next.u, next.v]]
-        queue.add(next)
+        pushHeap(next, cost)
       }
     }
     const approach: Approach = (a, b, u, v) => {
@@ -273,22 +314,20 @@ export function buildLandmarkPaths(
     const right = room.facing === 'right'
     const a = grid[u][v]
     const b = right ? grid[u + 1][v] : grid[u][v + 1]
-    let points: Point[]
     if (room.kind === 'boss') {
-      // The office can extend over its own landing. Preserve its turn
-      // around b unless a wall closes the corner and forces a detour.
+      // The boss office entrance sits on the v+1 edge (left) or u+1 edge (right):
+      // always validate and route along the actual entrance edge b <-> grid[u+1][v+1].
       const landing: Point = right ? [b.u, v * step + OFFICE_AISLE_U] : [u * step + OFFICE_AISLE_U, b.v]
-      points = b.closed ? approach(b, grid[u + 1][v + 1], ...landing)
-        : a.neighbors.includes(b) && b.points.length ? [...b.points, landing] : []
-    } else {
-      points = right ? approach(a, b, u * step + 12, a.v) : approach(a, b, a.u, v * step + 12)
+      return approach(b, grid[u + 1][v + 1], ...landing)
     }
-    return points
+    return right
+      ? approach(a, b, u * step + STUDIO_DOOR_OFFSET, a.v)
+      : approach(a, b, a.u, v * step + STUDIO_DOOR_OFFSET)
   }
 
   const arrivals = new Map<string, Point[]>()
-  const gate = grid[0][2]
-  if (!gate.closed) {
+  const gate = size >= GATE_GRID_V ? grid[GATE_GRID_U][GATE_GRID_V] : undefined
+  if (gate && !gate.closed) {
     const trips = routeFrom(gate, GATE_JUNCTION)
     for (const room of rooms) {
       if (room.kind === 'service') continue
@@ -301,21 +340,32 @@ export function buildLandmarkPaths(
       corner.points = []
     }
   }
-  const { approach } = routeFrom(grid[0][1], OFFICE_JUNCTION)
+  const officeStart = size >= OFFICE_GRID_V ? grid[OFFICE_GRID_U][OFFICE_GRID_V] : grid[0][0]
+  const { approach } = routeFrom(officeStart, OFFICE_JUNCTION)
   const road = paving()
   const roadStops = streetStops(streets, approach, road)
   road.segment(GATE_JUNCTION, OFFICE_JUNCTION)
   for (const points of arrivals.values()) road.route(points)
   const approaches: LandmarkPaths['approaches'] = new Map()
   const blocked = new Set<string>()
+  const rightOnlyPlots = new Set<string>()
   for (let u = 0; u < size; u++) {
     for (let v = 0; v < size; v++) {
       const key = u + ',' + v
       if (owner.has(key)) continue
       const corner = grid[u][v]
-      const points = approach(corner, grid[u][v + 1], corner.u, v * step + 12)
-      if (!points.length) blocked.add(key)
-      else approaches.set(key, points)
+      const leftPoints = approach(corner, grid[u][v + 1], corner.u, v * step + STUDIO_DOOR_OFFSET)
+      if (leftPoints.length) {
+        approaches.set(key, leftPoints)
+        continue
+      }
+      const rightPoints = approach(corner, grid[u + 1][v], u * step + STUDIO_DOOR_OFFSET, corner.v)
+      if (rightPoints.length) {
+        approaches.set(key, rightPoints)
+        rightOnlyPlots.add(key)
+      } else {
+        blocked.add(key)
+      }
     }
   }
   const unreachable: string[] = []
@@ -351,5 +401,5 @@ export function buildLandmarkPaths(
     edges.set(roomId, stops)
     if (!stops.length) unreachable.push(roomId)
   }
-  return resolveEntrances(landmarks, { surface, approaches, arrivals, destinations, blocked, unreachable, edges, roadStops, aisles: road.aisles(), entries })
+  return resolveEntrances(landmarks, { surface, approaches, arrivals, destinations, blocked, rightOnlyPlots, unreachable, edges, roadStops, aisles: road.aisles(), entries })
 }

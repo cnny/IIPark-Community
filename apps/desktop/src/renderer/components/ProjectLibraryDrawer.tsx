@@ -6,36 +6,102 @@ import {
   Check, ExternalLink, FileText, Folder, FolderOpen, FolderPlus, Folders, GitBranch, LocateFixed,
   Pencil, PencilLine, Save, Trash2, Users, X
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Project } from '../../shared/types.js'
 import '../styles/library.css'
 import { projectActivity } from '../state/logic.js'
 import type { Translate } from '../../shared/i18n.js'
 import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
-import { useIIParkState, useIIParkStore } from '../state/store.js'
+import { useHudSlice, useIIParkState, useIIParkStore } from '../state/store.js'
 
 const COLOR_SWATCHES = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#0891B2', '#DB2777'] as const
+const PROJECT_GIT_CACHE_TTL_MS = 15_000
+const PROJECT_GIT_CONCURRENCY = 2
+const projectGitCache = new Map<string, { at: number; value: { branch: string; count: number } | null }>()
+const projectGitQueue: Array<() => void> = []
+let projectGitInFlight = 0
+
+function scheduleProjectGitProbe<T>(run: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      projectGitInFlight++
+      void run().then(resolve, reject).finally(() => {
+        projectGitInFlight--
+        const next = projectGitQueue.shift()
+        if (next) next()
+      })
+    }
+    if (projectGitInFlight < PROJECT_GIT_CONCURRENCY) start()
+    else projectGitQueue.push(start)
+  })
+}
 
 function ProjectFiles({ project }: { project: Project }) {
   const { t, intlLocale } = useLanguage()
   const panel = useWorkspacePanel()
   const view = panel?.active?.scope?.projectId === project.id ? panel.view : undefined
-  const [git, setGit] = useState<{ branch: string; count: number }>()
+  const cacheKey = `${project.id}:${project.folderPath ?? ''}`
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(() => {
+    const cached = projectGitCache.get(cacheKey)
+    return Boolean(cached && Date.now() - cached.at < PROJECT_GIT_CACHE_TTL_MS) || typeof IntersectionObserver === 'undefined'
+  })
+  const [git, setGit] = useState<{ branch: string; count: number } | undefined>(() => {
+    const cached = projectGitCache.get(cacheKey)
+    return cached && Date.now() - cached.at < PROJECT_GIT_CACHE_TTL_MS ? (cached.value ?? undefined) : undefined
+  })
+
   useEffect(() => {
+    if (visible) return
+    const node = containerRef.current
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '120px' })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible) return
+    const cached = projectGitCache.get(cacheKey)
+    if (cached && Date.now() - cached.at < PROJECT_GIT_CACHE_TTL_MS) {
+      setGit(cached.value ?? undefined)
+      return
+    }
     let live = true
     setGit(undefined)
     const api = window.iipark.panel
-    void api.roots({ projectId: project.id }).then(async ([root]) => {
-      if (!live || !root?.git) return
+    void scheduleProjectGitProbe(async () => {
+      if (!live) return
+      const [root] = await api.roots({ projectId: project.id })
+      if (!live || !root?.git) {
+        projectGitCache.set(cacheKey, { at: Date.now(), value: null })
+        return
+      }
       const status = await api.changes(root)
-      if (live && status.isGitRepo) setGit({ branch: status.branch || 'HEAD', count: new Set(status.changes.map(file => file.path)).size })
+      const result = status.isGitRepo
+        ? { branch: status.branch || 'HEAD', count: new Set(status.changes.map(file => file.path)).size }
+        : null
+      projectGitCache.set(cacheKey, { at: Date.now(), value: result })
+      if (live && result) setGit(result)
     }).catch(() => { /* Opening the directory presents any access error in the panel. */ })
     return () => { live = false }
-  }, [project.id, project.folderPath])
+  }, [visible, cacheKey, project.id, project.folderPath])
   useEffect(() => {
-    if (view && git) setGit({ branch: view.branch, count: view.count })
-  }, [view])
-  return <div className="ws-project-actions">
+    if (view && git) {
+      const next = { branch: view.branch, count: view.count }
+      projectGitCache.set(cacheKey, { at: Date.now(), value: next })
+      setGit(next)
+    }
+  }, [view, cacheKey])
+  return <div ref={containerRef} className="ws-project-actions">
     <WorkspaceButton scope={{ projectId: project.id }} label={t('workspace.browse')} />
     {git && <>
       <WorkspaceButton scope={{ projectId: project.id }} tab="changes" label={t('workspace.view') + (git.count ? ' · ' + git.count.toLocaleString(intlLocale) : '')} />
@@ -62,7 +128,10 @@ export function ProjectLibraryDrawer({
   const { t, intlLocale } = useLanguage()
   const store = useIIParkStore()
   const projects = useIIParkState((s) => s.projects)
-  const hud = useIIParkState((s) => s.hud)
+  const hudTasks = useHudSlice('tasks')
+  const hudQueue = useHudSlice('queue')
+  const hudRoster = useHudSlice('roster')
+  const secretaryName = useIIParkState((s) => s.hud?.secretary.name)
 
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState('')
@@ -79,9 +148,9 @@ export function ProjectLibraryDrawer({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
 
   const activeProjects = projects.filter((p) => !p.archived)
-  const tasks = hud?.tasks ?? []
-  const queue = hud?.queue ?? []
-  const roster = hud?.roster ?? []
+  const tasks = hudTasks ?? []
+  const queue = hudQueue ?? []
+  const roster = hudRoster ?? []
 
   const handlePickFolder = async (target: 'new' | 'edit') => {
     setError(null)
@@ -278,7 +347,7 @@ export function ProjectLibraryDrawer({
               <div className="iipark-field">
                 <label><FileText size={15} />{t('projects.summary')}</label>
                 <textarea
-                  aria-label={t('projects.summary') + ' · ' + (hud?.secretary.name ?? t('app.secretary'))}
+                  aria-label={t('projects.summary') + ' · ' + (secretaryName ?? t('app.secretary'))}
                   rows={2}
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
@@ -335,7 +404,7 @@ export function ProjectLibraryDrawer({
 
           {activeProjects.length === 0 ? (
             <div className="iipark-empty">
-              <p>{t('projects.empty', { value: hud?.secretary.name ?? t('app.secretary') })}</p>
+              <p>{t('projects.empty', { value: secretaryName ?? t('app.secretary') })}</p>
             </div>
           ) : (
             <div>

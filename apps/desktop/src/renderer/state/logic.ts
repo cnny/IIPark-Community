@@ -13,6 +13,7 @@ import type {
   RosterEntry,
   SecretaryCard,
   SecretaryMessage,
+  SecretaryThreadSummary,
   TaskSummary,
   TurnSource
 } from '../../shared/company.js'
@@ -37,6 +38,20 @@ export function createTimeFormatter(options: Intl.DateTimeFormatOptions) {
 }
 
 export const shortTime = createTimeFormatter({ hour: '2-digit', minute: '2-digit', hour12: false })
+
+// The HUD keeps recent activity first. Within an open dialog, refresh the
+// summaries in place so a reply cannot move a different tab under the pointer.
+export function secretaryTabs(order: readonly string[], recent: readonly SecretaryThreadSummary[]) {
+  const remaining = new Map(recent.map(t => [t.id, t]))
+  const tabs: SecretaryThreadSummary[] = []
+  for (const id of order) {
+    const thread = remaining.get(id)
+    if (!thread) continue
+    tabs.push(thread)
+    remaining.delete(id)
+  }
+  return [...tabs, ...remaining.values()]
+}
 
 // Keep open tabs in place as speakers send messages. Only archives follow recent activity.
 export function mergeMeetings(current: readonly MeetingSummary[], incoming?: MeetingSummary) {
@@ -221,7 +236,7 @@ export interface RequestTracker {
 export function createRequestTracker(
   makeId: () => string = () => crypto.randomUUID()
 ): RequestTracker {
-  let pending: { threadId: string; requestId: string; cardId?: string } | undefined
+  let pending: { threadId: string; requestId: string; cardId?: string; chat?: Promise<CompanyCommandResult> } | undefined
 
   function selectThread(threadId?: string) {
     if (pending?.threadId !== threadId) pending = undefined
@@ -244,10 +259,13 @@ export function createRequestTracker(
     },
     async send(threadId, kind, submit) {
       selectThread(threadId)
-      const request = (pending ??= { threadId, requestId: makeId() })
-      const sent = await submit(request.requestId)
+      const request: NonNullable<typeof pending> = (pending ??= { threadId, requestId: makeId() })
+      // Chat admission has no dispatch card. Share only the in-flight IPC for this unchanged draft.
+      const sent = kind === 'chat'
+        ? await (request.chat ??= submit(request.requestId).finally(() => { delete request.chat }))
+        : await submit(request.requestId)
       const taskId = kind === 'direct' ? directTaskId(sent) : undefined
-      const clearDraft = kind === 'chat' || directSendSucceeded(sent)
+      const clearDraft = pending === request && (kind === 'chat' || directSendSucceeded(sent))
       // A late response from an older thread/request must not clobber a newer retry.
       if (pending === request) {
         if (clearDraft) pending = undefined

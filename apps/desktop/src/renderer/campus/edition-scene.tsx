@@ -2,7 +2,8 @@ import { t } from '../state/i18n.js'
 import { useMemo, type RefObject } from 'react'
 import type { ActorActivity, AvatarSpec, CompanyConfig, CompanyRuntimeSnapshot, MeetingSummary, RobotState, RosterEntry } from '../../shared/company.js'
 import { CAMPUS_SIZE, servicePlot, campusPlots, nextEmptyPlot as vacant } from '../../shared/campusLayout.js'
-import type { CampusCell, LandmarkPaths } from '../../shared/landmarkPaths.js'
+import type { CampusCell, LandmarkPaths, WalkSurface } from '../../shared/landmarkPaths.js'
+import type { advanceBoss, BossWalk } from './audienceWalk.js'
 import { projectPlot, type BindPlate } from './campusScene.js'
 import { buildPublicWalks } from './publicWalk.js'
 import type { Greeting } from './pixels.js'
@@ -29,6 +30,7 @@ export type SceneryPoint = {
 const landmarks = new Map<string, SceneryPoint>()
 type WorldPoint = { x: number; y: number; hit?: string }
 const worldDraw = {
+  cachedPixels: 0,
   camera: (_site: SceneryPoint, _frame: undefined): { x: number; y: number; zoom: number } | undefined => undefined,
   pointer: (_site: SceneryPoint, _frame: undefined, _x: number, _y: number, _captured: boolean): WorldPoint | undefined => undefined,
   draw: (_ctx: CanvasRenderingContext2D, _site: SceneryPoint, _frame: undefined, _time: number,
@@ -36,6 +38,16 @@ const worldDraw = {
 }
 const worldParticipants: readonly string[] = []
 type ScenePoint = { x: number; y: number }
+interface SceneProgram {
+  readonly paused: boolean
+  readonly camera?: ScenePoint & { scale: number }
+  attach(invalidate: () => void): () => void
+  readonly observePeople: boolean
+  sample(boss: ReturnType<typeof advanceBoss>, walk: BossWalk, nearby?: number): void
+  sprites(surface?: WalkSurface): (ScenePoint & { z: number; paintProgram(ctx: CanvasRenderingContext2D): void })[]
+  pick(x: number, y: number): string | undefined
+  hit(id: string, x: number, y: number): void
+}
 type SceneObservers = {
   needsPeople(): boolean
   actorPoints(landmarks: ReadonlyMap<string, ScenePoint>, seated: ReadonlyMap<string, string>, bossRoom?: string): Map<string, ScenePoint>
@@ -45,6 +57,7 @@ type SceneObservers = {
 const invitation: {
   id: string; turn: number; botId: string; opened: boolean; thinking: boolean
   expression: 'smile'; approach: boolean; greeting?: Greeting
+  onPositioned?: (positioned: boolean) => void
 } | undefined = undefined
 
 const strollGreetings = [
@@ -80,22 +93,21 @@ export function useCampusScene(snapshot: CompanyRuntimeSnapshot | null, activeRo
     buildings: pods, services, platforms, landmarks,
     weather: (light: PaintedLight) => light,
     footprint: pods.map(p => p.roomId).join(','), paths: undefined as LandmarkPaths | undefined,
-    lanes: undefined as ((ctx: CanvasRenderingContext2D, cam: import('./campusScene.js').Camera,
-      paint: (u: number, v: number, w: number, d: number, z: number) => void, color?: string,
-      entrance?: [number, number, number, number]) => void) | undefined,
+    lanes: undefined as ((ctx: CanvasRenderingContext2D, color?: string) => void) | undefined,
     paving: undefined, baseKey: '', behaviorKey: '', sky: undefined, path: undefined, staticGround: true
   }), [pods])
   const grid = useMemo(() => new Set(terrain.buildings.map(p => p.u + ',' + p.v)), [terrain])
   const park = useMemo(() => buildPublicWalks(terrain.buildings, []), [terrain])
   return {
     campusSize: CAMPUS_SIZE, scene: { art: terrain, previous: terrain }, terrain, paths: terrain.paths, pods, park, grid, owners,
-    pendingLayout: false, sessions, places, invitation, greeting: undefined as Greeting | undefined, strollDirector,
+    pendingLayout: false, recoverWasmReset: undefined as (() => void) | undefined, sessions, places, invitation, greeting: undefined as Greeting | undefined, strollDirector,
     idleGreeting: undefined as ((id: string, arrival?: number) => Greeting | undefined) | undefined,
     design: undefined as { landmarks?: {id: string; name: string}[] } | undefined,
     editing: false, activityLabel: '→ ' + t('campus.activity'), selecting: false, animating: false, busy: false, pickingPhase: '', extraAisle: false,
     placeScreen: (_roomId: string | undefined, _x: number, _y: number, _scale: number) => {},
     worldDraw, worldFrame: (_roomId: string) => undefined, worldParticipants: (_roomId: string) => worldParticipants,
     observers: undefined as SceneObservers | undefined,
+    program: undefined as SceneProgram | undefined,
     worldCadence: (_roomId: string): number | undefined => undefined,
     requestWorldFrame: (_roomId: string) => {},
     worldInput: (_roomId: string, _pointer: WorldPoint & { down: boolean }) => {},

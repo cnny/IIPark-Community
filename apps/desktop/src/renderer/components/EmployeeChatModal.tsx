@@ -1,24 +1,26 @@
 import { useLanguage } from '../state/i18n.js'
-import { actionError, sessionActionError, ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { actionError, sessionActionError, errorText, ipcError, useLocalizedError } from '../state/useLocalizedError.js'
 import { WorkspaceHost, WorkspaceButton, ItemFiles, ItemScope } from './WorkspacePanel.js'
 import { hasPortrait } from './editionPeople.js'
 import { ArrowDown, ChevronRight, ClipboardCheck, House, MessagesSquare, Plus, RotateCw, Square, SquarePen, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { RosterEntry } from '../../shared/company.js'
 import type { EmployeeWorkItem } from '../../shared/employees.js'
-import { messageHasPendingPrompt } from '../../shared/turn-blocks.js'
+import type { LocalMessage } from '../../shared/types.js'
+import { messageHasPendingPrompt, replyReceiptTarget } from '../../shared/turn-blocks.js'
 import { useEmployeeSession } from '../state/employeeSession.js'
 import { PersonSignal } from './PersonSignal.js'
 import { engineLabel, PixelAvatar } from '../campus/pixels.js'
 import { useIIParkState, useIIParkStore } from '../state/store.js'
 import { approvalSummary, approvalTitle, audienceLabel } from '../state/taskDetail.js'
-import { changeConversation, EmployeeConversationList, useEmployeeConversations, type EmployeeConversation } from './StudioDrawer.js'
+import { changeConversation, EmployeeConversationList, useEmployeeConversations, type EmployeeConversation } from './EmployeeConversations.js'
 import { EmployeeDefaults } from './EmployeeDefaults.js'
 import { AgentText } from './AgentText.js'
 import { ChatComposer, ChatImages, ChatReferences, type ChatDraft } from './ChatComposer.js'
 import { DialogLayer } from './DialogLayer.js'
 import { TaskBrowserButton } from './TaskBrowser.js'
 import { DeliveryButton, deliveryReplyFor } from './DeliveryButton.js'
+import { VirtualList } from './VirtualList.js'
 import { ChatRequests, hasWorkContent, ItemState, ReplySeen, SessionProgress, WorkMessage, WorkPrompt, type AnswerPrompt } from './WorkTrace.js'
 import '../styles/workflow.css'
 
@@ -32,18 +34,83 @@ interface Props {
   onAudience: (id: string) => void
 }
 
+export function resolveReplyTask(
+  workItems: readonly EmployeeWorkItem[] | undefined,
+  messages: readonly Pick<LocalMessage, 'id' | 'role'>[] | undefined,
+  targetId?: string
+): EmployeeWorkItem | undefined {
+  if (!workItems?.length) return undefined
+  if (targetId) return workItems.find(item => item.id === targetId)
+  const last = messages?.at(-1)
+  if (last?.role === 'assistant') {
+    const anchored = workItems.filter(item => item.anchorMessageId === last.id && deliveryReplyFor(item))
+    if (anchored.length === 1) return anchored[0]
+    if (anchored.length > 1) return undefined
+  }
+  const activeDeliveries = workItems.filter(item => deliveryReplyFor(item))
+  return activeDeliveries.length === 1 ? activeDeliveries[0] : undefined
+}
+
+function EmployeeChatComposer({
+  sessionId,
+  draftsRef,
+  memory,
+  inputRef,
+  session,
+  commands,
+  onFork,
+  label,
+  disabled,
+  placeholder,
+  onSend
+}: {
+  sessionId: string
+  draftsRef: React.MutableRefObject<Map<string, string>>
+  memory?: ChatDraft
+  inputRef: React.RefObject<HTMLTextAreaElement | null>
+  session: NonNullable<ReturnType<typeof useEmployeeSession>['native']>
+  commands: { name: string; label: string; run: () => void }[]
+  onFork: (fork: { id: string }) => void
+  label: string
+  disabled: boolean
+  placeholder: string
+  onSend: React.ComponentProps<typeof ChatComposer>['onSend']
+}) {
+  const [draft, setDraft] = useState(() => draftsRef.current.get(sessionId) ?? '')
+  const onChange = useCallback((text: string) => {
+    draftsRef.current.set(sessionId, text)
+    setDraft(text)
+  }, [draftsRef, sessionId])
+  return <ChatComposer
+    memory={memory}
+    inputRef={inputRef}
+    session={session}
+    commands={commands}
+    onFork={onFork}
+    label={label}
+    value={draft}
+    onChange={onChange}
+    disabled={disabled}
+    placeholder={placeholder}
+    onSend={onSend}
+  />
+}
+
 export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onClose, onWorkflow, onAudience }: Props) {
   const store = useIIParkStore()
   const queue = useIIParkState(s => s.hud?.queue)
   const { list, home, others, listError, refresh } = useEmployeeConversations(member.botId)
   const [id, setId] = useState(sessionId ?? '')
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const textDrafts = useRef(new Map<string, string>())
   const composerDrafts = useRef(new Map<string, ChatDraft>())
   const { t, locale } = useLanguage()
   const [operationError, setError] = useLocalizedError()
   const [busy, setBusy] = useState(false)
   const [confirmHome, setConfirmHome] = useState(false)
   const [unread, setUnread] = useState(false)
+  const [receiptFailure, setReceiptFailure] = useState<{
+    sessionId: string; messageId: string; message: ReturnType<typeof ipcError>
+  }>()
   const feed = useRef<HTMLDivElement>(null)
   const taskMessage = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -52,13 +119,14 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
   const selection = useRef(0)
   const active = list?.find(c => c.sessionId === id)
   const { native, reload, activity, sessionError, readError } = useEmployeeSession(id, member.botId)
-  const error = operationError || readError
   // Only opening a conversation counts as focus. Background transcript reads do not.
   const focused = native && !native.employeeHomeChat && !member.retired ? native.id : undefined
   useEffect(() => {
     if (!focused) return
+    let current = true
     void changeConversation(store.spaceKey, member.botId, focused, { action: 'focus' })
-      .catch(error => setError(ipcError(error)))
+      .catch(error => { if (current) setError(ipcError(error)) })
+    return () => { current = false }
   }, [store.spaceKey, member.botId, focused])
   const requests = useMemo(() => queue?.filter(q => (q.chatSessionId ?? q.sessionId) === id) ?? [], [queue, id])
   const targetId = id === sessionId ? workItemId : undefined
@@ -68,18 +136,20 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
   // status and counts, while reception already has the actual pending blocks.
   const pending = useMemo(() => requests.flatMap(entry => entry.sessionId && entry.prompt?.status === 'pending'
     ? [{ ...entry, sessionId: entry.sessionId, prompt: entry.prompt }] : []), [requests])
-  const last = native?.messages.at(-1)
-  const inlineDeliveries = !targetId && last?.role === 'assistant'
-    ? native?.workItems?.filter(item => item.anchorMessageId === last.id && deliveryReplyFor(item)) : undefined
-  const replyTask = task ?? (inlineDeliveries?.length === 1 ? inlineDeliveries[0] : undefined)
-  const unreadReply = active?.unreadReplyCount && native && native.status !== 'running' &&
-    native.status !== 'waiting_approval' && last?.role === 'assistant' ? last.id : undefined
-  const receipt = unreadReply && <ReplySeen sessionId={id} messageId={unreadReply}
-    onRead={() => refresh.current(!native?.employeeHomeChat)} onError={message => setError(ipcError(message))} />
+  const replyTask = resolveReplyTask(native?.workItems, native?.messages, targetId)
+  const receiptTarget = active?.unreadReplyCount && native ? replyReceiptTarget(native) : undefined
+  const unreadReply = receiptTarget?.role === 'assistant' ? receiptTarget.id : undefined
+  const failedReceipt = receiptFailure?.sessionId === id && receiptFailure.messageId === unreadReply
+  const error = operationError || readError || (failedReceipt && errorText(receiptFailure.message))
+  useEffect(() => {
+    if (receiptFailure && !failedReceipt) setReceiptFailure(undefined)
+  }, [receiptFailure, failedReceipt])
+  // Leave a failed marker unmounted until an explicit retry rechecks visibility.
+  const receipt = unreadReply && !failedReceipt && <ReplySeen sessionId={id} messageId={unreadReply}
+    onRead={() => refresh.current(!native?.employeeHomeChat)}
+    onError={e => setReceiptFailure({ sessionId: id, messageId: unreadReply, message: ipcError(e) })} />
   // An empty follow-up has no row. Keep the receipt at the end of the visible history.
-  const trailingReceipt = unreadReply && last && !hasWorkContent(last) ? receipt : null
-  const draft = drafts[id] ?? ''
-  const setDraft = (text: string) => setDrafts(prev => ({ ...prev, [id]: text }))
+  const trailingReceipt = receiptTarget && !hasWorkContent(receiptTarget) ? receipt : null
   const name = member.name
   const open = async (entry: EmployeeConversation | 'home' | 'side' | 'replace', first = false) => {
     if (busy) return
@@ -130,6 +200,7 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
   const retry = () => {
     if (busy) return
     setError('')
+    if (failedReceipt) setReceiptFailure(undefined)
     // Resolve the original target against a fresh snapshot before creating any chat.
     if (initial.current === 'failed') initial.current = 'pending'
     refresh.current(initial.current === 'pending')
@@ -138,11 +209,7 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
 
   const handleDeleted = (deleted: string) => {
     composerDrafts.current.delete(deleted)
-    setDrafts(current => {
-      const next = { ...current }
-      delete next[deleted]
-      return next
-    })
+    textDrafts.current.delete(deleted)
     if (deleted !== id) return
     initial.current = 'done'
     selection.current++
@@ -213,19 +280,28 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
       </ItemScope>
     }
   }), [native?.messages, native?.workItems, busy, answer, name, id, targetId, taskBar])
-  const history: { key: string; at: string; node: ReactNode }[] = [...messages]
-  for (const message of native?.queuedMessages ?? []) {
-    if (message.automated) continue
-    history.push({ key: message.id, at: message.createdAt, node:
-      <div className="chat-bubble owner">
-        <small>{t('common.queued')}</small>
-        <ChatReferences selection={message} />
-        <ChatImages attachments={message.attachments} />
-        <AgentText text={message.text} />
-      </div> })
-  }
-  history.sort((a, b) => a.at.localeCompare(b.at))
-  const commands = [{ name: 'new', label: t('chat.separate'), run: () => void open('side') }]
+  const history = useMemo(() => {
+    const merged: { key: string; at: string; node: ReactNode }[] = [...messages]
+    for (const message of native?.queuedMessages ?? []) {
+      if (message.automated) continue
+      merged.push({ key: message.id, at: message.createdAt, node:
+        <div className="chat-bubble owner">
+          <small>{t('common.queued')}</small>
+          <ChatReferences selection={message} />
+          <ChatImages attachments={message.attachments} />
+          <AgentText text={message.text} />
+        </div> })
+    }
+    merged.sort((a, b) => a.at.localeCompare(b.at))
+    return merged
+  }, [messages, native?.queuedMessages, t])
+  const pinnedHistoryKeys = useMemo(() => {
+    const keys = new Set<string>()
+    if (unreadReply) keys.add(unreadReply)
+    if (task?.status === 'done' && task.anchorMessageId) keys.add(task.anchorMessageId)
+    return keys.size ? keys : undefined
+  }, [unreadReply, task?.status, task?.anchorMessageId])
+  const commands = useMemo(() => [{ name: 'new', label: t('chat.separate'), run: () => void open('side') }], [t])
   if (!composerDrafts.current.has(id)) composerDrafts.current.set(id, {})
   return <>
   <DialogLayer className="iipark-backdrop" onClick={e => { if (e.currentTarget === e.target) onClose() }}>
@@ -281,11 +357,20 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
             <h2>{t('chat.empty')}</h2><p>{member.retired ? t('chat.history') : t('campus.open') + ' · ' + t('people.home') + ' / ' + t('chat.separate')}</p>
           </div>}
           <ChatRequests.Provider value={pending}>
-            {history.map(row => <div key={row.key}
-              ref={task?.status === 'done' && task.anchorMessageId === row.key ? taskMessage : undefined}>
-              {row.node}
-              {row.key === unreadReply && receipt}
-            </div>)}
+            <VirtualList
+              items={history}
+              scrollRef={feed}
+              estimateHeight={140}
+              pinLast
+              pinnedKeys={pinnedHistoryKeys}
+              getKey={row => row.key}
+              renderItem={row => (
+                <div ref={task?.status === 'done' && task.anchorMessageId === row.key ? taskMessage : undefined}>
+                  {row.node}
+                  {row.key === unreadReply && receipt}
+                </div>
+              )}
+            />
           </ChatRequests.Provider>
           {!history.length && task && <AgentText text={task.note || task.doneMeans} sessionId={id} />}
           {!history.length && !task && native && !error && <div className="employee-welcome">
@@ -311,14 +396,14 @@ export function EmployeeChatModal({ member, newHire, sessionId, workItemId, onCl
         {(error || listError) && <div className="work-warning" role="alert">{error || listError}
           <button className="small" disabled={busy} onClick={retry}><RotateCw size={15} />{t('common.retry')}</button></div>}
         {native && !member.retired && <div className="chat-bottom">
-          <ChatComposer key={id} memory={composerDrafts.current.get(id)} inputRef={input}
+          <EmployeeChatComposer key={id} sessionId={id} draftsRef={textDrafts} memory={composerDrafts.current.get(id)} inputRef={input}
             session={native} commands={commands} onFork={fork => {
               initial.current = 'done'
               selection.current++
               setId(fork.id)
               refresh.current()
             }}
-            label={t('chat.send', { value: name })} value={draft} onChange={setDraft} disabled={!canSend}
+            label={t('chat.send', { value: name })} disabled={!canSend}
             placeholder={running ? t('chat.more') : t('chat.send', { value: name }) + '…'}
             onSend={async (text, attachments, selection) => {
               if (!canSend) return false

@@ -41,6 +41,7 @@ import { employeeActivity } from '../state/employeeSession.js'
 import {
   at,
   BotMark,
+  clearCampusCaches,
   PixelAvatar,
   BOSS_DESK,
   BOSS_MONITOR,
@@ -96,6 +97,7 @@ import {
   LinxiPortrait,
   project,
   rect,
+  releaseCanvas,
   star,
   strokeC,
   toneToFolderIndex,
@@ -103,15 +105,18 @@ import {
 } from './pixels.js'
 import {
   advanceBoss, advanceVisit, audienceRoute, bossMeetingRoute, bossRoute, bossSpaceRoute, CHECK_IN, deskRoute, dispatchRoute, meetingRoute,
-  startVisit, activityRoute, interviewRoute, rejoinNetwork, type BossWalk, type Visitor
+  startVisit, activityRoute, interviewRoute, pickCampusEntity, pickCampusWalk, rejoinNetwork, reroutePublicStop, type BossWalk, type Visitor
 } from './audienceWalk.js'
 import { advanceArrivals, drawArrival, startArrivals, type ArrivalSequence } from './arrivals.js'
 import { Interview, drawInterview, type InterviewGuest } from './interview.js'
 import { useCampusEnvironment, type CampusLight } from './environment.js'
-import { drawPlaza, drawGround, drawOutdoorWeather, drawSunShadow } from './weatherArt.js'
+import { clearWeatherArtCache, drawPlaza, drawPlazaRipples, drawGround, drawOutdoorWeather, drawSunShadow } from './weatherArt.js'
 import { OFFICE_JUNCTION, type CampusCell } from '../../shared/landmarkPaths.js'
 import { LIBRARY_ID, type CampusPlot } from '../../shared/campusLayout.js'
-import { handleRoomClick, type CampusPod } from './campusScene.js'
+import {
+  behindPod, cameraViewport, HALL_SCALE, handleRoomClick, podVisualRadius,
+  screenToWorld, sortCampusEntities, worldToScreen, type CampusPod
+} from './campusScene.js'
 import { requestsBoss } from './edition-activity.js'
 import { CampusDirectory, roomSession, studioInfo, type DirectoryHandle, type RoomLink } from './CampusDirectory.js'
 import { useShortcuts } from '../state/shortcuts.js'
@@ -120,7 +125,8 @@ import {
 } from './edition-scene.js'
 import {
   sceneBounds, createAnimation, createInteractions, CharacterStage, advanceScene, drawPublicLayer, groundLayers, baseLayer,
-  drawSelection, pickCell, selectCell, atBuilding, drawArt, drawAttachments, drawRoomFloor, deckDrawing, cellAt
+  drawSelection, pickCell, selectCell, atBuilding, drawArt, drawDecorationSite, drawRoomFloor, deckDrawing, cellAt,
+  clearEditionCaches, createArtOcclusionPredicate, hasCustomRoomFurniture, isInsideSpaceFloor, isRulesResetError, isSurfaceCurrent, pickWorldPlace
 } from './edition-frame.js'
 import { behindLandmark, clipTerrain, coveredAt } from './edition-visibility.js'
 import { publicBoss, publicVisit, type PublicStop } from './publicWalk.js'
@@ -141,7 +147,6 @@ function copyGround(canvas: HTMLCanvasElement) {
 
 const AQUA = '#91f8ed'
 const BRASS = '#ffb236'
-const HALL_SCALE = 1.15
 const directionKeys = new Map<string, [number, number]>([
   ['ArrowLeft', [-1, 0]], ['KeyA', [-1, 0]], ['ArrowRight', [1, 0]], ['KeyD', [1, 0]],
   ['ArrowUp', [0, -1]], ['KeyW', [0, -1]], ['ArrowDown', [0, 1]], ['KeyS', [0, 1]]
@@ -169,6 +174,8 @@ export interface CampusCanvasHandle {
 }
 
 type Point = { x: number; y: number }
+type SceneProgram = NonNullable<ReturnType<typeof useCampusScene>['program']>
+type ProgramHit = Point & { type: 'entity'; program: SceneProgram; id: string }
 /** Inputs for an isolated canvas. Never dispatch simulated events to the company store. */
 export interface CampusRehearsal {
   steps: { time: number; capture: boolean }[]
@@ -195,11 +202,27 @@ export interface CampusStillFrame {
   /** Centre and visible width in projected world coordinates. Omit for the overview. */
   area?: { x: number; y: number; width: number }
   rehearsal?: CampusRehearsal
+  /** Resolved position from a separate walk in an isolated preview. */
+  walkPosition?: ReturnType<typeof advanceBoss>
+  /** Only a profiling preview asks for further samples of the same mounted scene. */
+  profile?: {
+    sample: (ms: number, cachedPixels: { ground: number; art: number; world: number }) => boolean
+    failed: () => void
+  }
   onFrame: (canvas: HTMLCanvasElement, camera: { x: number; y: number; scale: number; time?: number; focused?: boolean }) => void
 }
 
 export interface CampusCanvasProps extends SceneProps {
   stillFrame?: CampusStillFrame
+  /** Suspend the live render loop while an opaque modal or full-viewport overlay covers the viewport. */
+  paused?: boolean
+  /** Optional read-only observation of the camera and walking state actually painted. */
+  onSceneFrame?: (frame: {
+    originX: number; originY: number; scale: number
+    surface?: import('../../shared/landmarkPaths.js').WalkSurface
+    walking: boolean; moving: boolean; paused: boolean; room?: string
+    boss?: { x: number; y: number; z: number }
+  }) => void
   ref?: Ref<CampusCanvasHandle>
   canWalk: boolean
   walkChatId?: string
@@ -278,6 +301,7 @@ export function CampusCanvas(props: CampusCanvasProps): JSX.Element | null {
 function CampusView({
   ref,
   stillFrame,
+  paused: canvasPaused = false,
   currentSnapshot,
   arrivals: liveArrivals,
   canWalk,
@@ -306,6 +330,7 @@ function CampusView({
   onQuickHire,
   onDirectoryChange,
   onOverviewReady,
+  onSceneFrame,
   ...sceneProps
 }: CampusCanvasProps & { currentSnapshot: CompanyRuntimeSnapshot | null }): JSX.Element {
   const store = useIIParkStore()
@@ -323,6 +348,7 @@ function CampusView({
   const { light, timezone, point, current } = useCampusEnvironment()
   const environment = { light, timezone, latitude: point?.latitude, temperature: current?.temperature_2m }
   const artRuntime = useMemo(createInteractions, [])
+  useEffect(() => () => { artRuntime?.dispose?.() }, [artRuntime])
   const characters = useMemo(() => artRuntime && new CharacterStage(artRuntime), [artRuntime])
   const artPointer = useRef<[number, number] | undefined>(undefined)
   // Keep the rooms, art and avatars, without projecting work or meeting content.
@@ -354,8 +380,60 @@ function CampusView({
   }), [bossSessions, locale])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const canvasBoxRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null)
+  const pausedRef = useRef(canvasPaused)
+  pausedRef.current = canvasPaused
+  const loopControlRef = useRef<{ sync: () => void; wake: () => void }>({ sync() {}, wake() {} })
+  const pendingHoverRef = useRef<{ clientX: number; clientY: number; shiftKey: boolean; sx: number; sy: number } | null>(null)
+  const hoverRafRef = useRef(0)
+  const hintMeasureRef = useRef({ text: '', robot: false, width: 0, height: 0 })
   const platesRef = useRef<HTMLDivElement | null>(null)
   const plateEls = useRef<Map<string, HTMLButtonElement>>(new Map())
+
+  const refreshCanvasBox = useCallback(() => {
+    const el = canvasRef.current
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    const box = { left: r.left, top: r.top, width: r.width, height: r.height }
+    canvasBoxRef.current = box
+    return box
+  }, [])
+
+  const getCanvasBox = useCallback(() => canvasBoxRef.current ?? refreshCanvasBox(), [refreshCanvasBox])
+
+  const hideHint = useCallback(() => {
+    const hint = hintRef.current
+    if (hint && !hint.hidden) hint.hidden = true
+  }, [])
+
+  const showHint = useCallback((text: string, robot: boolean, sx: number, sy: number, boxWidth: number) => {
+    const hint = hintRef.current
+    if (!hint) return
+    const m = hintMeasureRef.current
+    const changed = m.text !== text || m.robot !== robot || m.width === 0
+    if (changed) {
+      if (hint.textContent !== text) hint.textContent = text
+      hint.classList.toggle('robot-hint', robot)
+    }
+    if (hint.hidden) hint.hidden = false
+    if (changed) {
+      m.text = text
+      m.robot = robot
+      m.width = hint.offsetWidth
+      m.height = hint.offsetHeight
+    }
+    const offset = robot ? 12 + cameraRef.current.scale * 17 : 12
+    hint.style.left = Math.max(8, Math.min(sx + offset, boxWidth - m.width - 8)) + 'px'
+    hint.style.top = Math.max(8, sy - m.height - 9) + 'px'
+  }, [])
+
+  const cancelHover = useCallback(() => {
+    pendingHoverRef.current = null
+    if (hoverRafRef.current) {
+      cancelAnimationFrame(hoverRafRef.current)
+      hoverRafRef.current = 0
+    }
+  }, [])
 
   const cameraRef = useRef({
     w: 0,
@@ -375,6 +453,9 @@ function CampusView({
     hoveredRoom: undefined as string | undefined,
     hoveredCell: undefined as CampusCell | undefined
   })
+  // Tracks the exact camera used by the latest painted frame (including
+  // temporary program shots) so hit-testing and plates stay in sync.
+  const paintedCamRef = useRef(cameraRef.current)
   const seatHits = useRef<{ x: number; y: number; hint: string; roomId: string }[]>([])
   const visitorHits = useRef<{ x: number; y: number; taskId: string }[]>([])
   const thoughtRef = useRef<HTMLDivElement>(null)
@@ -390,7 +471,7 @@ function CampusView({
     moved: boolean
     anchor?: CampusCell
     adjust: boolean
-    walker?: { type: 'person'; botId: string }
+    pressed?: { type: 'person'; botId: string } | ProgramHit
     world?: { roomId: string; pointerId: number }
   } | null>(null)
   const activeWorld = useRef<string | undefined>(undefined)
@@ -421,6 +502,16 @@ function CampusView({
 
 
   const campus = useCampusScene(snapshot, activeRoster, sceneProps, invitationRef, selectedRoomId)
+  const programDirty = useRef(false)
+  useEffect(() => {
+    if (!campus.program || stillFrame) return
+    programDirty.current = true
+    loopControlRef.current.wake()
+    return campus.program.attach(() => {
+      programDirty.current = true
+      loopControlRef.current.wake()
+    })
+  }, [campus.program, stillFrame])
   const { scene, terrain, paths, pods, park, grid, sessions, selecting, pickingPhase, activityLabel } = campus
   const showInterview = !!(watchingInterview && interview?.recruitment && interview.recruitment.stage !== 'failed' &&
     !stillFrame && !selectedRoomId && !audienceTaskId && !selecting)
@@ -556,7 +647,7 @@ function CampusView({
   // Latest props ref for rAF loop (zero stale closures, zero unnecessary restarts)
   const liveRef = useRef({
     campus, walkingBoss, canWalk, park, walkChatId, onWalkChat,
-    interview, showInterview, interviewPath, onCandidateArrived, onOverviewReady,
+    interview, showInterview, interviewPath, onCandidateArrived, onOverviewReady, onSceneFrame,
     bossRobots,
     receiving: !!audienceTaskId,
     environment,
@@ -583,7 +674,7 @@ function CampusView({
   })
   liveRef.current = {
     campus, walkingBoss, canWalk, park, walkChatId, onWalkChat,
-    interview, showInterview, interviewPath, onCandidateArrived, onOverviewReady,
+    interview, showInterview, interviewPath, onCandidateArrived, onOverviewReady, onSceneFrame,
     bossRobots,
     receiving: !!audienceTaskId,
     environment,
@@ -610,6 +701,7 @@ function CampusView({
   }
 
   const walkTo = useCallback((stop: PublicStop, talkTo?: string) => {
+    if (liveRef.current.campus.program?.paused) return
     order.current = { stop, route: publicBoss(stop, paths), arrived: false, talkTo }
   }, [paths])
 
@@ -705,6 +797,7 @@ function CampusView({
       cam.cy = cam.gy
       cam.scale = cam.goal
     }
+    loopControlRef.current.wake()
   }, [stillFrame])
 
   const takeCamera = useCallback(() => {
@@ -720,7 +813,7 @@ function CampusView({
   const zoomBy = useCallback((mult: number, x?: number, y?: number) => {
     const cam = cameraRef.current
     if (!cam.w || !cam.h || !cam.goal) return
-    if (hintRef.current) hintRef.current.hidden = true
+    hideHint()
     takeCamera()
     const px = x ?? cam.w / 2
     const py = y ?? cam.h / 2
@@ -728,7 +821,8 @@ function CampusView({
     cam.gx += (px - cam.w / 2) * (1 / cam.goal - 1 / next)
     cam.gy += (py - cam.h / 2) * (1 / cam.goal - 1 / next)
     cam.goal = next
-  }, [takeCamera])
+    loopControlRef.current.wake()
+  }, [hideHint, takeCamera])
 
   useImperativeHandle(
     ref,
@@ -751,10 +845,26 @@ function CampusView({
           kind,
           startedAt: performance.now() / 1000
         })
+        loopControlRef.current.wake()
       }
     }),
     [arrivals, computeCameraTarget]
   )
+
+  useEffect(() => {
+    pausedRef.current = canvasPaused
+    loopControlRef.current.sync()
+  }, [canvasPaused])
+
+  useEffect(() => {
+    if (!stillFrame) loopControlRef.current.wake()
+  }, [
+    stillFrame, snapshot, light, selectedRoomId, pods, quotas, bossRobots,
+    walkChatId, walkingBoss, locale, campus.terrain, campus.design,
+    campus.invitation, campus.selecting, campus.animating, showInterview, highlightedBots
+  ])
+
+  useEffect(() => cancelHover, [cancelHover])
 
   // Re-focus camera smoothly whenever selectedRoomId or pod count changes
   useEffect(() => {
@@ -788,9 +898,28 @@ function CampusView({
     if (!canvas || (stillFrame && captured.current === stillFrame)) return
     const rehearsal = stillFrame?.rehearsal
     const reducedMotion = rehearsal ? { matches: false } : window.matchMedia('(prefers-reduced-motion: reduce)')
+    const REHEARSAL_SLICE_MS = 8
+    let disposed = false
+    let rehearsalTimer: number | undefined
+
+    const runRehearsal = (steps: CampusRehearsal['steps'], index = 0) => {
+      if (disposed) return
+      const sliceStart = performance.now()
+      while (index < steps.length) {
+        drawFrame(steps[index].time * 1000, true, steps[index])
+        index++
+        if (disposed) return
+        if (index < steps.length && performance.now() - sliceStart >= REHEARSAL_SLICE_MS) {
+          rehearsalTimer = window.setTimeout(() => runRehearsal(steps, index), 0)
+          return
+        }
+      }
+      releaseBuffers()
+    }
 
     const handleResize = () => {
       const cam = cameraRef.current
+      if (!stillFrame) refreshCanvasBox()
       const w = stillFrame?.width ?? canvas.clientWidth
       const h = stillFrame?.height ?? canvas.clientHeight
       if (!w || !h) return
@@ -805,7 +934,8 @@ function CampusView({
       // Changing the backing size erases the canvas. Repaint before the
       // browser presents the resized studio, without starting another loop.
       if (rehearsal) {
-        for (const step of rehearsal.steps) drawFrame(step.time * 1000, true, step)
+        window.clearTimeout(rehearsalTimer)
+        runRehearsal(rehearsal.steps, 0)
       } else drawFrame(performance.now(), true)
     }
 
@@ -814,9 +944,8 @@ function CampusView({
     const placePlate = (key: string, worldX: number, worldY: number, hidden: boolean) => {
       const el = plateEls.current.get(key)
       if (!el) return
-      const cam = cameraRef.current
-      const sx = Math.round(cam.w / 2 + (worldX - cam.cx) * cam.scale)
-      const sy = Math.round(cam.h / 2 + (worldY - cam.cy) * cam.scale)
+      const cam = paintedCamRef.current
+      const { x: sx, y: sy } = worldToScreen(cam, worldX, worldY)
       if (!hidden && speakers.some(p =>
         Math.abs(p.x - worldX) * cam.scale < 76 + 14 * cam.scale &&
         Math.abs(p.y - 22 - worldY) * cam.scale < 18 + 16 * cam.scale)) hidden = true
@@ -860,12 +989,14 @@ function CampusView({
           if (pulse.kind === 'secretary_dispatch') dispatchQueue.add(pulse.botId)
         }
       }
-      if (event.type !== 'meeting') return
-      const m = event.meeting
-      if (m.archived) handoffs.delete(m.id)
-      else if (event.message) handoffs.set(m.id, {
-        key: `${m.messageCount}:${m.lastSpeakerId}:${m.lastText}`, at: performance.now() / 1000
-      })
+      if (event.type === 'meeting') {
+        const m = event.meeting
+        if (m.archived) handoffs.delete(m.id)
+        else if (event.message) handoffs.set(m.id, {
+          key: `${m.messageCount}:${m.lastSpeakerId}:${m.lastText}`, at: performance.now() / 1000
+        })
+      }
+      wakeLoop()
     })
 
     let lastView = ''
@@ -873,21 +1004,130 @@ function CampusView({
     let paintedLocale = hintLocale
     let lastScale = 0
     let lastLight: typeof light | undefined
+    let lastInviteEl: HTMLElement | null = null
+    let lastInviteTransform = ''
+    let lastInviteTailOffset = Number.NaN
+    let lastInviteW = 0
+    let lastInvitePositioned = false
+    let lastInviteNotify: ((positioned: boolean) => void) | undefined
+    const inviteObserver = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(entries => {
+      const entry = entries.at(-1)
+      if (!entry) return
+      const width = entry.borderBoxSize?.[0]?.inlineSize || entry.contentRect.width
+      if (width > 0) {
+        lastInviteW = width
+        lastInviteTailOffset = Number.NaN
+      }
+    })
     let base: { canvas: HTMLCanvasElement; key: string } | undefined
     let ground: { canvas: HTMLCanvasElement; art: typeof scene.art; powered: boolean } | undefined
+    let lastSortPods: typeof pods | undefined
+    let lastSortLandmarks: unknown
+    let lastSortPlatforms: unknown
+    let lastSortPowered = false
+    let cachedSortEntities: { roomId: string; kind: string; y: number; z?: number; cells?: readonly CampusCell[] }[] = []
     let rafId = 0
+    let idleTimer: number | undefined
+    let sampleTimer: number | undefined
     let prevMs = 0
     let worldTarget: { gx: number; gy: number; goal: number } | undefined
     let lastHz = 0
     let nextPaint = 0
     let lastInvitation: { id: string; turn: number; started: number } | undefined
 
-    const drawFrame = (ms: number, resized = false, step?: CampusRehearsal['steps'][number]) => {
-      if (!resized) rafId = requestAnimationFrame(drawFrame)
-      if (!stillFrame && document.hidden) return
+    const isSuspended = () => !stillFrame && (document.hidden || pausedRef.current)
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      if (idleTimer !== undefined) {
+        window.clearTimeout(idleTimer)
+        idleTimer = undefined
+      }
+    }
+    const scheduleNext = (delayMs = 0) => {
+      if (disposed || stillFrame || isSuspended()) {
+        stopLoop()
+        return
+      }
+      if (rafId || idleTimer !== undefined) return
+      if (delayMs > 20) {
+        idleTimer = window.setTimeout(() => {
+          idleTimer = undefined
+          if (!disposed && !stillFrame && !isSuspended() && !rafId) {
+            rafId = requestAnimationFrame(drawFrame)
+          }
+        }, Math.max(0, Math.floor(delayMs - 8)))
+      } else {
+        rafId = requestAnimationFrame(drawFrame)
+      }
+    }
+    const wakeLoop = () => {
+      if (disposed || stillFrame || isSuspended()) return
+      nextPaint = 0
+      if (idleTimer !== undefined) {
+        window.clearTimeout(idleTimer)
+        idleTimer = undefined
+      }
+      if (!rafId) rafId = requestAnimationFrame(drawFrame)
+    }
+    const syncLoop = () => {
+      if (disposed || stillFrame) return
+      if (isSuspended()) {
+        stopLoop()
+        prevMs = 0
+      } else {
+        prevMs = 0
+        wakeLoop()
+      }
+    }
+    loopControlRef.current = { sync: syncLoop, wake: wakeLoop }
 
-      const cam = cameraRef.current
-      if (!cam.w || !cam.h) return
+    const renderErrors = new Map<string, number>()
+    const REPORT_INTERVAL_MS = 5_000
+    const reportRenderError = (label: string, error: unknown) => {
+      if (isRulesResetError(error)) {
+        liveRef.current.campus.recoverWasmReset?.()
+        return
+      }
+      const now = performance.now()
+      const last = renderErrors.get(label) ?? -Infinity
+      if (now - last >= REPORT_INTERVAL_MS) {
+        renderErrors.set(label, now)
+        console.error(`[CampusCanvas] isolated render failure (${label})`, error)
+      }
+    }
+    const paintIsolated = <R,>(ctx: CanvasRenderingContext2D, label: string, fn: () => R): R | undefined => {
+      ctx.save()
+      try {
+        return fn()
+      } catch (error) {
+        reportRenderError(label, error)
+        return undefined
+      } finally {
+        ctx.restore()
+      }
+    }
+
+    const drawFrame = (ms: number, resized = false, step?: CampusRehearsal['steps'][number]) => {
+      if (!resized) rafId = 0
+      if (!stillFrame && isSuspended()) return
+      let scheduleDelay: number | null = 0
+      try {
+        scheduleDelay = paintFrame(ms, resized, step)
+      } catch (error) {
+        if (stillFrame) throw error
+        reportRenderError('drawFrame', error)
+      }
+      if (!resized && !stillFrame && !isSuspended() && scheduleDelay !== null) {
+        scheduleNext(scheduleDelay)
+      }
+    }
+
+    const paintFrame = (ms: number, resized = false, step?: CampusRehearsal['steps'][number]): number | null => {
+      let cam = cameraRef.current
+      if (!cam.w || !cam.h) return null
 
       const nowSec = step?.time ?? ms / 1000
       const interval = resized ? 0 : animation?.cadence.sample(ms) ?? 0
@@ -916,14 +1156,15 @@ function CampusView({
       const frameLocale = getLanguage().locale
       if (hz) {
         const period = 1000 / hz
-        if (resized || frameLocale !== paintedLocale || hz !== lastHz || ms - nextPaint >= period) nextPaint = ms
-        if (ms + 1 < nextPaint) return
+        if (resized || programDirty.current || frameLocale !== paintedLocale || hz !== lastHz || !nextPaint || ms - nextPaint >= period) nextPaint = ms
+        if (ms + 1 < nextPaint) return nextPaint - ms
         nextPaint += period
       }
       lastHz = hz
+      programDirty.current = false
       paintedLocale = frameLocale
 
-      const paintStart = animation ? performance.now() : 0
+      const paintStart = animation || stillFrame?.profile ? performance.now() : 0
       animation?.cache.beginFrame()
       const dt = prevMs ? Math.max(0, Math.min(0.07, (ms - prevMs) / 1000)) : 0.016
       prevMs = ms
@@ -933,7 +1174,12 @@ function CampusView({
       const transition = advanceScene(animation, campus, dt, reducedMotion.matches)
       const { currentArt, visibleScene, roomArt, stage, landmarks, actor: sceneActor } = transition
       sceneMoving = transition.moving
-      const surface = currentArt.paths?.surface
+      const rawSurface = currentArt.paths?.surface
+      let surface = rawSurface
+      if (rawSurface && !isSurfaceCurrent(rawSurface)) {
+        campus.recoverWasmReset?.()
+        surface = undefined
+      }
       const officeSite = currentPods[0]
       const { power: station } = currentArt.services
       const bossHome = { x: officeSite.x + (officeSite.facing === 'right' ? -1 : 1) * BOSS_SEAT[0], y: officeSite.y + BOSS_SEAT[1] }
@@ -957,9 +1203,8 @@ function CampusView({
       lastFootprint = currentArt.footprint
       openConnections = connections
       if (reroute && order.current) {
-        const previous = order.current.stop
-        const stop = previous.landmarkId ? park.pick(previous.x, previous.y, previous.landmarkId) : park.routeAt(previous)
-        order.current = stop ? { ...order.current, stop, route: publicBoss(stop, currentArt.paths) } : null
+        const updated = reroutePublicStop(order.current.stop, park, currentArt.paths)
+        order.current = updated ? { ...order.current, ...updated } : null
       }
       if (cam.manual || reducedMotion.matches) arrivals.current = null
       if (arrivals.current === undefined && snap) arrivals.current = startArrivals(snap, currentPods, currentArt.paths)
@@ -979,26 +1224,31 @@ function CampusView({
         if (entered) observers?.enter(roomId, actor)
       }
       const trip = walkingBoss ? order.current : null
+      const program = stillFrame ? undefined : campus.program
+      const paused = walkingBoss && program?.paused
       const target = trip?.route ?? (pending?.has(BOSS_ID) ? undefined : liveRef.current.bossTarget)
       if (reroute) rejoinNetwork(bossWalk, target, park.routeAt, stop => publicBoss(stop, currentArt.paths))
       const bossAvatar = snap?.config.bossAvatar ?? DEFAULT_BOSS_AVATAR
       const positioned = take?.positions.get(BOSS_ID)
+      const traveling = positioned ? undefined : stillFrame?.walkPosition ?? advanceBoss(bossWalk, target,
+        paused || walkChatId ? 0 : characters?.travel(BOSS_ID, bossAvatar, dt) ?? dt,
+        (reducedMotion.matches && !paused) || !!stillFrame)
       const boss = positioned ? {
         ...positioned, z: 0, roomId: '', distance: 0, returning: false, public: true,
         arrived: !positioned.moving, remaining: 0, behindDesk: false, atOffice: false,
         inStudio: false, insideDoor: false, door: 0, officeDoor: 0
-      } : advanceBoss(bossWalk, target, walkChatId ? 0 : characters?.travel(BOSS_ID, bossAvatar, dt) ?? dt, reducedMotion.matches || !!stillFrame)
+      } : traveling
       if (trip && boss?.arrived) {
         if (trip.stop.landmarkId) visit(trip.stop.landmarkId, 'boss', boss, !trip.arrived)
         trip.arrived = true
       }
       if (walking && boss?.arrived) arrivedAt = nowSec
-      walking = !!boss && !boss.arrived
+      walking = !!boss && !boss.arrived && !paused
       if (!boss?.insideDoor) resumedWork = false
       if (!boss?.inStudio) employeeTurn = 0
       // Keep the user's zoom and pan. Only scroll when a new destination
       // would take the boss beyond the visible ground or under the dock.
-      if (trip && !trip.arrived && !pointerRef.current) {
+      if (trip && !trip.arrived && !paused && !pointerRef.current) {
         const w = Math.max(1, cam.w / 2 - 64) / cam.goal
         const h = Math.max(1, cam.h / 2 - 98) / cam.goal
         cam.gx = Math.max(trip.stop.x - w, Math.min(trip.stop.x + w, cam.gx))
@@ -1040,11 +1290,18 @@ function CampusView({
         cam.cy = take.focus.y
         cam.scale = take.zoom
       }
+      // A temporary program shot is paint-only. Preserve the user's actual
+      // pan, zoom, goals and the camera used for campus navigation.
+      const shot = campus.program?.camera
+      if (shot && !take && !focusedId && !building) {
+        cam = { ...cam, cx: shot.x, cy: shot.y, scale: shot.scale * Math.min(cam.w / 900, cam.h / 600) }
+      }
+      paintedCamRef.current = cam
 
       const ctx = canvas.getContext('2d')
       if (!ctx) {
         if (stillFrame) throw new Error(tr('campus.previewFailed'))
-        return
+        return null
       }
       ctx.imageSmoothingEnabled = false
       ctx.setTransform(cam.dpr, 0, 0, cam.dpr, 0, 0)
@@ -1072,7 +1329,7 @@ function CampusView({
         light: { ...ambient.light, ...override } } : ambient
       const light = currentArt.weather(environment.light)
 
-      // Employees enter along the same public aisles used for venue invitations.
+      // Employees enter along the same public aisles used for shared activity invitations.
       // Only arrived participants transfer to the moving object or seat.
       let meetings = reserved
       if (!building && !stillFrame) for (const [id, route] of spaceVisits) {
@@ -1292,6 +1549,16 @@ function CampusView({
         ? walkers.filter(w => park.withinReach(boss, w)).sort((a, b) =>
           Math.hypot(a.x - boss.x, a.y - boss.y) - Math.hypot(b.x - boss.x, b.y - boss.y))
         : []
+      if (program) {
+        let nearby: number | undefined
+        if (program.observePeople && trip && traveling) {
+          nearby = inReach.length
+          if (!traveling.arrived) for (const person of walkers) {
+            if (park.withinReach(traveling, person)) nearby++
+          }
+        }
+        program.sample(trip ? traveling : undefined, bossWalk, nearby)
+      }
       const closest = inReach.find(w => w.botId === (walkChatId ?? requested)) ?? inReach[0]
       if (closest?.botId !== nearby.current.botId) {
         nearby.current = { botId: closest?.botId, until: nowSec + 4 }
@@ -1330,10 +1597,12 @@ function CampusView({
 
       if (visitor) visit(visitor.roomId, 'boss', visitor, arrivedSpace !== visitor.roomId, true)
       arrivedSpace = visitor?.roomId
-      const originX = Math.round(cam.w / 2 - cam.cx * cam.scale)
-      const originY = Math.round(cam.h / 2 - cam.cy * cam.scale)
       // Ignore the sub-pixel tail of the zoom easing once the canvas transform settles.
-      const scale = Math.fround(cam.scale)
+      const { originX, originY, scale } = cameraViewport(cam)
+      liveRef.current.onSceneFrame?.({
+        originX, originY, scale, surface,
+        walking: walkingBoss, moving: walking, paused: !!program?.paused, room: focusedId, boss
+      })
       if (readyRoom) campus.placeScreen(readyRoom.roomId, originX + readyRoom.x * scale, originY + readyRoom.y * scale, scale)
       else campus.placeScreen(undefined, 0, 0, scale)
       const viewKey = [frameLocale, cam.w, cam.h, cam.dpr, originX, originY, scale].join(',')
@@ -1342,12 +1611,15 @@ function CampusView({
       const powered = cellsOnDeck.length > 0
       const stableScale = lastScale === scale
       lastScale = scale
-      const dry = stationary && lastLight === light && !light.rain
+      const baseValid = stationary && lastLight === light
+      const dry = baseValid && !light.rain
       const staticGround = dry && !building
       lastLight = light
-      if (!dry || base?.key !== currentArt.baseKey) base = undefined
+      if (!baseValid || base?.key !== currentArt.baseKey) {
+        if (base) { releaseCanvas(base.canvas); base = undefined }
+      }
       if (!staticGround || ground?.art !== currentArt || ground.powered !== powered) {
-        ground = undefined
+        if (ground) { releaseCanvas(ground.canvas); ground = undefined }
       }
       const backing = currentArt.staticGround && ground ? ground : base
       if (backing) {
@@ -1357,7 +1629,7 @@ function CampusView({
       } else if (currentArt.sky) {
         ctx.fillStyle = currentArt.sky
         ctx.fillRect(0, 0, cam.w, cam.h)
-      } else drawPlaza(ctx, cam, light, T)
+      } else drawPlaza(ctx, cam, light, T, false)
 
       let inAisle = boss && !boss.atOffice && !boss.inStudio
       const paintWalker = (walker: NonNullable<typeof opening>['walkers'][number]) => {
@@ -1370,21 +1642,29 @@ function CampusView({
         const clipped = surface && inAisle && clipTerrain(ctx, surface, boss)
         oval(ctx, Math.round(x), Math.round(y), 10, 3, '#06112888')
         if (boss.arrived && employeePresent) drawGreeting(ctx, bossAvatar, x, y, T, greetingAge, true)
-        else drawPerson(ctx, x, y, bossAvatar, T, boss.arrived ? 'idle' : 'walk', '',
+        else drawPerson(ctx, x, y, bossAvatar, T, boss.arrived || paused ? 'idle' : 'walk', '',
           boss.arrived ? (closest && closest.x < x ? -1 : 1) : boss.dir, 1, 0, true)
         if (clipped) ctx.restore()
       }
 
       // Paint each visitor once, behind any desk or wall between them and the camera.
-      const visitors: (Traveler | InterviewGuest)[] = [...travelers.values()]
+      type Figure = Traveler | InterviewGuest | ReturnType<SceneProgram['sprites']>[number]
+      const visitors: Figure[] = [...travelers.values()]
       if (guest) visitors.push(guest)
+      // Preview programs supply a completed frame. Never feed them live movement.
+      if (campus.program) visitors.push(...campus.program.sprites(surface))
       const unpainted = new Set(visitors.sort((a, b) => a.y - b.y))
       // Guests inside the office are painted with it, never behind a nearby room.
-      const canBeOccluded = (person: Traveler | InterviewGuest) =>
-        !person.inStudio && !person.behindDesk && !person.atOffice
-      const paintVisitor = (person: Traveler | InterviewGuest) => {
+      const canBeOccluded = (person: Figure) =>
+        'paintProgram' in person || (!person.inStudio && !person.behindDesk && !person.atOffice)
+      const paintVisitor = (person: Figure) => {
         unpainted.delete(person)
         const clipped = surface && canBeOccluded(person) && clipTerrain(ctx, surface, person)
+        if ('paintProgram' in person) {
+          paintIsolated(ctx, 'program-sprite', () => person.paintProgram(ctx))
+          if (clipped) ctx.restore()
+          return
+        }
         if ('interview' in person) {
           drawInterview(ctx, person, T, officeSite.facing === 'right' ? -1 : 1)
           if (clipped) ctx.restore()
@@ -1499,36 +1779,48 @@ function CampusView({
           const frame = {
             runtime: artRuntime, reduced: reducedMotion.matches, time: T, toWorld: artRuntime && world.inverse(),
             cache: stableScale ? animation?.cache : undefined,
-            interval: reducedMotion.matches || !interval ? 0 : moving ? interval : interval * 2
+            interval: reducedMotion.matches || !interval ? 0 : moving ? interval : interval * 2,
+            cssScale: scale
           }
           const platformArt = { power: powerArt }
           const drawPublic = (layer: 'land' | 'front') =>
-            drawPublicLayer(ctx, transition, frame, powered, platformArt, layer)
+            paintIsolated(ctx, 'public:' + layer, () => drawPublicLayer(ctx, transition, frame, powered, platformArt, layer))
           if (!ground || !currentArt.staticGround) {
             if (!base) {
-              baseLayer(ctx, transition, frame, cam)
-              if (dry && design) base = { canvas: copyGround(canvas), key: currentArt.baseKey }
+              paintIsolated(ctx, 'baseLayer', () => baseLayer(ctx, transition, frame, cam))
+              if (baseValid && (design || light.rain > 0)) base = { canvas: copyGround(canvas), key: currentArt.baseKey }
             }
-            groundLayers(ctx, campus, transition, frame, cam, drawPublic)
+            if (!currentArt.sky && light.rain > 0) {
+              drawPlazaRipples(ctx, cam, light, T)
+            }
+            paintIsolated(ctx, 'groundLayers', () => groundLayers(ctx, campus, transition, frame, cam, drawPublic))
             // Dry paths and shadows remain still even when a lake underneath ripples.
             // In rain the reflections and splashes are part of the live painter.
             if (!ground) {
               const overlay = staticGround && !currentArt.staticGround ? groundLayer(canvas) : undefined
               const ink = overlay ?? ctx
               if (overlay) ink.setTransform(ctx.getTransform())
-              if (powered) drawGround(ink, station.x, station.y, 84, 12, light, T)
+              if (powered) {
+                const clippedDeck = surface && clipTerrain(ink, surface, station, podVisualRadius('service'))
+                drawGround(ink, station.x, station.y, 84, 12, light, T)
+                if (clippedDeck) ink.restore()
+              }
               // Include the longest sun shadow, wet reflections, glows and adjoining bridges.
-              const halfWidth = cam.w / (2 * cam.scale)
-              const halfHeight = cam.h / (2 * cam.scale)
+              const halfWidth = cam.w / (2 * scale)
+              const halfHeight = cam.h / (2 * scale)
               const visiblePods = currentPods.filter(p =>
                 Math.abs(p.x - cam.cx) <= halfWidth + 210 && Math.abs(p.y - cam.cy) <= halfHeight + 140)
               for (const pod of visiblePods) {
                 const office = pod.kind === 'boss'
+                const clippedShadow = surface && clipTerrain(ink, surface, pod, podVisualRadius(pod.kind))
                 drawGround(ink, pod.x, pod.y + (office ? OFFICE_CENTER_Y : 0), office ? OFFICE_RADIUS : 96, office ? 28 : 12, light, T)
+                if (clippedShadow) ink.restore()
               }
               for (const pod of visiblePods) {
                 const office = pod.kind === 'boss'
+                const clippedShadow = surface && clipTerrain(ink, surface, pod, podVisualRadius(pod.kind))
                 drawSunShadow(ink, pod.x, pod.y + (office ? OFFICE_CENTER_Y + 28 : 12), light, office ? OFFICE_RADIUS - 1 : 94)
+                if (clippedShadow) ink.restore()
               }
               if (!currentArt.paths) {
                 for (const pod of visiblePods) {
@@ -1549,7 +1841,7 @@ function CampusView({
                 drawAisle(ink, u, v, w, d, light, T, currentArt.path)
                 if (z) ink.translate(0, z)
               }
-              if (currentArt.lanes) currentArt.lanes(ink, cam, paintAisle, currentArt.path)
+              if (currentArt.lanes) paintIsolated(ink, 'lanes', () => currentArt.lanes!(ink, currentArt.path))
               light.paint?.ground(ink, cam, light, T)
               if (!currentArt.lanes && currentArt.paths) {
                 for (const aisle of currentArt.paths.aisles) paintAisle(...aisle)
@@ -1606,24 +1898,6 @@ function CampusView({
             const custom = deckDrawing(ctx, frame, id, platformArt[id])
             atBuilding(ctx, site, () => drawPowerStation(ctx, cellsOnDeck, T, light, custom))
           }
-          at(ctx, ...CHECK_IN, () => {
-            const art = roomArt('gate')
-            const worker = sceneActor ? easeSmooth(1 - Math.hypot(sceneActor.x - CHECK_IN[0], sceneActor.y - CHECK_IN[1]) / 44) : 0
-            drawCheckInGate(ctx, T, Math.max(opening?.gateOpen ?? 0, worker), opening?.checkInAlpha ?? 0, opening?.stamp, {
-              weather: (light.rain && light.paint?.rain) || (light.snow && light.paint?.snow) ? light : undefined,
-              customApproach: !!currentArt.paving || !!currentArt.paths?.access,
-              shell: art?.shell ? () => drawArt(ctx, art.shell, frame, 'gate') : undefined,
-              front: art?.front ? () => drawArt(ctx, art.front, frame, 'gate') : undefined,
-              passing: () => {
-                for (const walker of inHall) {
-                  if (!walker.passingGate) continue
-                  at(ctx, -CHECK_IN[0], -CHECK_IN[1], () => drawArrival(ctx, walker, T))
-                  inHall.delete(walker)
-                }
-              }
-            })
-          })
-          drawOutdoorWeather(ctx, cam, light, T)
 
           let worker: { x: number; y: number; z?: number } | undefined = sceneActor
           const paintWorker = () => {
@@ -1634,18 +1908,90 @@ function CampusView({
             worker = undefined
           }
 
-          // 4. Depth-sorted rooms, with selected room painted last on top of dim spotlight
-          const platforms = currentArt.platforms.filter(p => powered || p.roomId !== 'power')
-          const sorted = [...currentPods, ...landmarks, ...platforms].sort(
-              (a, b) => Number(a.roomId === focusedId) - Number(b.roomId === focusedId) || (a.y + (a.z ?? 0)) - (b.y + (b.z ?? 0))
+          const paintGate = () => {
+            at(ctx, ...CHECK_IN, () => {
+              const art = roomArt('gate')
+              const gateOpen = sceneActor ? easeSmooth(1 - Math.hypot(sceneActor.x - CHECK_IN[0], sceneActor.y - CHECK_IN[1]) / 44) : 0
+              drawCheckInGate(ctx, T, Math.max(opening?.gateOpen ?? 0, gateOpen), opening?.checkInAlpha ?? 0, opening?.stamp, {
+                weather: (light.rain && light.paint?.rain) || (light.snow && light.paint?.snow) ? light : undefined,
+                customApproach: !!currentArt.paving || !!currentArt.paths?.access,
+                shell: art?.shell ? () => paintIsolated(ctx, 'gate:shell', () => drawArt(ctx, art.shell, frame, 'gate')) : undefined,
+                front: art?.front ? () => paintIsolated(ctx, 'gate:front', () => drawArt(ctx, art.front, frame, 'gate')) : undefined,
+                passing: () => {
+                  for (const walker of inHall) {
+                    if (!walker.passingGate) continue
+                    at(ctx, -CHECK_IN[0], -CHECK_IN[1], () => drawArrival(ctx, walker, T))
+                    inHall.delete(walker)
+                  }
+                }
+              })
+            })
+          }
+
+          // 4. Depth-sorted rooms, landmarks, platforms and gate, with selected room painted last on top of dim spotlight
+          if (
+            lastSortPods !== currentPods ||
+            lastSortLandmarks !== landmarks ||
+            lastSortPlatforms !== currentArt.platforms ||
+            lastSortPowered !== powered
+          ) {
+            const platforms = currentArt.platforms.filter(p => powered || p.roomId !== 'power')
+            const gateEntry = { roomId: '__gate__', kind: 'gate' as const, x: CHECK_IN[0], y: CHECK_IN[1], z: 0 }
+            cachedSortEntities = [...currentPods, ...landmarks, ...platforms, gateEntry]
+            lastSortPods = currentPods
+            lastSortLandmarks = landmarks
+            lastSortPlatforms = currentArt.platforms
+            lastSortPowered = powered
+          }
+          const sorted = sortCampusEntities(
+            cachedSortEntities as (CampusPod | (typeof landmarks)[number] | ServicePlot | { roomId: string; kind: 'gate'; x: number; y: number; z: number })[],
+            focusedId
           )
+          let outdoorWeatherPainted = false
+          const flushOutdoorBeforeSpotlight = () => {
+            if (outdoorWeatherPainted) return
+            for (const person of unpainted) if (canBeOccluded(person)) paintVisitor(person)
+            for (const walker of inHall) {
+              if (walker.inStudio || walker.behindDesk || walker.atOffice) continue
+              paintWalker(walker)
+              inHall.delete(walker)
+            }
+            if (inAisle && boss) {
+              paintBoss(boss.x, boss.y)
+              inAisle = false
+            }
+            if (worker) paintWorker()
+            drawPublic('front')
+            paintIsolated(ctx, 'outdoorWeather', () => drawOutdoorWeather(ctx, cam, light, T))
+            outdoorWeatherPainted = true
+          }
 
           const dropped = droppedRef.current
           const dropElapsed = dropped ? nowSec - dropped.at : 99
 
           for (const pod of sorted) {
+            if (pod.kind === 'gate') {
+              const gateRadius = podVisualRadius('service')
+              const behindGate = (p: { x: number; y: number; z?: number }) =>
+                Math.abs(p.x - pod.x) < gateRadius && p.y + (p.z ?? 0) < pod.y
+              for (const person of unpainted) if (canBeOccluded(person) && behindGate(person)) paintVisitor(person)
+              for (const walker of inHall) {
+                if (walker.passingGate || walker.inStudio || walker.behindDesk || !behindGate(walker)) continue
+                paintWalker(walker)
+                inHall.delete(walker)
+              }
+              if (inAisle && boss && behindGate(boss)) {
+                paintBoss(boss.x, boss.y)
+                inAisle = false
+              }
+              if (worker && behindGate(worker)) paintWorker()
+              paintGate()
+              continue
+            }
             if (pod.kind === 'service') {
-              const behind = (p: { x: number; y: number; z?: number }) => Math.abs(p.x - pod.x) < 88 && p.y + (p.z ?? 0) < pod.y + (pod.z ?? 0) - 20
+              const serviceRadius = podVisualRadius('service')
+              const behind = (p: { x: number; y: number; z?: number }) =>
+                Math.abs(p.x - pod.x) < serviceRadius && p.y + (p.z ?? 0) < pod.y + (pod.z ?? 0) - 20
               for (const person of unpainted) if (canBeOccluded(person) && behind(person)) paintVisitor(person)
               for (const walker of inHall) {
                 if (walker.inStudio || walker.behindDesk || !behind(walker)) continue
@@ -1657,7 +2003,7 @@ function CampusView({
                 inAisle = false
               }
               if (worker && behind(worker)) paintWorker()
-              const clipped = surface && clipTerrain(ctx, surface, pod, 88)
+              const clipped = surface && clipTerrain(ctx, surface, pod, serviceRadius)
               paintPlatform(pod)
               if (clipped) ctx.restore()
               continue
@@ -1667,36 +2013,32 @@ function CampusView({
               if (places.has(pod.roomId)) {
                 placePlate(pod.roomId, pod.x, pod.y + 43, hidePlates || !!interior || Boolean(focusedId && focusedId !== pod.roomId))
               }
-              for (const person of unpainted) {
-                if (canBeOccluded(person) && behindLandmark(pod, person.x, person.y, person.z)) paintVisitor(person)
-              }
-              for (const walker of inHall) {
-                if (!walker.behindDesk && !walker.inStudio && behindLandmark(pod, walker.x, walker.y, walker.z)) {
-                  paintWalker(walker)
-                  inHall.delete(walker)
+              if (pod.space?.world && interior && !stillFrame) {
+                flushOutdoorBeforeSpotlight()
+              } else {
+                for (const person of unpainted) {
+                  if (canBeOccluded(person) && behindLandmark(pod, person.x, person.y, person.z)) paintVisitor(person)
                 }
+                for (const walker of inHall) {
+                  if (!walker.behindDesk && !walker.inStudio && behindLandmark(pod, walker.x, walker.y, walker.z)) {
+                    paintWalker(walker)
+                    inHall.delete(walker)
+                  }
+                }
+                if (inAisle && boss && behindLandmark(pod, boss.x, boss.y, boss.z)) {
+                  paintBoss(boss.x, boss.y)
+                  inAisle = false
+                }
+                if (worker && behindLandmark(pod, worker.x, worker.y, worker.z)) paintWorker()
               }
-              if (inAisle && boss && behindLandmark(pod, boss.x, boss.y, boss.z)) {
-                paintBoss(boss.x, boss.y)
-                inAisle = false
-              }
-              if (worker && behindLandmark(pod, worker.x, worker.y, worker.z)) paintWorker()
-              const clipped = surface && !interior && pod.cells.length === 1 && clipTerrain(ctx, surface, pod, 148)
-              const isWorld = pod.space?.world
-              if (isWorld && interior && !stillFrame) {
-                const strength = reducedMotion.matches ? 1 : easeSmooth((nowSec - cam.selectedAt) / 0.34)
-                rect(ctx, cam.cx - cam.w / cam.scale, cam.cy - cam.h / cam.scale,
-                  2 * cam.w / cam.scale, 2 * cam.h / cam.scale, `rgba(5,14,32,${0.45 * strength})`)
-              }
-              at(ctx, pod.x, pod.y, () => {
-                if (!interior || isWorld) drawArt(ctx, pod.front, frame, pod.roomId, stage(pod.roomId))
-                if (interior) drawArt(ctx, interior, frame, 'inside:' + pod.roomId)
-              })
-              const bound = isWorld && !building && campus.worldDraw.draw(ctx, pod, campus.worldFrame(pod.roomId), T, id => {
-                if (id === BOSS_ID) return visitor?.roomId === pod.roomId ? snap?.config.bossAvatar ?? DEFAULT_BOSS_AVATAR : undefined
-                return seated.get(id) === pod.roomId ? participants.get(id)?.avatar : undefined
-              }, () => campus.requestWorldFrame(pod.roomId), world)
-              drawAttachments(ctx, pod, frame, !!interior, stage(pod.roomId))
+              const clipped = surface && !interior && clipTerrain(ctx, surface, pod, podVisualRadius('decoration'))
+              const bound = !!paintIsolated(ctx, 'decoration:' + pod.roomId, () => drawDecorationSite(
+                ctx, campus, pod, frame, stage(pod.roomId), {
+                  interior, stillFrame: !!stillFrame, building, reducedMotion: reducedMotion.matches,
+                  cam, nowSec, time: T, world, visitorRoomId: visitor?.roomId,
+                  bossAvatar: snap?.config.bossAvatar ?? DEFAULT_BOSS_AVATAR, seated, participants
+                }
+              ))
               if (!bound && interior && boss?.insideDoor && boss.roomId === pod.roomId) paintBoss(boss.x, boss.y)
               if (clipped) ctx.restore()
               continue
@@ -1735,26 +2077,28 @@ function CampusView({
             placePlate(pod.roomId, pod.x + (aboveWalk ? 22 : 0), pod.top + (pod.kind === 'boss' ? 66 : aboveWalk ? 36 : 43), hidePlates || Boolean(focusedId && !isSelected))
 
             if (isSelected) {
+              // Flush outdoor walkers and weather beneath the spotlight veil so
+              // non-focused characters dim cleanly and the inspected room stays dry.
+              flushOutdoorBeforeSpotlight()
               rect(
                 ctx,
-                cam.cx - cam.w / cam.scale,
-                cam.cy - cam.h / cam.scale,
-                (2 * cam.w) / cam.scale,
-                (2 * cam.h) / cam.scale,
+                cam.cx - cam.w / scale,
+                cam.cy - cam.h / scale,
+                (2 * cam.w) / scale,
+                (2 * cam.h) / scale,
                 `rgba(5, 14, 32, ${0.53 * focused})`
               )
             }
 
             // Frustum cull offscreen pods
             if (!roomArt(pod.roomId) && (
-              Math.abs(pod.x - cam.cx) * cam.scale > cam.w / 2 + cam.scale * OFFICE_RADIUS ||
-              Math.abs(pod.top - cam.cy) * cam.scale > cam.h / 2 + cam.scale * OFFICE_TOP
+              Math.abs(pod.x - cam.cx) * scale > cam.w / 2 + scale * OFFICE_RADIUS ||
+              Math.abs(pod.top - cam.cy) * scale > cam.h / 2 + scale * OFFICE_TOP
             )) {
               continue
             }
 
-            const behind = (p: { x: number; y: number; z?: number }) =>
-              p.y + (p.z ?? 0) < pod.top + (pod.z ?? 0) - 22 && Math.abs(p.x - pod.x) <= 110
+            const behind = (p: { x: number; y: number; z?: number }) => behindPod(pod, p)
             for (const person of unpainted) {
               if (canBeOccluded(person) && behind(person)) paintVisitor(person)
             }
@@ -1771,7 +2115,7 @@ function CampusView({
             }
 
             const side = pod.facing === 'right' ? -1 : 1
-            const clipped = surface && !isSelected && clipTerrain(ctx, surface, pod, pod.kind === 'boss' ? OFFICE_RADIUS : 102)
+            const clipped = surface && !isSelected && clipTerrain(ctx, surface, pod, podVisualRadius(pod.kind))
             at(ctx, pod.x, pod.top, () => {
               if (side < 0) ctx.scale(-1, 1)
               if (pod.kind === 'meeting') ctx.scale(HALL_SCALE, HALL_SCALE)
@@ -1785,10 +2129,10 @@ function CampusView({
               const meeting = pod.kind === 'meeting' ? displayedMeeting : undefined
               const closed = (meeting?.scene?.curtains ?? room?.curtains) === 'closed'
               const dim = 1 - (meeting?.scene?.lighting ?? room?.lighting ?? 1)
-              const drawFurniture = art?.desk ? () => drawArt(ctx, art.desk, frame, pod.roomId) : undefined
+              const drawFurniture = art?.desk ? () => paintIsolated(ctx, 'room:desk:' + pod.roomId, () => drawArt(ctx, art.desk, frame, pod.roomId)) : undefined
               if (office && !art?.shell && !closed) drawSkyline(ctx, light, false, T)
-              drawArt(ctx, art?.shell, frame, pod.roomId)
-              if (art?.floor) drawRoomFloor(ctx, office, art.floor, frame, pod.roomId)
+              if (art?.shell) paintIsolated(ctx, 'room:shell:' + pod.roomId, () => drawArt(ctx, art.shell, frame, pod.roomId))
+              if (art?.floor) paintIsolated(ctx, 'room:floor:' + pod.roomId, () => drawRoomFloor(ctx, office, art.floor, frame, pod.roomId))
               const streetView = !art?.shell && !isSelected && !office && side > 0 && pod.v * 74 - 37 === GATE.v &&
                 (!currentArt.paths || currentArt.paths.aisles.some(([u, v, w, d]) =>
                   v + d / 2 === GATE.v && u <= pod.u * 74 && u + w >= pod.u * 74))
@@ -1796,8 +2140,8 @@ function CampusView({
                 const surface = getRoomSurface(pod.kind === 'studio' ? pod.pigmentIndex : pod.kind, light, !!art?.floor, closed, streetView, !!art?.railing)
                 ctx.drawImage(surface, -surface.width / 2, office ? -OFFICE_TOP : pod.kind === 'library' ? -98 : -88)
               }
-              if (office) drawArt(ctx, art?.railing, frame, pod.roomId)
-              drawArt(ctx, art?.back, frame, pod.roomId)
+              if (office && art?.railing) paintIsolated(ctx, 'room:railing:' + pod.roomId, () => drawArt(ctx, art.railing, frame, pod.roomId))
+              if (art?.back) paintIsolated(ctx, 'room:back:' + pod.roomId, () => drawArt(ctx, art.back, frame, pod.roomId))
               const shade = (opacity: number) => {
                 if (!opacity) return
                 if (office) at(ctx, 0, OFFICE_CENTER_Y, () => drawRoomShade(ctx, opacity, OFFICE_RADIUS, 68))
@@ -1817,31 +2161,31 @@ function CampusView({
                     ? () => inWorld(() => drawArrival(ctx, bossArrival, T))
                     : boss?.behindDesk ? () => inWorld(() => paintBoss(boss.x, boss.y)) : undefined,
                   pose: greeting ? 'raise' : 'type',
-                  showProjectRackGlow: cam.hoverOfficeItem === 'projects'
+                  showProjectRackGlow: cam.hoverOfficeItem === 'projects' && !art?.shell && !art?.desk
                 }))
-                if (art?.partition) drawArt(ctx, art.partition, frame, pod.roomId)
+                if (art?.partition) paintIsolated(ctx, 'room:partition:' + pod.roomId, () => drawArt(ctx, art.partition, frame, pod.roomId))
                 else if (!art?.shell) drawOfficePartition(ctx)
                 drawSecretaryDesk(ctx, T, snap?.secretary.avatar ?? DEFAULT_SECRETARY_AVATAR, busy, secretaryAway,
                   secretaryArrival?.behindDesk
                     ? () => inWorld(() => drawArrival(ctx, secretaryArrival, T))
                     : secretary?.behindDesk ? () => inWorld(() => paintVisitor(secretary)) : undefined,
-                  art?.secretaryDesk ? () => drawArt(ctx, art.secretaryDesk, frame, pod.roomId) : undefined,
+                  art?.secretaryDesk ? () => paintIsolated(ctx, 'room:secDesk:' + pod.roomId, () => drawArt(ctx, art.secretaryDesk, frame, pod.roomId)) : undefined,
                   guest?.arrived && guest.greeting > .32 && guest.greeting < .86 ? { pose: 'nod', expression: 'smile' } :
                     !busy && speakerId === SECRETARY_ID ? invitationGreeting :
                       parkGreeting && !secretaryAway && !busy && !guest && !meetings.has(SECRETARY_ID) &&
                       isAvailable(snap, SECRETARY_ID, actors.get(SECRETARY_ID)?.activity) ? parkGreeting(SECRETARY_ID) : undefined)
-                if (art?.entrance) drawArt(ctx, art.entrance, frame, pod.roomId)
+                if (art?.entrance) paintIsolated(ctx, 'room:entrance:' + pod.roomId, () => drawArt(ctx, art.entrance, frame, pod.roomId))
                 else if (!art?.shell) drawOfficeSteps(ctx, officeDoor, light, T)
                 const drawGuests = () => inWorld(() => {
-                  for (const person of unpainted) if (person.onSofa) paintVisitor(person)
+                  for (const person of unpainted) if ('onSofa' in person && person.onSofa) paintVisitor(person)
                 })
                 if (art?.sofa) {
-                  drawArt(ctx, art.sofa, frame, pod.roomId)
+                  paintIsolated(ctx, 'room:sofa:' + pod.roomId, () => drawArt(ctx, art.sofa, frame, pod.roomId))
                   drawGuests()
                 } else drawOfficeSofa(ctx, drawGuests)
                 if (waitingAtDesk) drawSign(ctx, 109, -76, tr('campus.desk') + ' · ' + tr('common.waiting') + ' ' + waitingAtDesk.toLocaleString(getLanguage().intlLocale), '#10243d', BRASS, 7)
                 const [mx, my] = BOSS_MONITOR
-                if (cam.hoverOfficeItem === 'computer') halo(ctx, mx, my - 17, 24, '#91f8edab')
+                if (cam.hoverOfficeItem === 'computer' && !art?.desk) halo(ctx, mx, my - 17, 24, '#91f8edab')
                 const visible = Math.min(bossRobots.length, BOSS_ROBOT_SLOTS.length)
                 for (let i = visible - 1; i >= 0; i--) {
                   const robot = bossRobots[i]
@@ -2065,7 +2409,7 @@ function CampusView({
                 if (walker?.atOffice && !walker.behindDesk) drawArrival(ctx, walker, T)
               }
               if (boss?.atOffice && !boss.behindDesk) paintBoss(boss.x, boss.y)
-              for (const person of unpainted) if (person.atOffice) paintVisitor(person)
+              for (const person of unpainted) if ('atOffice' in person && person.atOffice) paintVisitor(person)
             }
           }
 
@@ -2073,14 +2417,17 @@ function CampusView({
           for (const walker of inHall) paintWalker(walker)
           if (inAisle && boss) paintBoss(boss.x, boss.y)
           if (worker) paintWorker()
-          drawPublic('front')
+          if (!outdoorWeatherPainted) {
+            drawPublic('front')
+            paintIsolated(ctx, 'outdoorWeather', () => drawOutdoorWeather(ctx, cam, light, T))
+          }
           if (walkingBoss || positioned) {
             // A screen-sized gold pointer keeps the player visible beneath roofs.
             const x = boss?.x ?? bossHome.x
             const y = (boss?.y ?? bossHome.y) - 35
             ctx.save()
             ctx.translate(x, y)
-            ctx.scale(1 / cam.scale, 1 / cam.scale)
+            ctx.scale(1 / scale, 1 / scale)
             ctx.translate(0, reducedMotion.matches ? 0 : Math.sin(T * 4) * 1.5)
             ctx.beginPath()
             ctx.roundRect(-22, -26, 44, 19, 8)
@@ -2102,57 +2449,76 @@ function CampusView({
             ctx.fill()
             ctx.restore()
           }
-          characters?.finishPainting(ctx)
+          if (characters) paintIsolated(ctx, 'characters:finish', () => characters.finishPainting(ctx))
           // Attach feedback to the employee, including while visiting the boss or walking home.
           if (positions && !reducedMotion.matches) for (const fx of celebrationsRef.current) {
             const person = positions.get(fx.botId)
             if (person) drawCelebration(ctx, person.x, person.y - (fx.kind === 'approve' ? 32 : 48), nowSec - fx.startedAt, fx.kind)
           }
-          if (!stillFrame) drawSelection(ctx, campus, cam, pointerRef.current)
+          if (!stillFrame) paintIsolated(ctx, 'selection', () => drawSelection(ctx, campus, cam, pointerRef.current))
         },
-        cam.scale
+        scale
       )
 
       characters?.end()
       artRuntime?.end()
       if (stillFrame) {
-        if (step && !step.capture) return
+        if (step && !step.capture) return null
+        const profile = stillFrame.profile
+        if (profile && !rehearsal) {
+          const pixels = (c?: HTMLCanvasElement) => c ? c.width * c.height : 0
+          const more = profile.sample(performance.now() - paintStart, {
+            ground: pixels(base?.canvas) + pixels(ground?.canvas),
+            art: animation?.cache.cachedPixels ?? 0, world: campus.worldDraw.cachedPixels
+          })
+          if (more) {
+            // Yield between draws, reuse camera and caches, encode only the final image.
+            sampleTimer = window.setTimeout(() => {
+              try { drawFrame(performance.now(), true) } catch { profile.failed() }
+            }, 0)
+            return null
+          }
+        }
         // React can replay mount effects. Deliver the completed canvas only once.
         captured.current = stillFrame
         stillFrame.onFrame(canvas, {
           x: (cam.w / 2 - originX) / scale, y: (cam.h / 2 - originY) / scale, scale,
           ...(take && { time: nowSec, focused: !!take.focus })
         })
-        return
+        return null
       }
       if (guest?.notify) liveRef.current.onCandidateArrived?.(guest.notify)
       // A moving target can enter or leave a stationary pointer even between mouse events.
       const pointer = artPointer.current
       if (pointer && !pointerRef.current) {
-        const wx = cam.cx + (pointer[0] - cam.w / 2) / cam.scale
-        const wy = cam.cy + (pointer[1] - cam.h / 2) / cam.scale
-        artRuntime?.hover(artRuntime?.hit(wx, wy))
+        const { x: wx, y: wy } = screenToWorld(cam, pointer[0], pointer[1])
+        artRuntime?.hover(artRuntime?.hit(wx, wy, createArtOcclusionPredicate(campus, wx, wy, liveRef.current.selectedRoomId)))
         const hint = hintRef.current
         if (hint && !hint.hidden && hintLocale !== frameLocale) {
-          const box = canvas.getBoundingClientRect()
-          const hit = hitTest(box.left + pointer[0], box.top + pointer[1])
-          if (hit && 'hint' in hit && hit.hint) {
-            hint.textContent = hit.hint
-            hint.style.left = Math.max(8, Math.min(pointer[0] + 12, box.width - hint.offsetWidth - 8)) + 'px'
-          } else hint.hidden = true
+          const box = getCanvasBox()
+          const hit = box ? hitTest(box.left + pointer[0], box.top + pointer[1]) : null
+          if (hit && 'hint' in hit && hit.hint && box) {
+            const robot = hit.type === 'robot' || (hit.type === 'computer' && !!hit.sessionId)
+            hintMeasureRef.current.text = ''
+            showHint(hit.hint, robot, pointer[0], pointer[1], box.width)
+          } else hideHint()
         }
         hintLocale = frameLocale
         if (cam.hoverOfficeItem === 'robot' && hint && !hint.hidden) {
           const robot = pickRobot(botHitsRef.current, wx, wy)
-          if (!robot) hint.hidden = true
-          else if (hint.textContent !== robot.hint) hint.textContent = robot.hint
+          if (!robot) hideHint()
+          else if (hint.textContent !== robot.hint) {
+            const box = getCanvasBox()
+            hintMeasureRef.current.text = ''
+            if (box) showHint(robot.hint, true, pointer[0], pointer[1], box.width)
+            else hint.textContent = robot.hint
+          }
         }
       }
 
       const positionAbove = (el: HTMLElement, p: Stroller, offset: number) => {
-        const x = Math.round(originX + p.x * cam.scale)
-        const y = Math.round(originY + (p.y - 39) * cam.scale) - offset
-        const transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`
+        const { x, y } = worldToScreen(cam, p.x, p.y - 39)
+        const transform = `translate(${x}px, ${y - offset}px) translate(-50%, -100%)`
         if (el.style.transform !== transform) el.style.transform = transform
       }
       const speech = speechRef.current
@@ -2162,7 +2528,7 @@ function CampusView({
           const actor = travelers.get(strollTurn.speaker)!
           // Keep the tail over the speaker, but clear both faces on a diagonal path.
           const top = Math.min(speakers[0].y, speakers[1].y)
-          positionAbove(speech, actor, 8 + (actor.y - top) * cam.scale)
+          positionAbove(speech, actor, 8 + (actor.y - top) * scale)
           const name = participants.get(actor.botId)!.name
           if (speech.firstElementChild!.textContent !== name) speech.firstElementChild!.textContent = name
           if (speech.lastElementChild!.textContent !== strollLine) speech.lastElementChild!.textContent = strollLine
@@ -2180,8 +2546,7 @@ function CampusView({
       if (bubble) {
         if (bubble.hidden !== !thought) bubble.hidden = !thought
         if (thought) {
-          const x = Math.round(cam.w / 2 + (thoughtX - cam.cx) * cam.scale)
-          const y = Math.round(cam.h / 2 + (thoughtY - cam.cy) * cam.scale)
+          const { x, y } = worldToScreen(cam, thoughtX, thoughtY)
           const transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`
           if (bubble.style.transform !== transform) bubble.style.transform = transform
           const text = bubble.firstElementChild!
@@ -2190,21 +2555,67 @@ function CampusView({
       }
 
       const invite = invitationRef.current
-      if (invite && speakerId && !invite.matches(':hover, :focus-within')) {
-        const point = travelers.get(speakerId) ?? meetings.get(speakerId)?.points.at(-1)
-          ?? homeRoutes.get(speakerId)?.points.at(-1)
-        if (point) {
-          const x = Math.round(cam.w / 2 + (point.x - cam.cx) * cam.scale)
-          const y = Math.round(cam.h / 2 + (point.y - 43 - cam.cy) * cam.scale)
-          invite.style.setProperty('--speaker-x', x + 'px')
-          invite.style.setProperty('--speaker-y', y + 'px')
+      if (!invite) {
+        if (lastInviteEl) inviteObserver?.unobserve(lastInviteEl)
+        if (lastInvitePositioned) {
+          lastInvitePositioned = false
+          lastInviteNotify?.(false)
         }
+        lastInviteEl = null
+        lastInviteTransform = ''
+        lastInviteTailOffset = Number.NaN
+        lastInviteW = 0
+        lastInviteNotify = undefined
+      } else if (speakerId) {
+        const isNewInvite = invite !== lastInviteEl
+        if (isNewInvite) {
+          if (lastInviteEl) inviteObserver?.unobserve(lastInviteEl)
+          inviteObserver?.observe(invite)
+          lastInviteW = parseFloat(getComputedStyle(invite).width) || invite.getBoundingClientRect().width || 0
+        }
+        if (isNewInvite || !invite.matches(':hover, :focus-within')) {
+          const point = travelers.get(speakerId) ?? meetings.get(speakerId)?.points.at(-1)
+            ?? homeRoutes.get(speakerId)?.points.at(-1)
+          const screen = point ? worldToScreen(cam, point.x, point.y - 43) : undefined
+          const x = screen ? screen.x : Math.round(cam.w / 2)
+          const y = screen ? screen.y : Math.round(cam.h * 0.45)
+          const bubbleW = lastInviteW
+          const clampedLeft = Math.round(Math.max(12, Math.min(x - bubbleW / 2, cam.w - bubbleW - 12)))
+          const thinking = Boolean(liveRef.current.campus.invitation?.thinking)
+          const clampedTop = Math.round(thinking
+            ? Math.max(12, Math.min(y - 34, cam.h - 124))
+            : Math.max(12, Math.min(y - 92, cam.h - 196)))
+          const transform = `translate(${clampedLeft}px, ${clampedTop}px)`
+          const tailOffset = Math.round(Math.max(12, Math.min(x - clampedLeft - 7, Math.max(12, bubbleW - 26))))
+          if (isNewInvite || transform !== lastInviteTransform) {
+            invite.style.transform = transform
+            lastInviteTransform = transform
+          }
+          if (isNewInvite || tailOffset !== lastInviteTailOffset) {
+            invite.style.setProperty('--tail-offset', tailOffset + 'px')
+            lastInviteTailOffset = tailOffset
+          }
+          if (invite.dataset.positioned !== 'true') invite.dataset.positioned = 'true'
+          lastInviteEl = invite
+        }
+        const invitation = liveRef.current.campus.invitation
+        const ready = Boolean(invitation && !invitation.thinking && invite.dataset.positioned === 'true')
+        const notify = invitation?.onPositioned
+        if (lastInvitePositioned !== ready || lastInviteNotify !== notify) {
+          if (lastInvitePositioned && lastInviteNotify && lastInviteNotify !== notify) lastInviteNotify(false)
+          lastInvitePositioned = ready
+          lastInviteNotify = notify
+          notify?.(ready)
+        }
+      } else if (lastInvitePositioned) {
+        lastInvitePositioned = false
+        lastInviteNotify?.(false)
       }
 
       // Keep the secretary label anchored to the office, including mirrored layouts.
       if (plateEls.current.has('__hire__')) {
         const free = nextEmptyPlot(cells, design, campus.campusSize)
-        const [x, y] = free ? project(free[0] * 74, free[1] * 74, currentArt.paths?.surface?.height(...free)) : [0, 0]
+        const [x, y] = free ? project(free[0] * 74, free[1] * 74, surface?.height(...free)) : [0, 0]
         placePlate('__hire__', x, y, !free || hidePlates || Boolean(focusedId))
       }
       const officeSide = officeSite.facing === 'right' ? -1 : 1
@@ -2216,54 +2627,109 @@ function CampusView({
       if (power) {
         const hidden = hidePlates || Boolean(focusedId)
         if (power.hidden !== hidden) power.hidden = hidden
-        const x = Math.round(cam.w / 2 + (station.x - cam.cx) * cam.scale)
-        const y = Math.round(cam.h / 2 + (station.y - cam.cy) * cam.scale)
-        const transform = `translate(${x}px, ${y}px) scale(${cam.scale.toFixed(3)})`
+        const { x, y } = worldToScreen(cam, station.x, station.y)
+        const transform = `translate(${x}px, ${y}px) scale(${scale.toFixed(3)})`
         if (power.style.transform !== transform) power.style.transform = transform
-        power.classList.toggle('compact', cam.scale < 0.85)
+        power.classList.toggle('compact', scale < 0.85)
         power.classList.toggle('custom', !!(powerArt?.shell || powerArt?.cell))
-        const size = `${Math.max(6.5, Math.min(11.5, 14 / cam.scale)).toFixed(2)}px`
+        const powerFont = Math.round(Math.max(6.5, Math.min(11.5, 14 / scale)) * 2) / 2
+        const size = `${powerFont}px`
         if (power.style.fontSize !== size) power.style.fontSize = size
       }
 
       if (platesRef.current) {
-        const compact = !focusedId && cam.scale < 0.85
+        const compact = !focusedId && scale < 0.85
         if (platesRef.current.classList.contains('compact') !== compact)
           platesRef.current.classList.toggle('compact', compact)
         const font = focusedId
           ? 15
-          : Math.min(16, Math.max(Math.min(9, cam.w / 44), cam.scale * 8.6))
-        const size = `${font.toFixed(1)}px`
+          : Math.round(Math.min(16, Math.max(Math.min(9, cam.w / 44), scale * 8.6)))
+        const size = `${font}px`
         if (platesRef.current.style.fontSize !== size) platesRef.current.style.fontSize = size
       }
 
-      const pct = Math.round((cam.scale / Math.max(0.01, cam.base)) * 100)
+      const pct = Math.round((scale / Math.max(0.01, cam.base)) * 100)
       if (pct !== lastZoomTextRef.current) {
         lastZoomTextRef.current = pct
         setZoomText(pct)
       }
       if (!resized && animation) animation.cadence.painted(performance.now() - paintStart)
+      if (reducedMotion.matches && !moving && !worldHz) return null
+      return hz ? Math.max(0, nextPaint - performance.now()) : 0
+    }
+
+    const releaseBuffers = () => {
+      animation?.cache.clear()
+      if (base) {
+        releaseCanvas(base.canvas)
+        base = undefined
+      }
+      if (ground) {
+        releaseCanvas(ground.canvas)
+        ground = undefined
+      }
     }
 
     handleResize()
-    if (stillFrame) return
+    if (stillFrame?.profile || rehearsal) return () => {
+      disposed = true
+      window.clearTimeout(sampleTimer)
+      window.clearTimeout(rehearsalTimer)
+      releaseBuffers()
+    }
+    if (stillFrame) {
+      releaseBuffers()
+      return
+    }
     const observer = new ResizeObserver(handleResize)
     observer.observe(canvas)
     const interrupt = () => strolls.cancel(true)
+    const onVisibility = () => {
+      strolls.cancel(true)
+      if (document.hidden) {
+        stopLoop()
+        prevMs = 0
+        releaseBuffers()
+        clearCampusCaches()
+        clearWeatherArtCache()
+        clearEditionCaches()
+      } else {
+        syncLoop()
+      }
+    }
+    const onReducedMotionChange = () => wakeLoop()
+    if ('addEventListener' in reducedMotion) {
+      reducedMotion.addEventListener('change', onReducedMotionChange)
+    }
+    window.addEventListener('resize', refreshCanvasBox)
     window.addEventListener('blur', interrupt)
-    document.addEventListener('visibilitychange', interrupt)
+    document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', interrupt)
-    rafId = requestAnimationFrame(drawFrame)
+    syncLoop()
     return () => {
+      disposed = true
+      loopControlRef.current = { sync() {}, wake() {} }
+      if ('removeEventListener' in reducedMotion) {
+        reducedMotion.removeEventListener('change', onReducedMotionChange)
+      }
+      window.removeEventListener('resize', refreshCanvasBox)
       window.removeEventListener('blur', interrupt)
-      document.removeEventListener('visibilitychange', interrupt)
+      document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', interrupt)
       strolls.cancel()
       off?.()
-      cancelAnimationFrame(rafId)
+      stopLoop()
+      window.clearTimeout(sampleTimer)
+      window.clearTimeout(rehearsalTimer)
       observer.disconnect()
+      inviteObserver?.disconnect()
+      if (lastInvitePositioned) {
+        lastInvitePositioned = false
+        lastInviteNotify?.(false)
+      }
+      releaseBuffers()
     }
-  }, [store, computeCameraTarget, arrivals, artRuntime, characters, stillFrame])
+  }, [store, computeCameraTarget, arrivals, artRuntime, characters, stillFrame, refreshCanvasBox, getCanvasBox, showHint, hideHint])
 
   // A pressed pointer belongs to its original space until release, including
   // motion beyond its bounds. Invert the same rounded camera origin used by draw.
@@ -2272,46 +2738,47 @@ function CampusView({
     const { campus, selectedRoomId } = liveRef.current
     if (!id || selectedRoomId !== id || (captured && captured !== id)) return
     const site = campus.terrain.landmarks.get(id)
-    const cam = cameraRef.current
+    const cam = paintedCamRef.current
     if (!site || !cam.scale) return
-    const x = (sx - Math.round(cam.w / 2 - cam.cx * cam.scale)) / cam.scale
-    const y = (sy - Math.round(cam.h / 2 - cam.cy * cam.scale)) / cam.scale
+    const { x, y } = screenToWorld(cam, sx, sy)
     const point = campus.worldDraw.pointer(site, campus.worldFrame(id), x, y, !!captured)
     if (point) return { type: 'world' as const, id, ...point }
   }, [])
 
-  // World-space hit testing (robots -> office items -> rooms)
+  // World-space hit testing (foreground rooms/robots -> custom art -> background places)
   const hitTest = useCallback((clientX: number, clientY: number, adjust = false) => {
-    const canvas = canvasRef.current
-    if (!canvas) return null
-    const box = canvas.getBoundingClientRect()
-    const cam = cameraRef.current
+    const box = getCanvasBox()
+    if (!box) return null
+    const cam = paintedCamRef.current
+    if (!cam.scale) return null
     const sx = clientX - box.left
     const sy = clientY - box.top
-    const x = cam.cx + (sx - cam.w / 2) / cam.scale
-    const y = cam.cy + (sy - cam.h / 2) / cam.scale
+    const { x, y } = screenToWorld(cam, sx, sy)
 
     const { campus, walkingBoss, park } = liveRef.current
     const { scene, terrain, places, selecting } = campus
-    const interactive = !selecting && !adjust && artRuntime?.hit(x, y)
+    const selected = liveRef.current.selectedRoomId
+    const rawSurface = terrain.paths?.surface
+    const surface = rawSurface && isSurfaceCurrent(rawSurface) ? rawSurface : undefined
+    const isArtOccluded = createArtOcclusionPredicate(campus, x, y, selected)
+    const interactive = !selecting && !adjust && artRuntime?.hit(x, y, isArtOccluded)
     if (interactive && artRuntime?.scopeOf(interactive)?.startsWith('character:')) {
       return { type: 'art' as const, key: interactive }
     }
     if (walkingBoss || (!campus.editing && !adjust)) {
       const walker = walkersRef.current.find(w =>
         Math.abs(x - w.x) < Math.max(14, 11 / cam.scale) && y > w.y - 35 && y < w.y + 3 &&
-        !(terrain.paths?.surface && coveredAt(terrain.paths.surface, w, x, y)))
+        !(surface && coveredAt(surface, w, x, y)))
       if (walker) return { type: 'person' as const, botId: walker.botId }
     }
+    const program = !adjust && !selecting ? campus.program : undefined
     if (walkingBoss) {
+      if (!program && campus.program?.paused) return { type: 'walk' as const, stop: undefined }
       const scope = interactive ? artRuntime?.scopeOf(interactive) : undefined
       const landmarkId = scope && scene.art.landmarks.has(scope) ? scope : undefined
-      return { type: 'walk' as const, stop: park.pick(x, y, landmarkId) }
+      return pickCampusWalk(program, park, x, y, landmarkId, x, y)
     }
-    const entry = interactive && artRuntime?.entryOf(interactive)
-    if (entry) return { type: 'place' as const, id: entry }
     const point = adjust ? undefined : spacePoint(sx, sy)
-    const selected = liveRef.current.selectedRoomId
     if (point?.hit) return point
     if (point && (!interactive || artRuntime?.scopeOf(interactive) !== 'inside:' + selected)) return point
     const cellHit = pickCell(campus, x, y, adjust, interactive)
@@ -2319,55 +2786,89 @@ function CampusView({
     if (interactive && selected && artRuntime?.scopeOf(interactive) === 'inside:' + selected) {
       return { type: 'art' as const, key: interactive }
     }
-    const cell = cellAt(x, y, terrain.paths?.surface, campus.campusSize)
-    if (!campus.editing && cell) for (const [id, place] of places) {
-      if (id !== selected && terrain.landmarks.get(id)?.space?.world &&
-          place.cells.some(([u, v]) => u === cell[0] && v === cell[1])) return { type: 'place' as const, id: place.id }
-    }
-    const hitBot = pickRobot(botHitsRef.current, x, y)
-    if (hitBot) return { type: 'robot' as const, ...hitBot }
 
-    const site = selected ? terrain.landmarks.get(selected) : undefined
-    if (site?.space && cell && site.cells.some(([u, v]) => u === cell[0] && v === cell[1])) {
-      return { type: 'floor' as const }
-    }
+    const cell = cellAt(x, y, surface, campus.campusSize)
     const inExtension = (site: CampusPlot) =>
       cell && site.cells.some(([u, v], index) => index > 0 && u === cell[0] && v === cell[1])
 
-    const sorted = [...liveRef.current.pods].sort(
-      (a, b) =>
-        Number(b.roomId === liveRef.current.selectedRoomId) -
-          Number(a.roomId === liveRef.current.selectedRoomId) || (b.y + (b.z ?? 0)) - (a.y + (a.z ?? 0))
-    )
-    const pod = sorted.find((p) => {
-      if (terrain.paths?.surface && p.roomId !== selected &&
-        coveredAt(terrain.paths.surface, p, x, y, p.kind === 'boss' ? OFFICE_RADIUS : 0)) return false
+    const sorted = sortCampusEntities(liveRef.current.pods, selected)
+    let pod: CampusPod | undefined
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const p = sorted[i]
+      if (surface && p.roomId !== selected && coveredAt(surface, p, x, y, podVisualRadius(p.kind))) continue
       const h = y - p.top
+      let hitPod = false
       if (p.kind === 'boss') {
         const dx = Math.abs(x - p.x)
-        return dx <= OFFICE_RADIUS && h >= -OFFICE_TOP + dx / 2 && h <= 90 - dx / 2
-      }
-      if (p.kind === 'library') {
+        hitPod = dx <= OFFICE_RADIUS && h >= -OFFICE_TOP + dx / 2 && h <= 90 - dx / 2
+      } else if (p.kind === 'library') {
         const dx = Math.abs(x - p.x)
-        return dx <= 97 && h >= -101 + Math.max(0, dx - 19) / 2 && h <= 58 - dx / 2
+        hitPod = dx <= 97 && h >= -101 + Math.max(0, dx - 19) / 2 && h <= 58 - dx / 2
+      } else {
+        const ratio = p.kind === 'meeting' ? HALL_SCALE : 1
+        hitPod = Math.abs(x - p.x) / ratio + Math.max(h / ratio - 10, -h / ratio - 35, 0) * 2 <= 97
       }
-      const ratio = p.kind === 'meeting' ? HALL_SCALE : 1
-      return Math.abs(x - p.x) / ratio + Math.max(h / ratio - 10, -h / ratio - 35, 0) * 2 <= 97
-    }) ?? sorted.find(inExtension)
-    const action = interactive ? { type: 'art' as const, key: interactive } : null
-    if (!pod && !action && !campus.editing && cell) {
-      const place = [...places.values()].find(v => v.cells.some(([u, v]) => u === cell[0] && v === cell[1]))
-      if (place) return { type: 'place' as const, id: place.id }
+      if (hitPod) {
+        pod = p
+        break
+      }
     }
-    if (!pod) return action
+    if (!pod) {
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        if (inExtension(sorted[i])) {
+          pod = sorted[i]
+          break
+        }
+      }
+    }
+
+    // Allow object/landmark entry hotspots unless a nearer foreground room occludes the click.
+    const entry = interactive && artRuntime?.entryOf(interactive)
+    if (entry) {
+      const entryScope = artRuntime?.scopeOf(interactive)
+      const entrySite = entryScope ? terrain.landmarks.get(entryScope.replace(/^inside:/, '')) : undefined
+      const entryDepth = entrySite ? entrySite.y + (entrySite.z ?? 0) : Infinity
+      const podDepth = pod ? pod.y + (pod.z ?? 0) : -Infinity
+      if (!pod || pod.roomId === selected && entryScope === 'inside:' + selected || entryDepth >= podDepth) {
+        return { type: 'place' as const, id: entry }
+      }
+    }
+
+    // Only allow a studio robot hit if it belongs to the topmost hit room (or no foreground room covers it)
+    // and is not hidden behind foreground terrain.
+    const hitBot = pickRobot(botHitsRef.current, x, y)
+    if (hitBot && (!pod || hitBot.roomId === pod.roomId)) {
+      const botPod = liveRef.current.pods.find(p => p.roomId === hitBot.roomId)
+      const botHidden = surface && botPod && botPod.roomId !== selected &&
+        coveredAt(surface, botPod, x, y, podVisualRadius(botPod.kind))
+      if (!botHidden) return { type: 'robot' as const, ...hitBot }
+    }
+
+    const action = interactive ? { type: 'art' as const, key: interactive } : null
+    if (!pod) {
+      const worldPlace = pickWorldPlace(campus, cell, selected)
+      if (worldPlace) return worldPlace
+      if (isInsideSpaceFloor(campus, cell, selected)) return { type: 'floor' as const }
+      if (!action && !campus.editing && cell) {
+        const place = [...places.values()].find(v => v.cells.some(([u, v]) => u === cell[0] && v === cell[1]))
+        if (place) return { type: 'place' as const, id: place.id }
+      }
+      // Preserve built-in interactions (including rooms, robots and app entries)
+      // even when an outdoor entity is painted over them.
+      return action ?? pickCampusEntity(program, x, y)
+    }
 
     // Visitors, the computer and its robots work from the overview too. The rack stays close-up only.
     if (pod.kind === 'boss') {
+      const customBossFurniture = hasCustomRoomFurniture(campus, pod.roomId)
       const lx = (x - pod.x) * (pod.facing === 'right' ? -1 : 1)
       const ly = y - pod.top
       if (!selected || pod.roomId === selected) {
         const guest = visitorHits.current.find(person => Math.abs(person.x - x) <= 12 && y >= person.y - 31 && y <= person.y + 3)
         if (guest) return { type: 'visitor' as const, taskId: guest.taskId }
+      }
+      if (action && customBossFurniture && artRuntime?.scopeOf(action.key) === pod.roomId) {
+        return action
       }
       const [mx, my] = BOSS_MONITOR
       if (Math.abs(lx - mx) <= 13 && ly >= my - 33 && ly <= my + 2) {
@@ -2403,7 +2904,38 @@ function CampusView({
     }
     if (action && !seat) return action
     return { type: 'room' as const, roomId: pod.roomId, hint: pod.kind === 'library' ? tr('app.library') + ' · ' + tr('campus.skills') : seat?.hint }
-  }, [artRuntime, spacePoint])
+  }, [artRuntime, spacePoint, getCanvasBox])
+
+  const flushHover = useCallback(() => {
+    hoverRafRef.current = 0
+    const pending = pendingHoverRef.current
+    pendingHoverRef.current = null
+    const canvas = canvasRef.current
+    if (!pending || pointerRef.current || !canvas) return
+    const box = getCanvasBox()
+    if (!box) return
+    const hit = hitTest(pending.clientX, pending.clientY, pending.shiftKey)
+    if (hit?.type === 'world') liveRef.current.campus.worldInput(hit.id, { x: hit.x, y: hit.y, down: false })
+    const cam = cameraRef.current
+    const nextCell = hit?.type === 'cell' ? hit.cell : undefined
+    const nextOfficeItem = hit?.type === 'projects' || hit?.type === 'computer' || hit?.type === 'robot' ? hit.type : undefined
+    const nextRoom = hit && 'roomId' in hit ? hit.roomId : undefined
+    const hoverChanged = cam.hoveredCell !== nextCell || cam.hoverOfficeItem !== nextOfficeItem || cam.hoveredRoom !== nextRoom
+    cam.hoveredCell = nextCell
+    cam.hoverOfficeItem = nextOfficeItem
+    cam.hoveredRoom = nextRoom
+    if ((hit?.type === 'room' || hit?.type === 'computer' || hit?.type === 'robot' || hit?.type === 'secretary') && hit.hint) {
+      const robot = hit.type === 'robot' || (hit.type === 'computer' && !!hit.sessionId)
+      showHint(hit.hint, robot, pending.sx, pending.sy, box.width)
+    } else {
+      hideHint()
+    }
+    artRuntime?.hover(hit?.type === 'art' ? hit.key : undefined)
+    canvas.style.cursor = hit?.type === 'walk' ? (hit.stop ? 'crosshair' : 'not-allowed')
+      : hit?.type === 'world' ? (hit.hit ? 'pointer' : 'default')
+      : hit?.type === 'cell' ? (hit.cell ? 'crosshair' : 'grab') : hit && hit.type !== 'floor' ? 'pointer' : 'grab'
+    if (hoverChanged || hit?.type === 'art') loopControlRef.current.wake()
+  }, [artRuntime, getCanvasBox, hideHint, hitTest, showHint])
 
   // A finished or read conversation can leave the slot while the pointer stays still.
   useEffect(() => {
@@ -2411,15 +2943,17 @@ function CampusView({
     const hint = hintRef.current
     const cam = cameraRef.current
     if (cam.hoverOfficeItem !== 'computer' || !pointer || pointerRef.current || !hint || hint.hidden) return
-    const box = canvasRef.current?.getBoundingClientRect()
+    const box = getCanvasBox()
     if (!box) return
     const hit = hitTest(box.left + pointer[0], box.top + pointer[1])
-    if (hit?.type === 'computer') hint.textContent = hit.hint
-    else {
-      hint.hidden = true
+    if (hit?.type === 'computer') {
+      hintMeasureRef.current.text = ''
+      showHint(hit.hint, !!hit.sessionId, pointer[0], pointer[1], box.width)
+    } else {
+      hideHint()
       cam.hoverOfficeItem = undefined
     }
-  }, [bossRobots, hitTest])
+  }, [bossRobots, getCanvasBox, hideHint, hitTest, showHint])
 
   // Wheel zoom listener (non-passive so preventDefault suppresses page bounce)
   useEffect(() => {
@@ -2427,12 +2961,13 @@ function CampusView({
     if (!canvas || stillFrame) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      const rectBox = canvas.getBoundingClientRect()
+      const rectBox = getCanvasBox()
+      if (!rectBox) return
       zoomBy(Math.exp(-e.deltaY * 0.0016), e.clientX - rectBox.left, e.clientY - rectBox.top)
     }
     canvas.addEventListener('wheel', onWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', onWheel)
-  }, [zoomBy, stillFrame])
+  }, [zoomBy, stillFrame, getCanvasBox])
 
   if (stillFrame) return <canvas ref={canvasRef} hidden />
 
@@ -2485,12 +3020,15 @@ function CampusView({
         tabIndex={0}
         aria-label={walkingBoss ? [tr('campus.move'), 'E · ' + tr('app.chat'), 'Esc · ' + tr('campus.return')].join(' · ') :
           'IIPark · ' + tr('campus.pan') + (audienceKey ? ' · ' + audienceKey + ' · ' + tr('app.audience') : '')}
+        onPointerEnter={() => { refreshCanvasBox() }}
         onPointerDown={(e) => {
           const canvas = canvasRef.current
           if (!canvas || e.button !== 0 || !e.isPrimary) return
+          cancelHover()
           canvas.focus()
           canvas.setPointerCapture(e.pointerId)
-          const box = canvas.getBoundingClientRect()
+          const box = refreshCanvasBox()
+          if (!box) return
           const p: [number, number] = [e.clientX - box.left, e.clientY - box.top]
           const hit = hitTest(e.clientX, e.clientY, e.shiftKey)
           if (hit?.type === 'world') {
@@ -2501,40 +3039,31 @@ function CampusView({
           }
           const anchor = (selecting || e.shiftKey) && hit?.type === 'cell' ? hit.cell : undefined
           if (anchor) cameraRef.current.hoveredCell = anchor
-          // The employee can walk out from under the pointer before release.
-          const walker = hit?.type === 'person' ? hit : undefined
-          pointerRef.current = { start: p, prev: p, moved: false, anchor, adjust: e.shiftKey, walker }
+          // A moving target can leave the pointer before release.
+          const pressed = hit?.type === 'person' || hit?.type === 'entity' ? hit : undefined
+          pointerRef.current = { start: p, prev: p, moved: false, anchor, adjust: e.shiftKey, pressed }
         }}
         onPointerMove={(e) => {
           const canvas = canvasRef.current
           if (!canvas) return
-          const box = canvas.getBoundingClientRect()
+          const box = getCanvasBox()
+          if (!box) return
           const p: [number, number] = [e.clientX - box.left, e.clientY - box.top]
           artPointer.current = p
           const drag = pointerRef.current
-          const hint = hintRef.current
-          if (hint) hint.hidden = true
           if (!drag) {
-            const hit = hitTest(e.clientX, e.clientY, e.shiftKey)
-            if (hit?.type === 'world') campus.worldInput(hit.id, { x: hit.x, y: hit.y, down: false })
-            cameraRef.current.hoveredCell = hit?.type === 'cell' ? hit.cell : undefined
-            cameraRef.current.hoverOfficeItem = hit?.type === 'projects' || hit?.type === 'computer' || hit?.type === 'robot' ? hit.type : undefined
-            cameraRef.current.hoveredRoom = hit && 'roomId' in hit ? hit.roomId : undefined
-            if (hint && (hit?.type === 'room' || hit?.type === 'computer' || hit?.type === 'robot' || hit?.type === 'secretary') && hit.hint) {
-              const robot = hit.type === 'robot' || (hit.type === 'computer' && hit.sessionId)
-              hint.textContent = hit.hint
-              hint.classList.toggle('robot-hint', !!robot)
-              hint.hidden = false
-              const offset = robot ? 12 + cameraRef.current.scale * 17 : 12
-              hint.style.left = Math.max(8, Math.min(p[0] + offset, box.width - hint.offsetWidth - 8)) + 'px'
-              hint.style.top = Math.max(8, p[1] - hint.offsetHeight - 9) + 'px'
+            pendingHoverRef.current = {
+              clientX: e.clientX,
+              clientY: e.clientY,
+              shiftKey: e.shiftKey,
+              sx: p[0],
+              sy: p[1]
             }
-            artRuntime?.hover(hit?.type === 'art' ? hit.key : undefined)
-            canvas.style.cursor = hit?.type === 'walk' ? (hit.stop ? 'crosshair' : 'not-allowed')
-              : hit?.type === 'world' ? (hit.hit ? 'pointer' : 'default')
-              : hit?.type === 'cell' ? (hit.cell ? 'crosshair' : 'grab') : hit && hit.type !== 'floor' ? 'pointer' : 'grab'
+            if (!hoverRafRef.current) hoverRafRef.current = requestAnimationFrame(flushHover)
             return
           }
+          cancelHover()
+          hideHint()
           if (drag.world) {
             if (e.pointerId !== drag.world.pointerId) return
             const point = spacePoint(...p, drag.world.roomId)
@@ -2546,6 +3075,7 @@ function CampusView({
             const hit = hitTest(e.clientX, e.clientY, drag.adjust)
             cameraRef.current.hoveredCell = hit?.type === 'cell' ? hit.cell : undefined
             canvas.style.cursor = cameraRef.current.hoveredCell ? 'crosshair' : 'not-allowed'
+            loopControlRef.current.wake()
             return
           }
           if (Math.hypot(p[0] - drag.start[0], p[1] - drag.start[1]) > 4) {
@@ -2559,18 +3089,22 @@ function CampusView({
             takeCamera()
             cam.gx -= (p[0] - drag.prev[0]) / Math.max(0.1, cam.goal)
             cam.gy -= (p[1] - drag.prev[1]) / Math.max(0.1, cam.goal)
+            loopControlRef.current.wake()
           }
           drag.prev = p
         }}
         onPointerLeave={() => {
+          cancelHover()
           artPointer.current = undefined
           artRuntime?.hover()
-          if (hintRef.current) hintRef.current.hidden = true
+          hideHint()
           cameraRef.current.hoveredRoom = undefined
           cameraRef.current.hoveredCell = undefined
           cameraRef.current.hoverOfficeItem = undefined
+          loopControlRef.current.wake()
         }}
         onPointerCancel={e => {
+          cancelHover()
           const drag = pointerRef.current
           if (drag?.world) {
             if (e.pointerId !== drag.world.pointerId) return
@@ -2582,18 +3116,19 @@ function CampusView({
           pointerRef.current = null
         }}
         onPointerUp={(e) => {
+          cancelHover()
           const drag = pointerRef.current
           if (drag?.world && e.pointerId !== drag.world.pointerId) return
           pointerRef.current = null
           e.currentTarget.style.cursor = 'grab'
           if (drag?.world) {
-            const box = e.currentTarget.getBoundingClientRect()
-            const point = spacePoint(e.clientX - box.left, e.clientY - box.top, drag.world.roomId)
+            const box = getCanvasBox()
+            const point = box ? spacePoint(e.clientX - box.left, e.clientY - box.top, drag.world.roomId) : undefined
             if (point) campus.worldInput(point.id, { x: point.x, y: point.y, down: false })
             return
           }
           if (!drag || drag.moved) return
-          const hit = drag.walker ?? hitTest(e.clientX, e.clientY, drag.adjust)
+          const hit = drag.pressed ?? hitTest(e.clientX, e.clientY, drag.adjust)
           if (drag.anchor && hit?.type !== 'cell') return
           if (!hit || hit.type === 'room') {
             handleRoomClick(hit, selectedRoomId, onSelectRoom)
@@ -2603,6 +3138,8 @@ function CampusView({
               const studio = desks.get(hit.botId)
               if (studio) onSelectRoom(studio.roomId)
             }
+          } else if (hit.type === 'entity') {
+            if (campus.program === hit.program) hit.program.hit(hit.id, hit.x, hit.y)
           } else if (hit.type === 'walk') {
             if (hit.stop) walkTo(hit.stop)
             e.currentTarget.style.cursor = hit.stop ? 'crosshair' : 'not-allowed'
@@ -2648,7 +3185,7 @@ function CampusView({
           data-id="-3"
           onClick={onOpenSecretary}
         >
-          <b>{snapshot?.secretary.name ?? '林汐'}</b>
+          <b>{snapshot?.secretary.name ?? tr('app.secretary')}</b>
           <span>{snapshot?.secretary.title ?? tr('app.secretary')}</span>
         </button>
 
@@ -2768,7 +3305,7 @@ function CampusView({
         {showInterview && <div className="campus-interview">
           <div className="interview-portrait"><LinxiPortrait id="interview-portrait" avatar={snapshot?.secretary.avatar} mood="hire" ariaLabel={snapshot?.secretary.name} /></div>
           <div role="status">
-            <b>{snapshot?.secretary.name ?? '林汐'} · {tr('campus.interview')}</b>
+            <b>{snapshot?.secretary.name ?? tr('app.secretary')} · {tr('campus.interview')}</b>
             <small>{interview?.recruitment?.stage === 'ready' ? tr('campus.finalizing') : interviewHint}</small>
           </div>
           <button type="button" className="small" onClick={onLeaveInterview}>{tr('campus.later')}</button>
@@ -2776,6 +3313,7 @@ function CampusView({
         <nav id="pods" aria-label={tr('settings.navigation')} onClickCapture={showInterview ? onLeaveInterview : undefined}>
           <button
             type="button"
+            data-guide="overview"
             aria-pressed={!selectedRoomId && !walkingBoss}
             title={shortcutTitle('overview', tr('app.overview'))}
             className={!selectedRoomId && !walkingBoss ? 'active' : ''}
@@ -2789,11 +3327,13 @@ function CampusView({
           </button>
           {canWalk && <button
             type="button"
+            data-guide="walk"
             title={walkingBoss ? tr('campus.return') : tr('campus.walk')}
             className={walkingBoss ? 'active' : ''}
             aria-pressed={walkingBoss}
             onClick={() => {
               if (!walkingBoss) {
+                if (campus.program?.paused) return
                 arrivals.current = null
                 if (park.officeExit) walkTo(park.officeExit)
               }

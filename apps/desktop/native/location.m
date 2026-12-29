@@ -1,9 +1,13 @@
 #import <CoreLocation/CoreLocation.h>
+#import <dispatch/dispatch.h>
 #include <node_api.h>
+
+static const int64_t IIPARK_LOCATION_TIMEOUT_SECS = 30;
 
 // Keep the request inside the signed app so macOS grants access to IIPark.
 @interface IIParkLocationRequest : NSObject <CLLocationManagerDelegate>
 @property(nonatomic, strong) CLLocationManager *manager;
+@property(nonatomic, strong) dispatch_source_t timeoutTimer;
 @property(nonatomic) napi_threadsafe_function completion;
 @property(nonatomic) napi_deferred deferred;
 @property(nonatomic) CLLocationCoordinate2D point;
@@ -11,8 +15,21 @@
 @end
 
 @implementation IIParkLocationRequest
+- (void)dealloc {
+    if (_timeoutTimer) {
+        dispatch_source_cancel(_timeoutTimer);
+        _timeoutTimer = nil;
+    }
+    _manager.delegate = nil;
+    _manager = nil;
+}
+
 - (void)finish:(const char *)error {
     if (!_completion) return;
+    if (_timeoutTimer) {
+        dispatch_source_cancel(_timeoutTimer);
+        _timeoutTimer = nil;
+    }
     _manager.delegate = nil;
     _manager = nil;
     _error = error;
@@ -86,8 +103,31 @@ static napi_value locate(napi_env env, napi_callback_info info) {
         napi_throw_error(env, NULL, "Cannot start Core Location");
         return NULL;
     }
+    napi_unref_threadsafe_function(env, completion);
     request.deferred = deferred;
     request.completion = completion;
+
+    // Bound Core Location request lifetime so disabled Location Services or an
+    // unanswered prompt never permanently wedges APP_LOCATE.
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    if (timer) {
+        __weak IIParkLocationRequest *weakRequest = request;
+        dispatch_source_set_timer(
+            timer,
+            dispatch_time(DISPATCH_TIME_NOW, IIPARK_LOCATION_TIMEOUT_SECS * NSEC_PER_SEC),
+            DISPATCH_TIME_FOREVER,
+            1 * NSEC_PER_SEC
+        );
+        dispatch_source_set_event_handler(timer, ^{
+            IIParkLocationRequest *strongRequest = weakRequest;
+            if (strongRequest) {
+                [strongRequest finish:"unavailable"];
+            }
+        });
+        request.timeoutTimer = timer;
+        dispatch_resume(timer);
+    }
+
     request.manager = [CLLocationManager new];
     request.manager.desiredAccuracy = kCLLocationAccuracyKilometer;
     request.manager.delegate = request;

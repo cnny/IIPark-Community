@@ -1,10 +1,10 @@
 import { useLanguage } from '../state/i18n.js'
-import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { ipcError, subscribeWorkSession, useLocalizedError } from '../state/useLocalizedError.js'
 import {
-  Archive, CalendarDays, ChevronDown, ChevronRight, CircleAlert, CircleSlash, Clock3, FileCheck, FileText, History, Inbox,
+  Archive, CalendarDays, ChevronDown, ChevronRight, Circle, CircleAlert, CircleSlash, Clock3, FileCheck, FileText, History, Inbox,
   CircleCheck, ListChecks, LoaderCircle, MessageCircleQuestion, Search, ShieldCheck, UsersRound, X
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EscalationItem, RosterEntry } from '../../shared/company.js'
 import type { OfficeWorkItem } from '../../shared/employees.js'
 import { useIIParkStore } from '../state/store.js'
@@ -19,6 +19,7 @@ import '../styles/office-queue.css'
 interface OfficeQueueProps {
   queue: readonly EscalationItem[]
   roster: readonly RosterEntry[]
+  initialWork?: OfficeWorkItem[]
   onSelect: (id: string) => void
   onOpenTask: (item: OfficeWorkItem) => void
   onClose: () => void
@@ -26,32 +27,46 @@ interface OfficeQueueProps {
 
 const clock = createTimeFormatter({ month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 
-const groups = [
+export const OFFICE_QUEUE_GROUPS = [
   { key: 'needs_you', label: 'work.action', icon: MessageCircleQuestion },
   { key: 'in_progress', label: 'work.active', icon: LoaderCircle },
   { key: 'waiting', label: 'common.waiting', icon: Clock3 },
+  { key: 'planned', label: 'work.pending', icon: Circle },
   { key: 'done', label: 'common.delivered', icon: FileCheck },
   { key: 'completed', label: 'common.done', icon: CircleCheck },
   { key: 'archived', label: 'people.archived', icon: Archive },
   { key: 'cancelled', label: 'common.cancelled', icon: CircleSlash }
 ] as const
+export type OfficeQueueGroupKey = (typeof OFFICE_QUEUE_GROUPS)[number]['key']
+const groups = OFFICE_QUEUE_GROUPS
 type Tab = 'queue' | 'tasks' | 'history'
+
+export function officeQueueGroupKey(
+  item: Pick<OfficeWorkItem, 'status' | 'acceptedAt' | 'archivedAt'>
+): OfficeQueueGroupKey {
+  return item.archivedAt ? 'archived' : item.acceptedAt ? 'completed' : item.status
+}
 
 const periods = [0, 1, 3, 7, 30]
 
-export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: OfficeQueueProps) {
+export function OfficeQueue({ queue, roster, initialWork, onSelect, onOpenTask, onClose }: OfficeQueueProps) {
   const { t, intlLocale, locale } = useLanguage()
-  const number = new Intl.NumberFormat(intlLocale)
-  const daysUnit = new Intl.NumberFormat(intlLocale, { style: 'unit', unit: 'day', unitDisplay: 'short' })
+  const number = useMemo(() => new Intl.NumberFormat(intlLocale), [intlLocale])
+  const daysUnit = useMemo(() => new Intl.NumberFormat(intlLocale, { style: 'unit', unit: 'day', unitDisplay: 'short' }), [intlLocale])
   const { spaceKey } = useIIParkStore()
   const [tab, setTab] = useState<Tab>(() => queue.length ? 'queue' : 'tasks')
   const [queries, setQueries] = useState({ queue: '', tasks: '', history: '' })
   const [employee, setEmployee] = useState('')
   const [days, setDays] = useState(1)
   const [folded, setFolded] = useState<string[]>([])
-  const [work, setWork] = useState<OfficeWorkItem[]>()
+  const [work, setWork] = useState<OfficeWorkItem[] | undefined>(initialWork)
   const [error, setError] = useLocalizedError()
+  const listRef = useRef<HTMLDivElement>(null)
   const showWork = tab !== 'queue'
+
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [tab])
 
   useEffect(() => {
     if (!showWork) return
@@ -67,7 +82,7 @@ export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: Of
         if (id === request) setError(ipcError(e))
       }
     }
-    const off = window.iipark.sessions.onEvent(event => {
+    const off = subscribeWorkSession(event => {
       if (event.type === 'work_items_updated' ||
           (event.rootSessionId && (event.type === 'turn_preparing' || event.type === 'turn_completed' || event.type === 'turn_failed')) ||
           (event.employeeChatBotId && (event.type === 'turn_preparing' || event.type === 'queue_updated')) ||
@@ -77,21 +92,34 @@ export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: Of
     return () => { request++; off() }
   }, [spaceKey, showWork])
 
-  const people = new Map(roster.map(person => [person.botId, person]))
+  const people = useMemo(() => new Map(roster.map(person => [person.botId, person])), [roster])
   const filter = people.has(employee) ? employee : ''
   const query = queries[tab]
   const term = query.trim().toLowerCase()
-  const matches = (id: string, ...texts: (string | undefined)[]) => (!filter || filter === id) &&
-    (!term || [people.get(id)?.name, ...texts].some(text => text?.toLowerCase().includes(term)))
+  const matches = useCallback((id: string, ...texts: (string | undefined)[]) => (!filter || filter === id) &&
+    (!term || [people.get(id)?.name, ...texts].some(text => text?.toLowerCase().includes(term))), [filter, term, people])
   // A single visitor can bring several questions or reports from the same task.
-  const requests = queue.filter(item => matches(item.botIds[0]!, audienceLabel(item), approvalTitle(item, locale),
-    item.sessionTitle, approvalSummary(item, locale), audienceTopic(item, locale)))
+  const requests = useMemo(
+    () => queue.filter(item => matches(item.botIds[0]!, audienceLabel(item), approvalTitle(item, locale),
+      item.sessionTitle, approvalSummary(item, locale), audienceTopic(item, locale))),
+    [queue, matches, locale]
+  )
   // Count today as day one, using local midnights even across daylight saving changes.
-  const today = new Date()
-  const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1 - days).getTime()
-  const rows = (work ?? []).filter(item => people.has(item.botId) &&
-    (tab === 'history') === (!!item.archivedAt || item.status === 'cancelled') &&
-    matches(item.botId, item.title, item.preview) && (!days || Date.parse(item.lastActiveAt) >= from))
+  const { rows, groupedRows } = useMemo(() => {
+    const today = new Date()
+    const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1 - days).getTime()
+    const filtered = (work ?? []).filter(item => people.has(item.botId) &&
+      (tab === 'history') === (!!item.archivedAt || item.status === 'cancelled') &&
+      matches(item.botId, item.title, item.preview) && (!days || Date.parse(item.lastActiveAt) >= from))
+    const byGroup = new Map<OfficeQueueGroupKey, OfficeWorkItem[]>()
+    for (const item of filtered) {
+      const key = officeQueueGroupKey(item)
+      const list = byGroup.get(key)
+      if (list) list.push(item)
+      else byGroup.set(key, [item])
+    }
+    return { rows: filtered, groupedRows: byGroup }
+  }, [work, people, tab, matches, days])
   const searching = term || filter || (showWork && days > 0)
   const placeholder = showWork ? t('work.searchTask') : t('work.searchQueue')
   const setQuery = (value: string) => setQueries(old => ({ ...old, [tab]: value }))
@@ -136,13 +164,13 @@ export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: Of
           onClick={() => setDays(period)}>{period === 0 ? t('campus.all') : period === 1 ? t('work.today') : daysUnit.format(period)}</button>)}
       </div>}
     </div>
-    <div className="office-queue-list" key={JSON.stringify([tab, filter, term, days])}>
+    <div className="office-queue-list" ref={listRef}>
       {showWork ? <>
         {error ? <p role="alert">{error}</p> : !work ? <p>{t('work.tasks')} · {t('common.loading')}</p> :
           !rows.length && <p>{searching ? t('campus.noMatches') : tab === 'tasks' ? t('work.noTasks') : t('work.noHistory')}</p>}
         {groups.map(({ key, label, icon: Icon }) => {
-          const items = rows.filter(item => (item.archivedAt ? 'archived' : item.acceptedAt ? 'completed' : item.status) === key)
-          if (!items.length) return null
+          const items = groupedRows.get(key)
+          if (!items?.length) return null
           const expanded = !!searching || !folded.includes(key)
           return <section className="office-group" key={key} data-status={key}>
             <button type="button" className="office-group-name" aria-expanded={expanded} disabled={!!searching}
@@ -161,6 +189,7 @@ export function OfficeQueue({ queue, roster, onSelect, onOpenTask, onClose }: Of
                   <span className="office-request-info">
                     <span className="office-request-meta">
                       <strong><AgentText inline text={item.title} /></strong>
+                      {item.assignedTo === 'owner' && <small className="gold">{t('work.you')}</small>}
                       {item.wakeAt && <small><time dateTime={item.wakeAt}>{clock(item.wakeAt)}</time> {t('work.followUp')}</small>}
                       {pending && <small className="gold">{t('campus.waiting')}</small>}
                       {!!item.questionCount && <small className="gold">{t('work.questions')} · {number.format(item.questionCount)}</small>}

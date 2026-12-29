@@ -8,6 +8,9 @@ type NativeLabels = {
   delete: string
   startSpeaking: string
   stopSpeaking: string
+  installQuestion: string
+  installSummary: string
+  details: string
   dependency: string
   source: string
   destination: string
@@ -24,11 +27,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Delete',
     startSpeaking: 'Start Speaking',
     stopSpeaking: 'Stop Speaking',
+    installQuestion: 'Install the {{name}} connector for this campus?',
+    installSummary: 'IIPark will also install the missing dependencies for this campus.',
+    details: 'View details',
     dependency: 'Could not find {{missing}}. The app will automatically download and install {{source}} for its own use only. Your system settings will stay the same.',
     source: 'Source',
     destination: 'Destination',
     verify: 'After installation, the CLI will be checked and enabled if verified. Sign in separately.',
-    install: 'Install and enable',
+    install: 'Install connector',
     briefing: 'An employee is waiting to brief you in reception.'
   },
   'zh-CN': {
@@ -38,11 +44,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: '删除',
     startSpeaking: '开始朗读',
     stopSpeaking: '停止朗读',
+    installQuestion: '为园区安装 {{name}} 连接工具？',
+    installSummary: '园区会一并安装缺少的运行环境。',
+    details: '查看详情',
     dependency: '未找到 {{missing}}。确认后将自动下载 {{source}}，仅安装在园区内，不改动系统环境。',
     source: '安装来源',
     destination: '园区目标',
     verify: '安装后将重新检测，通过后自动启用。登录需另行完成。',
-    install: '安装并启用',
+    install: '安装连接工具',
     briefing: '有员工在接见区等你听取汇报。'
   },
   'zh-TW': {
@@ -52,11 +61,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: '刪除',
     startSpeaking: '開始朗讀',
     stopSpeaking: '停止朗讀',
+    installQuestion: '為園區安裝 {{name}} 連線工具？',
+    installSummary: '園區會一併安裝缺少的執行環境。',
+    details: '查看詳情',
     dependency: '找不到 {{missing}}。確認後會自動下載 {{source}}，只安裝在園區內，不會變更系統環境。',
     source: '安裝來源',
     destination: '安裝位置',
     verify: '安裝後會重新檢查，通過後自動啟用。請另行登入。',
-    install: '安裝並啟用',
+    install: '安裝連線工具',
     briefing: '有員工在接見區等你聽取報告。'
   },
   'ja': {
@@ -66,11 +78,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: '削除',
     startSpeaking: '読み上げを開始',
     stopSpeaking: '読み上げを停止',
+    installQuestion: 'キャンパスに {{name}} 接続ツールをインストールしますか？',
+    installSummary: '不足している実行環境も園区内にインストールします。',
+    details: '詳細を見る',
     dependency: '{{missing}} が見つかりません。{{source}} を自動でダウンロードし、アプリ内にのみインストールします。システム環境は変更しません。',
     source: '入手元',
     destination: 'インストール先',
     verify: 'インストール後に再検査し、確認できたら有効にします。ログインは別途必要です。',
-    install: 'インストールして有効化',
+    install: '接続ツールをインストール',
     briefing: '受付で社員が報告を待っています。'
   },
   'ko': {
@@ -80,11 +95,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: '삭제',
     startSpeaking: '읽기 시작',
     stopSpeaking: '읽기 중단',
+    installQuestion: '캠퍼스에 {{name}} 연결 도구를 설치할까요?',
+    installSummary: '누락된 실행 환경도 캠퍼스에 함께 설치합니다.',
+    details: '자세히 보기',
     dependency: '{{missing}}을(를) 찾을 수 없습니다. {{source}}을(를) 자동으로 다운로드해 앱 안에만 설치합니다. 시스템 환경은 변경되지 않습니다.',
     source: '설치 출처',
     destination: '설치 위치',
     verify: '설치 후 다시 검사하여 통과하면 자동으로 활성화합니다. 별도로 로그인하세요.',
-    install: '설치 및 활성화',
+    install: '연결 도구 설치',
     briefing: '직원이 접견실에서 보고를 기다리고 있습니다.'
   },
   'es': {
@@ -94,11 +112,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Eliminar',
     startSpeaking: 'Iniciar lectura',
     stopSpeaking: 'Detener lectura',
+    installQuestion: '¿Instalar el conector de {{name}} para el campus?',
+    installSummary: 'También se instalarán en el campus los componentes necesarios que falten.',
+    details: 'Ver detalles',
     dependency: 'No se encontró {{missing}}. La aplicación descargará e instalará {{source}} automáticamente para su uso exclusivo, sin cambiar la configuración del sistema.',
     source: 'Origen',
     destination: 'Destino',
     verify: 'Tras la instalación se comprobará la CLI y se activará si supera la prueba. Inicia sesión por separado.',
-    install: 'Instalar y activar',
+    install: 'Instalar conector',
     briefing: 'Un empleado espera en recepción para informarte.'
   },
   'pt-BR': {
@@ -108,11 +129,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Apagar',
     startSpeaking: 'Iniciar leitura',
     stopSpeaking: 'Parar leitura',
+    installQuestion: 'Instalar o conector do {{name}} para o campus?',
+    installSummary: 'Os componentes necessários que faltam também serão instalados no campus.',
+    details: 'Ver detalhes',
     dependency: 'Não foi possível encontrar {{missing}}. O aplicativo vai baixar e instalar {{source}} automaticamente para uso próprio, sem alterar as configurações do sistema.',
     source: 'Origem',
     destination: 'Destino',
     verify: 'Após a instalação, a CLI será verificada e ativada se aprovada. Entre na conta separadamente.',
-    install: 'Instalar e ativar',
+    install: 'Instalar conector',
     briefing: 'Um funcionário aguarda na recepção para apresentar um relatório.'
   },
   'fr': {
@@ -122,11 +146,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Supprimer',
     startSpeaking: 'Commencer la lecture',
     stopSpeaking: 'Arrêter la lecture',
+    installQuestion: 'Installer le connecteur {{name}} pour le campus ?',
+    installSummary: 'Les composants manquants seront également installés dans le campus.',
+    details: 'Voir les détails',
     dependency: 'L’application ne trouve pas {{missing}}. Elle téléchargera et installera automatiquement {{source}} pour son seul usage, sans modifier les paramètres du système.',
     source: 'Source',
     destination: 'Destination',
     verify: 'Après installation, la CLI sera vérifiée et activée si le contrôle réussit. Connectez-vous séparément.',
-    install: 'Installer et activer',
+    install: 'Installer le connecteur',
     briefing: 'Un membre du personnel vous attend à l’accueil pour faire le point.'
   },
   'de': {
@@ -136,11 +163,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Löschen',
     startSpeaking: 'Vorlesen starten',
     stopSpeaking: 'Vorlesen beenden',
+    installQuestion: '{{name}}-Konnektor für den Campus installieren?',
+    installSummary: 'Fehlende Komponenten werden im Campus mitinstalliert.',
+    details: 'Details anzeigen',
     dependency: '{{missing}} wurde nicht gefunden. Die App lädt {{source}} automatisch herunter und installiert es nur für sich. Die Systemeinstellungen bleiben unverändert.',
     source: 'Quelle',
     destination: 'Ziel',
     verify: 'Nach der Installation wird die CLI geprüft und bei Erfolg aktiviert. Die Anmeldung erfolgt separat.',
-    install: 'Installieren und aktivieren',
+    install: 'Konnektor installieren',
     briefing: 'Am Empfang wartet jemand aus dem Team auf ein Gespräch zur Berichterstattung.'
   },
   'it': {
@@ -150,11 +180,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Elimina',
     startSpeaking: 'Inizia lettura',
     stopSpeaking: 'Interrompi lettura',
+    installQuestion: 'Installare il connettore di {{name}} per il campus?',
+    installSummary: 'Anche i componenti mancanti verranno installati nel campus.',
+    details: 'Vedi dettagli',
     dependency: 'Impossibile trovare {{missing}}. L’app scaricherà e installerà automaticamente {{source}} per uso esclusivo, senza modificare le impostazioni di sistema.',
     source: 'Origine',
     destination: 'Destinazione',
     verify: 'Dopo l’installazione la CLI sarà verificata e attivata in caso di esito positivo. Accedi separatamente.',
-    install: 'Installa e attiva',
+    install: 'Installa connettore',
     briefing: 'Un dipendente ti aspetta alla reception per riferirti novità.'
   },
   'ru': {
@@ -164,11 +197,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Удалить',
     startSpeaking: 'Начать чтение',
     stopSpeaking: 'Остановить чтение',
+    installQuestion: 'Установить модуль подключения к {{name}} для кампуса?',
+    installSummary: 'Недостающие компоненты также будут установлены в кампусе.',
+    details: 'Подробнее',
     dependency: 'Не удалось найти {{missing}}. Приложение автоматически скачает и установит {{source}} только для себя, не меняя системные настройки.',
     source: 'Источник',
     destination: 'Место установки',
     verify: 'После установки CLI пройдёт проверку и при успехе включится автоматически. Войдите отдельно.',
-    install: 'Установить и включить',
+    install: 'Установить модуль',
     briefing: 'Сотрудник ждёт в приёмной, чтобы доложить вам.'
   },
   'ar': {
@@ -178,11 +214,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'حذف',
     startSpeaking: 'بدء القراءة',
     stopSpeaking: 'إيقاف القراءة',
+    installQuestion: 'هل تريد تثبيت أداة ربط المجمّع بـ {{name}}؟',
+    installSummary: 'سيتم أيضًا تثبيت المكونات الناقصة داخل المجمّع.',
+    details: 'عرض التفاصيل',
     dependency: 'تعذّر العثور على {{missing}}. سينزّل التطبيق {{source}} ويثبّته تلقائيًا لاستخدامه الخاص فقط دون تغيير إعدادات النظام.',
     source: 'المصدر',
     destination: 'الوجهة',
     verify: 'بعد التثبيت ستُفحص واجهة الأوامر وتُفعّل عند نجاح الفحص. سجّل الدخول بشكل منفصل.',
-    install: 'تثبيت وتفعيل',
+    install: 'تثبيت أداة الربط',
     briefing: 'ينتظر موظف في الاستقبال لتقديم تقريره إليك.'
   },
   'hi': {
@@ -192,11 +231,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'हटाएँ',
     startSpeaking: 'पढ़ना शुरू करें',
     stopSpeaking: 'पढ़ना रोकें',
+    installQuestion: 'परिसर के लिए {{name}} कनेक्टर इंस्टॉल करें?',
+    installSummary: 'कैंपस में ज़रूरी घटक भी इंस्टॉल किए जाएँगे जो अभी मौजूद नहीं हैं।',
+    details: 'विवरण देखें',
     dependency: '{{missing}} नहीं मिला। ऐप अपने आप {{source}} डाउनलोड करके सिर्फ़ अपने उपयोग के लिए इंस्टॉल करेगा। सिस्टम की सेटिंग नहीं बदलेगी।',
     source: 'स्रोत',
     destination: 'गंतव्य',
     verify: 'इंस्टॉल के बाद जाँच सफल होने पर CLI अपने आप चालू होगा। अलग से साइन इन करें।',
-    install: 'इंस्टॉल करके चालू करें',
+    install: 'कनेक्टर इंस्टॉल करें',
     briefing: 'एक कर्मचारी रिपोर्ट देने के लिए स्वागत कक्ष में आपकी प्रतीक्षा कर रहा है।'
   },
   'id': {
@@ -206,11 +248,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Hapus',
     startSpeaking: 'Mulai membaca',
     stopSpeaking: 'Berhenti membaca',
+    installQuestion: 'Pasang konektor {{name}} untuk kampus?',
+    installSummary: 'Komponen yang belum tersedia juga akan dipasang di kampus.',
+    details: 'Lihat detail',
     dependency: '{{missing}} tidak ditemukan. Aplikasi akan otomatis mengunduh dan memasang {{source}} hanya untuk digunakan di aplikasi ini, tanpa mengubah pengaturan sistem.',
     source: 'Sumber',
     destination: 'Tujuan',
     verify: 'Setelah dipasang, CLI diperiksa dan diaktifkan jika lolos. Masuk secara terpisah.',
-    install: 'Pasang dan aktifkan',
+    install: 'Pasang konektor',
     briefing: 'Seorang karyawan menunggu di ruang penerimaan untuk menyampaikan laporan.'
   },
   'ms': {
@@ -220,11 +265,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Padam',
     startSpeaking: 'Mulakan bacaan',
     stopSpeaking: 'Hentikan bacaan',
+    installQuestion: 'Pasang penyambung {{name}} untuk kampus?',
+    installSummary: 'Komponen yang tiada juga akan dipasang di kampus.',
+    details: 'Lihat butiran',
     dependency: '{{missing}} tidak ditemui. Aplikasi akan memuat turun dan memasang {{source}} secara automatik untuk kegunaan sendiri sahaja tanpa mengubah tetapan sistem.',
     source: 'Sumber',
     destination: 'Destinasi',
     verify: 'Selepas pemasangan, CLI akan disemak dan didayakan jika lulus. Log masuk secara berasingan.',
-    install: 'Pasang dan dayakan',
+    install: 'Pasang penyambung',
     briefing: 'Seorang pekerja menunggu di ruang penerimaan untuk menyampaikan laporan.'
   },
   'vi': {
@@ -234,11 +282,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Xóa',
     startSpeaking: 'Bắt đầu đọc',
     stopSpeaking: 'Dừng đọc',
+    installQuestion: 'Cài công cụ kết nối {{name}} cho khuôn viên?',
+    installSummary: 'Các thành phần còn thiếu cũng sẽ được cài đặt trong khuôn viên.',
+    details: 'Xem chi tiết',
     dependency: 'Không tìm thấy {{missing}}. Ứng dụng sẽ tự động tải và cài đặt {{source}} để dùng riêng, không thay đổi cài đặt hệ thống.',
     source: 'Nguồn',
     destination: 'Đích',
     verify: 'Sau khi cài, CLI sẽ được kiểm tra và bật nếu đạt. Bạn cần đăng nhập riêng.',
-    install: 'Cài và bật',
+    install: 'Cài công cụ kết nối',
     briefing: 'Một nhân viên đang chờ báo cáo với bạn ở khu tiếp đón.'
   },
   'th': {
@@ -248,11 +299,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'ลบ',
     startSpeaking: 'เริ่มอ่าน',
     stopSpeaking: 'หยุดอ่าน',
+    installQuestion: 'ติดตั้งเครื่องมือเชื่อมต่อ {{name}} สำหรับพื้นที่นี้ไหม',
+    installSummary: 'ระบบจะติดตั้งส่วนประกอบที่ขาดในแคมปัสให้ด้วย',
+    details: 'ดูรายละเอียด',
     dependency: 'ไม่พบ {{missing}} แอปจะดาวน์โหลดและติดตั้ง {{source}} โดยอัตโนมัติเพื่อใช้ในแอปนี้เท่านั้น โดยไม่เปลี่ยนการตั้งค่าระบบ',
     source: 'แหล่งที่มา',
     destination: 'ปลายทาง',
     verify: 'หลังติดตั้งจะตรวจสอบ CLI และเปิดใช้งานหากผ่าน โปรดเข้าสู่ระบบแยกต่างหาก',
-    install: 'ติดตั้งและเปิดใช้งาน',
+    install: 'ติดตั้งเครื่องมือเชื่อมต่อ',
     briefing: 'พนักงานรอรายงานคุณอยู่ที่จุดต้อนรับ'
   },
   'tr': {
@@ -262,11 +316,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Sil',
     startSpeaking: 'Sesli okumayı başlat',
     stopSpeaking: 'Sesli okumayı durdur',
+    installQuestion: 'Kampüs için {{name}} bağlantı aracı kurulsun mu?',
+    installSummary: 'Eksik bileşenler de kampüse yüklenecek.',
+    details: 'Ayrıntıları gör',
     dependency: '{{missing}} bulunamadı. Uygulama, sistem ayarlarını değiştirmeden {{source}} paketini otomatik olarak indirip yalnızca kendi kullanımı için kuracak.',
     source: 'Kaynak',
     destination: 'Hedef',
     verify: 'Kurulumdan sonra CLI denetlenir ve başarılı olursa etkinleştirilir. Oturumu ayrıca açın.',
-    install: 'Kur ve etkinleştir',
+    install: 'Bağlantı aracını kur',
     briefing: 'Bir çalışan size bilgi vermek için resepsiyonda bekliyor.'
   },
   'nl': {
@@ -276,11 +333,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Verwijder',
     startSpeaking: 'Begin met voorlezen',
     stopSpeaking: 'Stop met voorlezen',
+    installQuestion: 'De {{name}}-connector voor de campus installeren?',
+    installSummary: 'Ontbrekende onderdelen worden ook op de campus geïnstalleerd.',
+    details: 'Details bekijken',
     dependency: '{{missing}} is niet gevonden. De app downloadt en installeert {{source}} automatisch voor eigen gebruik. De systeeminstellingen blijven ongewijzigd.',
     source: 'Bron',
     destination: 'Doel',
     verify: 'Na installatie wordt de CLI gecontroleerd en bij succes ingeschakeld. Meld je apart aan.',
-    install: 'Installeer en schakel in',
+    install: 'Connector installeren',
     briefing: 'Een medewerker wacht bij de receptie om verslag uit te brengen.'
   },
   'pl': {
@@ -290,11 +350,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Usuń',
     startSpeaking: 'Rozpocznij czytanie',
     stopSpeaking: 'Zatrzymaj czytanie',
+    installQuestion: 'Zainstalować moduł łączący kampus z {{name}}?',
+    installSummary: 'Brakujące składniki również zostaną zainstalowane w kampusie.',
+    details: 'Zobacz szczegóły',
     dependency: 'Nie znaleziono {{missing}}. Aplikacja automatycznie pobierze i zainstaluje {{source}} tylko na własny użytek, bez zmiany ustawień systemu.',
     source: 'Źródło',
     destination: 'Cel',
     verify: 'Po instalacji CLI zostanie sprawdzone i włączone po pomyślnej weryfikacji. Zaloguj się oddzielnie.',
-    install: 'Zainstaluj i włącz',
+    install: 'Zainstaluj moduł',
     briefing: 'Pracownik czeka w recepcji, by złożyć raport.'
   },
   'uk': {
@@ -304,11 +367,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Видалити',
     startSpeaking: 'Почати читання',
     stopSpeaking: 'Зупинити читання',
+    installQuestion: 'Установити модуль підключення до {{name}} для кампусу?',
+    installSummary: 'Відсутні компоненти також буде встановлено в кампусі.',
+    details: 'Докладніше',
     dependency: 'Не вдалося знайти {{missing}}. Застосунок автоматично завантажить і встановить {{source}} лише для себе, не змінюючи системних налаштувань.',
     source: 'Джерело',
     destination: 'Місце встановлення',
     verify: 'Після встановлення CLI буде перевірено й увімкнено в разі успіху. Увійдіть окремо.',
-    install: 'Встановити й увімкнути',
+    install: 'Установити модуль',
     briefing: 'Працівник чекає в приймальні, щоб звітувати вам.'
   },
   'he': {
@@ -318,11 +384,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'מחיקה',
     startSpeaking: 'התחלת הקראה',
     stopSpeaking: 'הפסקת הקראה',
+    installQuestion: 'להתקין כלי לחיבור המתחם ל־{{name}}?',
+    installSummary: 'גם הרכיבים החסרים יותקנו בקמפוס.',
+    details: 'הצגת פרטים',
     dependency: 'לא ניתן למצוא את {{missing}}. האפליקציה תוריד ותתקין את {{source}} באופן אוטומטי לשימושה בלבד, בלי לשנות את הגדרות המערכת.',
     source: 'מקור',
     destination: 'יעד',
     verify: 'לאחר ההתקנה ייבדק ה־CLI ויופעל אם הבדיקה תצליח. יש להיכנס בנפרד.',
-    install: 'התקנה והפעלה',
+    install: 'התקנת כלי החיבור',
     briefing: 'עובד ממתין בקבלה כדי לדווח לך.'
   },
   'bn': {
@@ -332,11 +401,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'মুছুন',
     startSpeaking: 'পড়া শুরু করুন',
     stopSpeaking: 'পড়া থামান',
+    installQuestion: 'ক্যাম্পাসের জন্য {{name}} কানেক্টর ইনস্টল করবেন?',
+    installSummary: 'প্রয়োজনীয় যেসব উপাদান নেই সেগুলোও ক্যাম্পাসে ইনস্টল করা হবে।',
+    details: 'বিস্তারিত দেখুন',
     dependency: '{{missing}} পাওয়া যায়নি। অ্যাপটি স্বয়ংক্রিয়ভাবে {{source}} ডাউনলোড করে শুধু নিজের ব্যবহারের জন্য ইনস্টল করবে। সিস্টেমের সেটিংস বদলাবে না।',
     source: 'উৎস',
     destination: 'গন্তব্য',
     verify: 'ইনস্টলের পর যাচাই সফল হলে CLI চালু হবে। আলাদাভাবে সাইন ইন করুন।',
-    install: 'ইনস্টল করে চালু করুন',
+    install: 'কানেক্টর ইনস্টল করুন',
     briefing: 'একজন কর্মী অভ্যর্থনা কক্ষে আপনাকে রিপোর্ট দেওয়ার অপেক্ষায় আছেন।'
   },
   'ur': {
@@ -346,11 +418,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'حذف کریں',
     startSpeaking: 'پڑھنا شروع کریں',
     stopSpeaking: 'پڑھنا روکیں',
+    installQuestion: 'کیمپس کے لیے {{name}} کنیکٹر انسٹال کریں؟',
+    installSummary: 'جو ضروری اجزا موجود نہیں ہیں وہ بھی کیمپس میں نصب ہو جائیں گے۔',
+    details: 'تفصیلات دیکھیں',
     dependency: '{{missing}} نہیں ملا۔ ایپ خود بخود {{source}} ڈاؤن لوڈ کر کے صرف اپنے استعمال کے لیے انسٹال کرے گی۔ سسٹم کی ترتیبات نہیں بدلیں گی۔',
     source: 'ماخذ',
     destination: 'منزل',
     verify: 'تنصیب کے بعد جانچ کامیاب ہونے پر CLI فعال ہوگا۔ الگ سے سائن ان کریں۔',
-    install: 'نصب اور فعال کریں',
+    install: 'کنیکٹر انسٹال کریں',
     briefing: 'ایک ملازم آپ کو رپورٹ دینے کے لیے استقبالیے میں منتظر ہے۔'
   },
   'fa': {
@@ -360,11 +435,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'حذف',
     startSpeaking: 'شروع خواندن',
     stopSpeaking: 'توقف خواندن',
+    installQuestion: 'ابزار اتصال پردیس به {{name}} نصب شود؟',
+    installSummary: 'اجزای موردنیاز که موجود نیستند نیز در پردیس نصب می‌شوند.',
+    details: 'مشاهدهٔ جزئیات',
     dependency: '{{missing}} پیدا نشد. برنامه به‌طور خودکار {{source}} را فقط برای استفادهٔ خودش دانلود و نصب می‌کند. تنظیمات سیستم تغییر نمی‌کند.',
     source: 'منبع',
     destination: 'مقصد',
     verify: 'پس از نصب، رابط خط فرمان بررسی و در صورت موفقیت فعال می‌شود. ورود جداگانه لازم است.',
-    install: 'نصب و فعال‌سازی',
+    install: 'نصب ابزار اتصال',
     briefing: 'کارمندی در پذیرش منتظر ارائهٔ گزارش به شماست.'
   },
   'fil': {
@@ -374,11 +452,14 @@ export const nativeLabels: Record<Locale, NativeLabels> = {
     delete: 'Burahin',
     startSpeaking: 'Simulang basahin',
     stopSpeaking: 'Ihinto ang pagbabasa',
+    installQuestion: 'I-install ang connector ng {{name}} para sa kampus?',
+    installSummary: 'I-install din sa kampus ang mga kulang na bahagi.',
+    details: 'Tingnan ang detalye',
     dependency: 'Hindi makita ang {{missing}}. Awtomatikong ida-download at i-install ng app ang {{source}} para sa app na ito lang. Hindi magbabago ang mga setting ng system.',
     source: 'Pinagmulan',
     destination: 'Patutunguhan',
     verify: 'Pagkatapos i-install, susuriin ang CLI at ia-activate kung pumasa. Mag-sign in nang hiwalay.',
-    install: 'I-install at i-activate',
+    install: 'I-install ang connector',
     briefing: 'May empleyadong naghihintay sa tanggapan para mag-ulat sa iyo.'
   },
 }

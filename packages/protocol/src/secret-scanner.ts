@@ -35,11 +35,22 @@ const ZH_PLACEHOLDER_VALUE_RE =
 const MEMBER_EXPRESSION_RE =
   /^[A-Za-z_$][A-Za-z0-9_$]*(?:\??\.[A-Za-z_$][A-Za-z0-9_$]*)+$/;
 
+const SIMPLE_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
 const PASCAL_OR_TYPE_IDENTIFIER_RE =
   /^[A-Z][a-z]+(?:[A-Z][A-Za-z]*)*$/;
 
 const CAMEL_IDENTIFIER_NO_DIGITS_RE =
   /^[a-z]+(?:[A-Z][a-z]+)+$/;
+
+const SNAKE_IDENTIFIER_NO_DIGITS_RE =
+  /^[a-z]+(?:_[a-z]+)+$/;
+
+const SCREAMING_SNAKE_IDENTIFIER_NO_DIGITS_RE =
+  /^[A-Z]+(?:_[A-Z]+)+$/;
+
+const TYPED_ARRAY_TYPE_RE =
+  /^(?:Big)?(?:U?int|Float)(?:8|16|32|64)(?:Clamped)?Array$/;
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/;
 
@@ -49,21 +60,169 @@ const FILESYSTEM_PATH_VALUE_RE =
 const RELATIVE_SLASH_PATH_RE =
   /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/;
 
-const PEM_PRIVATE_KEY_BLOCK_RE =
-  /-----BEGIN (?:[A-Z0-9 ]* )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]* )?PRIVATE KEY-----/g;
+// Bounded label repetition (max 4 words of max 20 chars) guarantees O(1) per BEGIN/END marker.
+const PEM_PRIVATE_KEY_HEADER_RE =
+  /-----BEGIN (?:[A-Z0-9-]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----/g;
+const PEM_PRIVATE_KEY_FOOTER_RE =
+  /-----END (?:[A-Z0-9-]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----/g;
 
-const SECRET_ASSIGNMENT_KEY_FRAGMENT =
-  '[A-Za-z0-9_]*(?:password|passwd|db_pass|pwd|api_key|apikey|access_key|secret_key|client_secret|app_secret|webhook_secret|signing_secret|auth_token|access_token|refresh_token|private_key|_secret)';
+// Matches snake_case, kebab-case, SCREAMING_SNAKE_CASE, and camelCase secret key names
+const SECRET_ASSIGNMENT_KEY_RE =
+  /^[A-Za-z0-9_-]*(?:password|passwd|db[_-]?pass|pwd|(?:api|access|secret|private|signing|encryption|master|consumer|oauth|stripe|aws)[_-]?key|apikey|(?:client|app|webhook|signing|jwt|session|cookie|token|shared|hmac|master|oauth|api|auth|aws|db)[_-]?secret|[_-]secret|(?:auth|access|refresh|api|node|bot|bearer|session|service|mcp|mcp[_-]?auth|oauth|github|gitlab|slack|npm|pypi|personal[_-]?access|id)[_-]?token)$/i;
 
-const QUOTED_SECRET_ASSIGNMENT_RE = new RegExp(
-  `((?:^|[\\s{,"'])(${SECRET_ASSIGNMENT_KEY_FRAGMENT})["']?\\s*[:=]\\s*)(["'])([^"'\\s]{8,})(\\3)`,
-  'gi',
+// Sound O(n) pre-filter: every branch of SECRET_ASSIGNMENT_KEY_RE contains one of these substrings.
+const SECRET_ASSIGNMENT_KEY_HINT_RE = /(?:pass|pwd|key|secret|token)/i;
+
+const ASSIGNMENT_KEY_OP_RE =
+  /(?:^|[\s{(,."'`\[])([A-Za-z_][A-Za-z0-9_-]{2,63})["'`]?\]?[ \t]*([:=])[ \t]*/g;
+
+const URI_CANDIDATE_RE =
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|https?|ftps?|smtps?|ldaps?):\/\/[^\s'"`<>)\]}]+/gi;
+
+const BEARER_TOKEN_RE =
+  /\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})(?=$|[\s"'`,;)}\]])/gi;
+const BEARER_TOKEN_TEST_RE =
+  /\bBearer[ \t]+[A-Za-z0-9._~+/=-]{16,}(?=$|[\s"'`,;)}\]])/i;
+const BEARER_PREFIX_RE = /\bBearer[ \t]/i;
+const BEARER_WORD_RE = /\bBearer\b/i;
+
+// Sound O(n) pre-filter covering every prefix required by the 11 SPECIFIC_TOKEN_RULES.
+const SPECIFIC_TOKEN_PREFIX_RE =
+  /(?:sk-|gh[pousr]_|github_pat_|glpat-|A(?:KIA|SIA|Iza)|xox[baprs]-|[sr]k_live_|npm_|pypi-|eyJ|-----BEGIN )/;
+
+const NON_ASCII_RE = /[^\x00-\x7F]/;
+
+/**
+ * Matches any UTF-16 code unit outside the union of:
+ * - Tier 1 (strictly NFKC-invariant, non-invisible, non-combining):
+ *   ASCII (0000-007F), typographic dashes/quotes/bullet (2013-2015, 2018-201F, 2022),
+ *   CJK core punctuation (3001-301F), Hiragana (3041-3096), Katakana (30A1-30FA),
+ *   CJK Ext A (3400-4DBF), CJK Unified Ideographs (4E00-9FFF), Hangul Syllables (AC00-D7A3).
+ * - Tier 2 (common CJK prose punctuation whose NFKC forms are strictly `, : ( ) ! ? ; ... ' '`):
+ *   U+2026 (…), U+3000 (　), U+FF01 (！), U+FF08 (（), U+FF09 (）),
+ *   U+FF0C (，), U+FF1A (：), U+FF1B (；), U+FF1F (？).
+ * Any invisible/bidi control, combining mark, fullwidth ASCII letter/digit/operator,
+ * mathematical alphanumeric, astral surrogate, or other confusable hits this regex.
+ */
+export const SECURITY_RELEVANT_NON_ASCII_RE =
+  /[^\u0000-\u007F\u2013-\u2015\u2018-\u201F\u2022\u2026\u3000-\u301F\u3041-\u3096\u30A1-\u30FA\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7A3\uFF01\uFF08\uFF09\uFF0C\uFF1A\uFF1B\uFF1F]/;
+
+const CJK_PROSE_NFKC_PUNCT_RE = /[\u2026\u3000\uFF01\uFF08\uFF09\uFF0C\uFF1A\uFF1B\uFF1F]/;
+
+// Characters that can compose with adjacent code points under full-string NFKC differently from per-codepoint NFKC.
+const COMBINING_OR_JAMO_RE = /[\p{M}\u1100-\u11FF]/u;
+
+/**
+ * Comprehensive invisible, zero-width, bidi, soft-hyphen, variation-selector,
+ * filler, and Unicode tag control characters stripped before security scanning.
+ */
+export const ALL_INVISIBLE_AND_BIDI_RE =
+  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]+/gu;
+
+const SINGLE_INVISIBLE_OR_BIDI_RE = new RegExp(
+  `^(?:${ALL_INVISIBLE_AND_BIDI_RE.source})$`,
+  'u',
 );
 
-const UNQUOTED_SECRET_ASSIGNMENT_RE = new RegExp(
-  `((?:^|[\\s{,])(${SECRET_ASSIGNMENT_KEY_FRAGMENT})\\s*[:=]\\s*)([^\\s'"\`#,;{}()[\\]]{8,})`,
-  'gi',
-);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function shannonEntropy(value: string): number {
+  if (!value) return 0;
+  const counts = new Map<string, number>();
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  }
+  let entropy = 0;
+  const len = value.length;
+  for (const count of counts.values()) {
+    const p = count / len;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function countCaseTransitions(value: string): number {
+  let transitions = 0;
+  let prevCase = 0; // 1 = lower, 2 = upper
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    let cur = 0;
+    if (code >= 97 && code <= 122) cur = 1;
+    else if (code >= 65 && code <= 90) cur = 2;
+    if (cur !== 0) {
+      if (prevCase !== 0 && cur !== prevCase) {
+        transitions += 1;
+      }
+      prevCase = cur;
+    }
+  }
+  return transitions;
+}
+
+function looksLikeHighEntropySegment(segment: string): boolean {
+  if (segment.length < 8) return false;
+  const hasLower = /[a-z]/.test(segment);
+  const hasUpper = /[A-Z]/.test(segment);
+  const hasDigit = /\d/.test(segment);
+
+  // Hex-like token segment of length >= 12 containing digits
+  if (segment.length >= 12 && hasDigit && /^[0-9a-fA-F]+$/.test(segment)) {
+    return true;
+  }
+  // Mixed upper + lower + digits (typical base62/JWT/API token chunk)
+  if (hasLower && hasUpper && hasDigit && segment.length >= 8) {
+    return true;
+  }
+  // Digits + letters with >= 4 digits (e.g. tok_91a8b7c6d5)
+  const digitCount = (segment.match(/\d/g) ?? []).length;
+  if (digitCount >= 4 && (hasLower || hasUpper)) {
+    return true;
+  }
+  // High-entropy random mixed-case alpha segment (frequent case flips, unlike normal camelCase)
+  if (
+    segment.length >= 12 &&
+    hasLower &&
+    hasUpper &&
+    countCaseTransitions(segment) >= 5 &&
+    shannonEntropy(segment) >= 3.5
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isBenignMemberExpression(candidate: string): boolean {
+  if (!MEMBER_EXPRESSION_RE.test(candidate)) return false;
+
+  // Explicit environment variable references are always code, never hardcoded secrets
+  if (
+    /^(?:process\.env|import\.meta\.env|Bun\.env|Deno\.env)\.[A-Za-z_][A-Za-z0-9_]*$/.test(
+      candidate,
+    )
+  ) {
+    return true;
+  }
+
+  const segments = candidate.split('.').map((s) => (s.endsWith('?') ? s.slice(0, -1) : s));
+  let totalDigits = 0;
+
+  for (const seg of segments) {
+    if (!seg) return false;
+    if (seg.startsWith('eyJ') && seg.length >= 10) return false;
+    if (looksLikeHighEntropySegment(seg)) return false;
+    totalDigits += (seg.match(/\d/g) ?? []).length;
+  }
+
+  // Dotted tokens with many digits spread across segments (e.g. v1.a9b8.c7d6.e5f4)
+  if (totalDigits >= 6) return false;
+
+  // Multi-part dotted token with high overall entropy and long segments (e.g. sig tokens)
+  const longSegments = segments.filter((s) => s.length >= 16);
+  if (longSegments.length >= 2) return false;
+
+  return true;
+}
 
 export function isPlaceholderSecretValue(value: string): boolean {
   const trimmed = value.trim();
@@ -86,14 +245,32 @@ export function isBenignUnquotedCodeOrProse(
   matchEnd: number,
 ): boolean {
   if (isBenignChineseProse(candidate)) return true;
-  // Function call like password: validatePassword(input)
-  if (lineText[matchEnd] === '(') return true;
-  // Member/property expression like api_key: ctx.config.apiKey
-  if (MEMBER_EXPRESSION_RE.test(candidate)) return true;
+  // Function call like password: validatePassword(input) — only when callee is a benign identifier/member
+  if (
+    lineText[matchEnd] === '(' &&
+    ((SIMPLE_IDENTIFIER_RE.test(candidate) && !looksLikeHighEntropySegment(candidate)) ||
+      isBenignMemberExpression(candidate))
+  ) {
+    return true;
+  }
+  // Member/property expression like api_key: ctx.config.apiKey (entropy-hardened against dotted tokens)
+  if (isBenignMemberExpression(candidate)) return true;
+  // Built-in JS/TS TypedArray type annotations (e.g. `secretKey: Uint8Array`)
+  if (TYPED_ARRAY_TYPE_RE.test(candidate)) return true;
   // Pure PascalCase or camelCase TypeScript type/identifier with no digits or secret punctuation
   if (
     PASCAL_OR_TYPE_IDENTIFIER_RE.test(candidate) ||
     CAMEL_IDENTIFIER_NO_DIGITS_RE.test(candidate)
+  ) {
+    return true;
+  }
+  // Low-entropy snake_case or SCREAMING_SNAKE_CASE code identifiers (e.g. `env_api_key`, `DEFAULT_TOKEN`)
+  if (
+    (SNAKE_IDENTIFIER_NO_DIGITS_RE.test(candidate) ||
+      SCREAMING_SNAKE_IDENTIFIER_NO_DIGITS_RE.test(candidate)) &&
+    !looksLikeHighEntropySegment(candidate) &&
+    candidate.length <= 48 &&
+    candidate.split('_').every((seg) => seg.length >= 1 && seg.length <= 16)
   ) {
     return true;
   }
@@ -111,6 +288,28 @@ function isPwdFilesystemPath(key: string, candidate: string): boolean {
   return false;
 }
 
+function isDynamicTemplateExpression(templateBody: string): boolean {
+  if (!templateBody.includes('${')) return false;
+  // Strip `${...}` interpolations linearly (without nested regex backtracking)
+  let staticChars = '';
+  let i = 0;
+  while (i < templateBody.length) {
+    if (templateBody[i] === '$' && templateBody[i + 1] === '{') {
+      const close = templateBody.indexOf('}', i + 2);
+      if (close === -1) {
+        staticChars += templateBody.slice(i);
+        break;
+      }
+      i = close + 1;
+      continue;
+    }
+    staticChars += templateBody[i]!;
+    i += 1;
+  }
+  const stripped = staticChars.trim();
+  return stripped.length < 4 || /^(?:bearer|basic|token|apikey)$/i.test(stripped);
+}
+
 interface TokenSecretRule {
   kind: 'token';
   ruleId: string;
@@ -118,36 +317,6 @@ interface TokenSecretRule {
   redactionTag: string;
   pattern: RegExp;
 }
-
-interface BearerSecretRule {
-  kind: 'bearer';
-  ruleId: string;
-  label: string;
-  redactionTag: string;
-  pattern: RegExp;
-}
-
-interface CredentialUrlRule {
-  kind: 'credential_url';
-  ruleId: string;
-  label: string;
-  redactionTag: string;
-  pattern: RegExp;
-}
-
-interface AssignmentSecretRule {
-  kind: 'quoted_assignment' | 'unquoted_assignment';
-  ruleId: string;
-  label: string;
-  redactionTag: string;
-  pattern: RegExp;
-}
-
-type UnifiedSecretRule =
-  | TokenSecretRule
-  | BearerSecretRule
-  | CredentialUrlRule
-  | AssignmentSecretRule;
 
 const SPECIFIC_TOKEN_RULES: ReadonlyArray<TokenSecretRule> = [
   {
@@ -225,141 +394,603 @@ const SPECIFIC_TOKEN_RULES: ReadonlyArray<TokenSecretRule> = [
     ruleId: 'pem_private_key',
     label: 'PEM Private Key',
     redactionTag: 'PRIVATE_KEY',
-    pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g,
+    pattern: PEM_PRIVATE_KEY_HEADER_RE,
   },
 ];
 
-const UNIFIED_SECRET_RULES: ReadonlyArray<UnifiedSecretRule> = [
-  ...SPECIFIC_TOKEN_RULES,
-  {
-    kind: 'bearer',
-    ruleId: 'bearer_token',
-    label: 'Hardcoded Bearer Token',
-    redactionTag: 'BEARER_TOKEN',
-    pattern: /\b(Bearer\s+)([A-Za-z0-9._~+/=-]{20,})(?=$|[\s"'`,;)}\]])/g,
-  },
-  {
-    kind: 'credential_url',
-    ruleId: 'remote_db_credential_url',
-    label: 'Database URL with Embedded Credentials',
-    redactionTag: 'CREDENTIAL',
-    pattern:
-      /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp):\/\/[^:\s/@]+:)([^@\s/]{6,})(@(?!127\.0\.0\.1(?::|\/|$)|localhost(?::|\/|$)|\[::1\](?::|\/|$))(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+))/gi,
-  },
-  {
-    kind: 'credential_url',
-    ruleId: 'url_basic_auth',
-    label: 'URL with Embedded Basic-Auth Credentials',
-    redactionTag: 'CREDENTIAL',
-    pattern:
-      /\b(https?:\/\/[^:\s/@]+:)([^@\s/]{3,})(@(?!127\.0\.0\.1(?::|\/|$)|localhost(?::|\/|$)|\[::1\](?::|\/|$))(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+))/gi,
-  },
-  {
-    kind: 'quoted_assignment',
-    ruleId: 'password_assignment',
-    label: 'Hardcoded Password or Secret Assignment',
-    redactionTag: 'SECRET',
-    pattern: QUOTED_SECRET_ASSIGNMENT_RE,
-  },
-  {
-    kind: 'unquoted_assignment',
-    ruleId: 'password_assignment',
-    label: 'Hardcoded Password or Secret Assignment',
-    redactionTag: 'SECRET',
-    pattern: UNQUOTED_SECRET_ASSIGNMENT_RE,
-  },
-];
+interface CredentialUrlMatch {
+  ruleId: 'remote_db_credential_url' | 'url_basic_auth';
+  label: string;
+  redactionTag: 'CREDENTIAL';
+  matchStart: number;
+  matchEnd: number;
+  secretStart: number;
+  secretEnd: number;
+  secretValue: string;
+}
 
-function hasSpecificCredentialMatch(candidate: string): boolean {
-  for (const rule of UNIFIED_SECRET_RULES) {
-    if (
-      rule.kind !== 'token' &&
-      rule.kind !== 'bearer' &&
-      rule.kind !== 'credential_url'
+function extractHostFromHostPort(hostPort: string): string {
+  if (!hostPort) return '';
+  if (hostPort.startsWith('[')) {
+    const closeBracket = hostPort.indexOf(']');
+    if (closeBracket === -1) return '';
+    return hostPort.slice(0, closeBracket + 1).toLowerCase();
+  }
+  const colon = hostPort.indexOf(':');
+  return (colon === -1 ? hostPort : hostPort.slice(0, colon)).toLowerCase();
+}
+
+function scanCredentialUrlsInLine(line: string): CredentialUrlMatch[] {
+  if (!line.includes('://') || !line.includes('@')) return [];
+  const matches: CredentialUrlMatch[] = [];
+  URI_CANDIDATE_RE.lastIndex = 0;
+
+  let m: RegExpExecArray | null;
+  while ((m = URI_CANDIDATE_RE.exec(line)) !== null) {
+    let raw = m[0];
+    while (raw.length > 0 && '.,;:!?'.includes(raw[raw.length - 1]!)) {
+      raw = raw.slice(0, -1);
+    }
+    const schemeEnd = raw.indexOf('://');
+    if (schemeEnd <= 0) continue;
+
+    const scheme = raw.slice(0, schemeEnd).toLowerCase();
+    const authorityStart = schemeEnd + 3;
+    let authorityEnd = raw.length;
+    for (let i = authorityStart; i < raw.length; i += 1) {
+      const ch = raw[i]!;
+      if (ch === '/' || ch === '?' || ch === '#') {
+        authorityEnd = i;
+        break;
+      }
+    }
+
+    const authority = raw.slice(authorityStart, authorityEnd);
+    const atIdx = authority.lastIndexOf('@');
+    if (atIdx <= 0) continue;
+
+    const userinfo = authority.slice(0, atIdx);
+    const hostPort = authority.slice(atIdx + 1);
+    const hostname = extractHostFromHostPort(hostPort);
+    if (!hostname || LOOPBACK_HOSTS.has(hostname)) continue;
+
+    const isHttp = scheme === 'http' || scheme === 'https';
+    const ruleId = isHttp ? 'url_basic_auth' : 'remote_db_credential_url';
+    const label = isHttp
+      ? 'URL with Embedded Basic-Auth Credentials'
+      : 'Database URL with Embedded Credentials';
+
+    const colonIdx = userinfo.indexOf(':');
+    if (colonIdx !== -1) {
+      // Supports BOTH `user:pass@host` AND empty-user `:pass@host` (e.g. `redis://:pass@host`)
+      const password = userinfo.slice(colonIdx + 1);
+      const minLen = isHttp ? 3 : 4;
+      if (
+        password.length < minLen ||
+        password.includes('[REDACTED:') ||
+        isPlaceholderSecretValue(password)
+      ) {
+        continue;
+      }
+      const secretStart = m.index + authorityStart + colonIdx + 1;
+      const secretEnd = m.index + authorityStart + atIdx;
+      matches.push({
+        ruleId,
+        label,
+        redactionTag: 'CREDENTIAL',
+        matchStart: m.index,
+        matchEnd: m.index + raw.length,
+        secretStart,
+        secretEnd,
+        secretValue: password,
+      });
+    } else if (
+      userinfo.length >= 16 &&
+      !userinfo.includes('[REDACTED:') &&
+      !isPlaceholderSecretValue(userinfo) &&
+      looksLikeHighEntropySegment(userinfo)
     ) {
+      // Token-only userinfo like `https://<token>@host/path`
+      const secretStart = m.index + authorityStart;
+      const secretEnd = m.index + authorityStart + atIdx;
+      matches.push({
+        ruleId,
+        label,
+        redactionTag: 'CREDENTIAL',
+        matchStart: m.index,
+        matchEnd: m.index + raw.length,
+        secretStart,
+        secretEnd,
+        secretValue: userinfo,
+      });
+    }
+  }
+
+  return matches;
+}
+
+interface AssignmentSecretMatch {
+  key: string;
+  value: string;
+  matchStart: number;
+  matchEnd: number;
+  secretStart: number;
+  secretEnd: number;
+}
+
+function scanSecretAssignmentsInLine(line: string): AssignmentSecretMatch[] {
+  if ((!line.includes('=') && !line.includes(':')) || !SECRET_ASSIGNMENT_KEY_HINT_RE.test(line)) {
+    return [];
+  }
+  const results: AssignmentSecretMatch[] = [];
+  ASSIGNMENT_KEY_OP_RE.lastIndex = 0;
+
+  let m: RegExpExecArray | null;
+  while ((m = ASSIGNMENT_KEY_OP_RE.exec(line)) !== null) {
+    const key = m[1]!;
+    const op = m[2]!;
+    if (!SECRET_ASSIGNMENT_KEY_RE.test(key)) continue;
+
+    let valStart = m.index + m[0].length;
+    if (op === ':' && line[valStart] === '/' && line[valStart + 1] === '/') {
       continue;
     }
-    rule.pattern.lastIndex = 0;
-    if (rule.pattern.test(candidate)) {
+    // Support comparison literals like `jwtSecret === "hardcoded_secret_123"`
+    if (op === '=' && line[valStart] === '=') {
+      while (valStart < line.length && line[valStart] === '=') {
+        valStart += 1;
+      }
+      while (valStart < line.length && (line[valStart] === ' ' || line[valStart] === '\t')) {
+        valStart += 1;
+      }
+    }
+    if (valStart >= line.length) continue;
+
+    const firstChar = line[valStart]!;
+    if (firstChar === '"' || firstChar === "'" || firstChar === '`') {
+      // Structured delimited scan supporting spaces & escaped quotes inside `"..."`, `'...'`, `` `...` ``
+      let j = valStart + 1;
+      let closed = false;
+      while (j < line.length) {
+        const ch = line[j]!;
+        if (ch === '\\' && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === firstChar) {
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) continue;
+
+      const value = line.slice(valStart + 1, j);
+      const trimmed = value.trim();
+      ASSIGNMENT_KEY_OP_RE.lastIndex = j + 1;
+
+      if (trimmed.length < 8) continue;
+      if (value.includes('[REDACTED:')) continue;
+      if (isPlaceholderSecretValue(trimmed)) continue;
+      if (isPwdFilesystemPath(key, trimmed)) continue;
+      if (isBenignChineseProse(trimmed)) continue;
+      if (firstChar === '`' && isDynamicTemplateExpression(value)) continue;
+
+      results.push({
+        key,
+        value,
+        matchStart: m.index,
+        matchEnd: j + 1,
+        secretStart: valStart + 1,
+        secretEnd: j,
+      });
+      continue;
+    }
+
+    // Unquoted value scan
+    let j = valStart;
+    while (j < line.length && !/[\s'"`#,;{}()[\]<>|&]/.test(line[j]!)) {
+      j += 1;
+    }
+    const rawValue = line.slice(valStart, j);
+    if (!rawValue) continue;
+    ASSIGNMENT_KEY_OP_RE.lastIndex = j;
+
+    const trailingMatch = /([.,;:!?)]+)$/.exec(rawValue);
+    const trailingLen = trailingMatch ? trailingMatch[1]!.length : 0;
+    const candidate = trailingLen > 0 ? rawValue.slice(0, -trailingLen) : rawValue;
+    if (candidate.length < 8) continue;
+    if (candidate.includes('[REDACTED:')) continue;
+    if (isPlaceholderSecretValue(candidate)) continue;
+    if (isPwdFilesystemPath(key, candidate)) continue;
+    if (isBenignUnquotedCodeOrProse(candidate, line, j)) continue;
+
+    results.push({
+      key,
+      value: candidate,
+      matchStart: m.index,
+      matchEnd: valStart + candidate.length,
+      secretStart: valStart,
+      secretEnd: valStart + candidate.length,
+    });
+  }
+
+  return results;
+}
+
+const SPECIFIC_TOKEN_TEST_PATTERNS: ReadonlyArray<RegExp> = SPECIFIC_TOKEN_RULES.map(
+  (rule) => new RegExp(rule.pattern.source, rule.pattern.flags.replace(/g/g, '')),
+);
+
+function hasSpecificTokenMatch(candidate: string): boolean {
+  if (!SPECIFIC_TOKEN_PREFIX_RE.test(candidate)) return false;
+  for (const pattern of SPECIFIC_TOKEN_TEST_PATTERNS) {
+    if (pattern.test(candidate)) {
       return true;
     }
   }
   return false;
 }
 
-export function redactSecretSnippet(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.length <= 12) {
-    return '***REDACTED***';
+function hasSpecificCredentialMatch(candidate: string): boolean {
+  if (hasSpecificTokenMatch(candidate)) {
+    return true;
   }
-  return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
+  if (BEARER_TOKEN_TEST_RE.test(candidate)) {
+    return true;
+  }
+  if (scanCredentialUrlsInLine(candidate).length > 0) {
+    return true;
+  }
+  return false;
+}
+
+function findPemPrivateKeySpans(text: string): Array<{ start: number; end: number }> {
+  if (!text.includes('PRIVATE KEY')) return [];
+
+  const begins: Array<{ start: number; end: number }> = [];
+  PEM_PRIVATE_KEY_HEADER_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = PEM_PRIVATE_KEY_HEADER_RE.exec(text)) !== null) {
+    begins.push({ start: m.index, end: m.index + m[0].length });
+  }
+  if (begins.length === 0) return [];
+
+  const ends: Array<{ start: number; end: number }> = [];
+  PEM_PRIVATE_KEY_FOOTER_RE.lastIndex = 0;
+  while ((m = PEM_PRIVATE_KEY_FOOTER_RE.exec(text)) !== null) {
+    ends.push({ start: m.index, end: m.index + m[0].length });
+  }
+  if (ends.length === 0) return [];
+
+  const spans: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  let ei = 0;
+
+  for (let bi = 0; bi < begins.length; bi += 1) {
+    const b = begins[bi]!;
+    if (b.start < cursor) continue;
+    while (ei < ends.length && ends[ei]!.start < b.end) {
+      ei += 1;
+    }
+    if (ei >= ends.length) break;
+    const e = ends[ei]!;
+    ei += 1;
+    spans.push({ start: b.start, end: e.end });
+    cursor = e.end;
+  }
+
+  return spans;
 }
 
 /**
- * Single source of truth for scanning hardcoded credentials, API keys, tokens,
- * PEM private keys, credential URLs, and secret assignments across IIPark.
+ * Redacts complete multi-line PEM private key blocks in strictly O(n) worst-case time
+ * (immune to quadratic backtracking on repeated unclosed BEGIN headers).
  */
-export function scanForSecrets(text: string): SecretFinding[] {
-  if (!text) return [];
-  const findings: SecretFinding[] = [];
-  const seen = new Set<string>();
+function redactPemPrivateKeyBlocks(text: string): string {
+  const spans = findPemPrivateKeySpans(text);
+  if (spans.length === 0) return text;
+  return applySpanReplacements(
+    text,
+    spans.map((s) => ({ start: s.start, end: s.end, replacement: '[REDACTED:PRIVATE_KEY]' })),
+  );
+}
+
+/**
+ * Produces an opaque, non-leaking redaction marker for scan reports.
+ * Never exposes any raw prefix or suffix characters of a matched secret.
+ */
+export function redactSecretSnippet(_raw: string, tag?: string): string {
+  if (tag) {
+    const safeTag = tag.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
+    if (safeTag) {
+      return `[REDACTED:${safeTag}]`;
+    }
+  }
+  return '[REDACTED:SECRET]';
+}
+
+function normalizeForShadowSecretScan(text: string): string {
+  return text
+    .replace(ALL_INVISIBLE_AND_BIDI_RE, '')
+    .normalize('NFKC')
+    .replace(ALL_INVISIBLE_AND_BIDI_RE, '');
+}
+
+interface NormalizedScanView {
+  normalized: string;
+  origStarts: number[];
+  origEnds: number[];
+}
+
+function hasAsciiSecretContextForCjkPunct(text: string): boolean {
+  return (
+    SECRET_ASSIGNMENT_KEY_HINT_RE.test(text) ||
+    BEARER_WORD_RE.test(text) ||
+    (text.includes('//') && text.includes('@')) ||
+    text.includes('-----')
+  );
+}
+
+/**
+ * Sound O(n) pre-check deciding whether invisible-char stripping + NFKC normalization
+ * could possibly expose any secret match not already caught on the raw string.
+ * Ordinary CJK prose with standard Chinese punctuation (`，：（）！？；…`) stays on
+ * the zero-allocation fast path unless paired with an ASCII secret context (e.g.
+ * `api_key：...`, `（password=...`, `Bearer ...，`).
+ */
+function needsNormalizedSecretRedaction(text: string): boolean {
+  if (!NON_ASCII_RE.test(text)) return false;
+  if (SECURITY_RELEVANT_NON_ASCII_RE.test(text)) return true;
+  return hasAsciiSecretContextForCjkPunct(text) && CJK_PROSE_NFKC_PUNCT_RE.test(text);
+}
+
+function hasLineSecretCandidate(text: string): boolean {
+  return (
+    SPECIFIC_TOKEN_PREFIX_RE.test(text) ||
+    BEARER_PREFIX_RE.test(text) ||
+    (text.includes('://') && text.includes('@')) ||
+    ((text.includes('=') || text.includes(':')) && SECRET_ASSIGNMENT_KEY_HINT_RE.test(text))
+  );
+}
+
+function hasPemBlockCandidate(text: string): boolean {
+  return text.includes('PRIVATE KEY') && text.includes('-----');
+}
+
+function buildNormalizedScanView(text: string): NormalizedScanView {
+  const chunks: string[] = [];
+  const origStarts: number[] = [];
+  const origEnds: number[] = [];
+
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const origStart = i;
+    const origEnd = i + step;
+    const rawChar = text.slice(origStart, origEnd);
+    i = origEnd;
+
+    if (SINGLE_INVISIBLE_OR_BIDI_RE.test(rawChar)) {
+      continue;
+    }
+    const normChar = rawChar.normalize('NFKC').replace(ALL_INVISIBLE_AND_BIDI_RE, '');
+    if (!normChar) continue;
+    chunks.push(normChar);
+    for (let k = 0; k < normChar.length; k += 1) {
+      origStarts.push(origStart);
+      origEnds.push(origEnd);
+    }
+  }
+
+  return {
+    normalized: chunks.join(''),
+    origStarts,
+    origEnds,
+  };
+}
+
+function collectSecretReplacementSpansInLine(
+  line: string,
+): Array<{ start: number; end: number; replacement: string }> {
+  const replacements: Array<{ start: number; end: number; replacement: string }> = [];
+
+  // 1. Specific token rules (guarded by single combined prefix check)
+  if (SPECIFIC_TOKEN_PREFIX_RE.test(line)) {
+    for (const rule of SPECIFIC_TOKEN_RULES) {
+      rule.pattern.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = rule.pattern.exec(line)) !== null) {
+        if (m[0].length === 0) {
+          rule.pattern.lastIndex += 1;
+          continue;
+        }
+        replacements.push({
+          start: m.index,
+          end: m.index + m[0].length,
+          replacement: `[REDACTED:${rule.redactionTag}]`,
+        });
+      }
+    }
+  }
+
+  // 2. Case-insensitive Bearer tokens
+  if (BEARER_PREFIX_RE.test(line)) {
+    BEARER_TOKEN_RE.lastIndex = 0;
+    let bearerMatch: RegExpExecArray | null;
+    while ((bearerMatch = BEARER_TOKEN_RE.exec(line)) !== null) {
+      const prefix = bearerMatch[1] ?? '';
+      const token = bearerMatch[2] ?? '';
+      if (token.includes('[REDACTED:') || isPlaceholderSecretValue(token)) continue;
+      if (hasSpecificTokenMatch(token)) continue;
+      replacements.push({
+        start: bearerMatch.index + prefix.length,
+        end: bearerMatch.index + bearerMatch[0].length,
+        replacement: '[REDACTED:BEARER_TOKEN]',
+      });
+    }
+  }
+
+  // 3. Structured URI credential redaction
+  for (const urlMatch of scanCredentialUrlsInLine(line)) {
+    replacements.push({
+      start: urlMatch.secretStart,
+      end: urlMatch.secretEnd,
+      replacement: `[REDACTED:${urlMatch.redactionTag}]`,
+    });
+  }
+
+  // 4. Structured secret assignment redaction
+  for (const assignMatch of scanSecretAssignmentsInLine(line)) {
+    if (hasSpecificCredentialMatch(assignMatch.value)) continue;
+    replacements.push({
+      start: assignMatch.secretStart,
+      end: assignMatch.secretEnd,
+      replacement: '[REDACTED:SECRET]',
+    });
+  }
+
+  return replacements;
+}
+
+function scanSecretsPass(
+  text: string,
+  findings: SecretFinding[],
+  seenRuleLines: Set<string>,
+  dedupeByRuleLineOnly: boolean,
+): void {
+  const hasTokenPrefix = SPECIFIC_TOKEN_PREFIX_RE.test(text);
+  const hasBearerPrefix = BEARER_PREFIX_RE.test(text);
+  const hasUrlCandidate = text.includes('://') && text.includes('@');
+  const hasAssignCandidate =
+    (text.includes('=') || text.includes(':')) && SECRET_ASSIGNMENT_KEY_HINT_RE.test(text);
+  if (!hasTokenPrefix && !hasBearerPrefix && !hasUrlCandidate && !hasAssignCandidate) {
+    return;
+  }
+
   const lines = text.split(/\r?\n/);
 
-  const pushFinding = (ruleId: string, label: string, line: number, rawMatch: string) => {
-    const snippet = redactSecretSnippet(rawMatch);
-    const key = `${ruleId}:${line}:${snippet}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    findings.push({ ruleId, label, line, snippet });
+  const pushFinding = (
+    ruleId: string,
+    label: string,
+    redactionTag: string,
+    line: number,
+    spanStart: number,
+    spanEnd: number,
+  ) => {
+    const ruleLineKey = `${ruleId}:${line}`;
+    if (dedupeByRuleLineOnly && seenRuleLines.has(ruleLineKey)) return;
+    const spanKey = `${ruleLineKey}:${spanStart}:${spanEnd}`;
+    if (seenRuleLines.has(spanKey)) return;
+    seenRuleLines.add(ruleLineKey);
+    seenRuleLines.add(spanKey);
+    findings.push({
+      ruleId,
+      label,
+      line,
+      snippet: redactSecretSnippet('', redactionTag),
+    });
   };
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
     const lineText = lines[lineIdx]!;
-    for (const rule of UNIFIED_SECRET_RULES) {
-      rule.pattern.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = rule.pattern.exec(lineText)) !== null) {
-        const full = match[0];
-        if (rule.kind === 'token') {
-          pushFinding(rule.ruleId, rule.label, lineIdx + 1, full);
-          continue;
-        }
-        if (rule.kind === 'bearer') {
-          const token = match[2] ?? '';
-          if (isPlaceholderSecretValue(token)) continue;
-          pushFinding(rule.ruleId, rule.label, lineIdx + 1, full);
-          continue;
-        }
-        if (rule.kind === 'credential_url') {
-          const password = match[2] ?? '';
-          if (isPlaceholderSecretValue(password)) continue;
-          pushFinding(rule.ruleId, rule.label, lineIdx + 1, full);
-          continue;
-        }
-        if (rule.kind === 'quoted_assignment') {
-          const key = match[2] ?? '';
-          const value = match[4] ?? '';
-          if (isPlaceholderSecretValue(value)) continue;
-          if (isPwdFilesystemPath(key, value)) continue;
-          if (hasSpecificCredentialMatch(value)) continue;
-          pushFinding(rule.ruleId, rule.label, lineIdx + 1, full);
-          continue;
-        }
-        if (rule.kind === 'unquoted_assignment') {
-          const key = match[2] ?? '';
-          const rawValue = match[3] ?? '';
-          const trailingMatch = /([.,;:!?)]+)$/.exec(rawValue);
-          const trailing = trailingMatch ? trailingMatch[1]! : '';
-          const candidate = trailing ? rawValue.slice(0, -trailing.length) : rawValue;
-          const matchEnd = match.index + full.length;
-          if (candidate.length < 8) continue;
-          if (isPlaceholderSecretValue(candidate)) continue;
-          if (isPwdFilesystemPath(key, candidate)) continue;
-          if (isBenignUnquotedCodeOrProse(candidate, lineText, matchEnd)) continue;
-          if (hasSpecificCredentialMatch(candidate)) continue;
-          pushFinding(rule.ruleId, rule.label, lineIdx + 1, full);
+    if (!lineText) continue;
+    const lineNum = lineIdx + 1;
+
+    // 1. Specific token rules (API keys, JWTs, PEM headers)
+    if (hasTokenPrefix && SPECIFIC_TOKEN_PREFIX_RE.test(lineText)) {
+      for (const rule of SPECIFIC_TOKEN_RULES) {
+        rule.pattern.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = rule.pattern.exec(lineText)) !== null) {
+          pushFinding(
+            rule.ruleId,
+            rule.label,
+            rule.redactionTag,
+            lineNum,
+            match.index,
+            match.index + match[0].length,
+          );
         }
       }
+    }
+
+    // 2. Case-insensitive Bearer tokens
+    if (hasBearerPrefix && BEARER_PREFIX_RE.test(lineText)) {
+      BEARER_TOKEN_RE.lastIndex = 0;
+      let bearerMatch: RegExpExecArray | null;
+      while ((bearerMatch = BEARER_TOKEN_RE.exec(lineText)) !== null) {
+        const token = bearerMatch[2] ?? '';
+        if (token.includes('[REDACTED:') || isPlaceholderSecretValue(token)) continue;
+        if (hasSpecificTokenMatch(token)) continue;
+        pushFinding(
+          'bearer_token',
+          'Hardcoded Bearer Token',
+          'BEARER_TOKEN',
+          lineNum,
+          bearerMatch.index,
+          bearerMatch.index + bearerMatch[0].length,
+        );
+      }
+    }
+
+    // 3. Structured URI credential scanning (supports empty-user `redis://:pass@host`)
+    if (hasUrlCandidate) {
+      for (const urlMatch of scanCredentialUrlsInLine(lineText)) {
+        pushFinding(
+          urlMatch.ruleId,
+          urlMatch.label,
+          urlMatch.redactionTag,
+          lineNum,
+          urlMatch.matchStart,
+          urlMatch.matchEnd,
+        );
+      }
+    }
+
+    // 4. Structured secret assignment scanning (quoted with spaces, backticks, unquoted, camelCase keys)
+    if (hasAssignCandidate) {
+      for (const assign of scanSecretAssignmentsInLine(lineText)) {
+        if (hasSpecificCredentialMatch(assign.value)) continue;
+        pushFinding(
+          'password_assignment',
+          'Hardcoded Password or Secret Assignment',
+          'SECRET',
+          lineNum,
+          assign.matchStart,
+          assign.matchEnd,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Internal helper allowing callers that already computed `normalizeForSecurityScan(text)`
+ * (such as `knowledge-sanitizer.ts`) to avoid duplicating full-text NFKC normalization.
+ */
+export function scanForSecretsWithNormalized(
+  text: string,
+  preNormalized?: string,
+): SecretFinding[] {
+  if (!text) return [];
+  const findings: SecretFinding[] = [];
+  const seen = new Set<string>();
+
+  scanSecretsPass(text, findings, seen, false);
+
+  if (preNormalized !== undefined) {
+    if (preNormalized !== text) {
+      scanSecretsPass(preNormalized, findings, seen, true);
+    }
+    return findings;
+  }
+
+  // Shadow pass after NFKC normalization & invisible-char stripping prevents Unicode smuggling bypasses
+  if (needsNormalizedSecretRedaction(text)) {
+    const normalized = normalizeForShadowSecretScan(text);
+    if (normalized !== text) {
+      scanSecretsPass(normalized, findings, seen, true);
     }
   }
 
@@ -367,83 +998,194 @@ export function scanForSecrets(text: string): SecretFinding[] {
 }
 
 /**
- * Redacts all hardcoded secrets matched by the unified secret rule table,
- * reusing the exact same placeholder, path, and benign-code exemptions as `scanForSecrets`.
+ * Single source of truth for scanning hardcoded credentials, API keys, tokens,
+ * PEM private keys, credential URLs, and secret assignments across IIPark.
  */
-export function redactSecretsInText(text: string): string {
-  if (!text) return text;
+export function scanForSecrets(text: string): SecretFinding[] {
+  return scanForSecretsWithNormalized(text);
+}
 
-  // Redact complete multi-line PEM private key blocks first
-  const withPemRedacted = text.replace(PEM_PRIVATE_KEY_BLOCK_RE, '[REDACTED:PRIVATE_KEY]');
+function applySpanReplacements(
+  line: string,
+  replacements: Array<{ start: number; end: number; replacement: string }>,
+): string {
+  if (replacements.length === 0) return line;
+  const sorted = [...replacements].sort((a, b) => a.start - b.start || b.end - a.end);
+  const out: string[] = [];
+  let cursor = 0;
+  for (const rep of sorted) {
+    if (rep.start < cursor || rep.end <= rep.start) continue;
+    out.push(line.slice(cursor, rep.start), rep.replacement);
+    cursor = rep.end;
+  }
+  out.push(line.slice(cursor));
+  return out.join('');
+}
+
+function redactSecretsRaw(text: string): string {
+  // Redact complete multi-line PEM private key blocks first in O(n)
+  const withPemRedacted = redactPemPrivateKeyBlocks(text);
+
+  const hasTokenPrefix = SPECIFIC_TOKEN_PREFIX_RE.test(withPemRedacted);
+  const hasBearerPrefix = BEARER_PREFIX_RE.test(withPemRedacted);
+  const hasUrlCandidate = withPemRedacted.includes('://') && withPemRedacted.includes('@');
+  const hasAssignCandidate =
+    (withPemRedacted.includes('=') || withPemRedacted.includes(':')) &&
+    SECRET_ASSIGNMENT_KEY_HINT_RE.test(withPemRedacted);
+  if (!hasTokenPrefix && !hasBearerPrefix && !hasUrlCandidate && !hasAssignCandidate) {
+    return withPemRedacted;
+  }
+
   const segments = withPemRedacted.split(/(\r?\n)/);
+  let changed = false;
 
   for (let i = 0; i < segments.length; i += 2) {
-    let line = segments[i]!;
-    if (!line) continue;
+    const originalLine = segments[i]!;
+    if (!originalLine) continue;
+    let line = originalLine;
 
-    for (const rule of UNIFIED_SECRET_RULES) {
-      rule.pattern.lastIndex = 0;
-      if (rule.kind === 'token') {
+    // 1. Specific token rules (guarded by combined prefix check)
+    if (hasTokenPrefix && SPECIFIC_TOKEN_PREFIX_RE.test(line)) {
+      for (const rule of SPECIFIC_TOKEN_RULES) {
+        rule.pattern.lastIndex = 0;
         line = line.replace(rule.pattern, `[REDACTED:${rule.redactionTag}]`);
-        continue;
       }
-      if (rule.kind === 'bearer') {
-        line = line.replace(rule.pattern, (full, prefix: string, token: string) =>
-          isPlaceholderSecretValue(token) ? full : `${prefix}[REDACTED:${rule.redactionTag}]`,
-        );
-        continue;
-      }
-      if (rule.kind === 'credential_url') {
-        line = line.replace(
-          rule.pattern,
-          (full, prefix: string, password: string, suffix: string) =>
-            isPlaceholderSecretValue(password)
-              ? full
-              : `${prefix}[REDACTED:${rule.redactionTag}]${suffix}`,
-        );
-        continue;
-      }
-      if (rule.kind === 'quoted_assignment') {
-        line = line.replace(
-          rule.pattern,
-          (full, prefix: string, key: string, quote: string, value: string, closingQuote: string) => {
-            if (
-              value.includes('[REDACTED:') ||
-              isPlaceholderSecretValue(value) ||
-              isPwdFilesystemPath(key, value)
-            ) {
-              return full;
-            }
-            return `${prefix}${quote}[REDACTED:${rule.redactionTag}]${closingQuote}`;
-          },
-        );
-        continue;
-      }
-      if (rule.kind === 'unquoted_assignment') {
-        line = line.replace(
-          rule.pattern,
-          (full, prefix: string, key: string, rawValue: string, offset: number, source: string) => {
-            const trailingMatch = /([.,;:!?)]+)$/.exec(rawValue);
-            const trailing = trailingMatch ? trailingMatch[1]! : '';
-            const candidate = trailing ? rawValue.slice(0, -trailing.length) : rawValue;
-            const matchEnd = offset + full.length;
-            if (
-              candidate.length < 8 ||
-              candidate.includes('[REDACTED:') ||
-              isPlaceholderSecretValue(candidate) ||
-              isPwdFilesystemPath(key, candidate) ||
-              isBenignUnquotedCodeOrProse(candidate, source, matchEnd)
-            ) {
-              return full;
-            }
-            return `${prefix}[REDACTED:${rule.redactionTag}]${trailing}`;
-          },
+    }
+
+    // 2. Case-insensitive Bearer tokens
+    if (hasBearerPrefix && BEARER_PREFIX_RE.test(line)) {
+      BEARER_TOKEN_RE.lastIndex = 0;
+      line = line.replace(BEARER_TOKEN_RE, (full, prefix: string, token: string) =>
+        token.includes('[REDACTED:') || isPlaceholderSecretValue(token)
+          ? full
+          : `${prefix}[REDACTED:BEARER_TOKEN]`,
+      );
+    }
+
+    // 3. Structured URI credential redaction
+    if (hasUrlCandidate) {
+      const urlMatches = scanCredentialUrlsInLine(line);
+      if (urlMatches.length > 0) {
+        line = applySpanReplacements(
+          line,
+          urlMatches.map((m) => ({
+            start: m.secretStart,
+            end: m.secretEnd,
+            replacement: `[REDACTED:${m.redactionTag}]`,
+          })),
         );
       }
     }
 
-    segments[i] = line;
+    // 4. Structured secret assignment redaction
+    if (hasAssignCandidate) {
+      const assignMatches = scanSecretAssignmentsInLine(line);
+      if (assignMatches.length > 0) {
+        line = applySpanReplacements(
+          line,
+          assignMatches.map((m) => ({
+            start: m.secretStart,
+            end: m.secretEnd,
+            replacement: '[REDACTED:SECRET]',
+          })),
+        );
+      }
+    }
+
+    if (line !== originalLine) {
+      segments[i] = line;
+      changed = true;
+    }
   }
 
-  return segments.join('');
+  return changed ? segments.join('') : withPemRedacted;
+}
+
+/**
+ * Redacts all hardcoded secrets matched by the unified secret rule table,
+ * reusing the exact same placeholder, path, and benign-code exemptions as `scanForSecrets`.
+ * Also catches secrets smuggled via invisible/zero-width/bidi characters or NFKC
+ * compatibility characters by mapping normalized secret spans back to original offsets
+ * without mutating non-secret Unicode text (e.g. CJK punctuation or compound emoji).
+ */
+export function redactSecretsInText(text: string): string {
+  if (!text) return text;
+
+  let current = redactSecretsRaw(text);
+  if (!needsNormalizedSecretRedaction(current)) {
+    return current;
+  }
+
+  let fullNormalized = normalizeForShadowSecretScan(current);
+  if (fullNormalized === current) {
+    return current;
+  }
+
+  // Mapped PEM pass: only build the per-codepoint view when a normalized PEM block actually matches
+  if (hasPemBlockCandidate(fullNormalized) && findPemPrivateKeySpans(fullNormalized).length > 0) {
+    const fullView = buildNormalizedScanView(current);
+    if (fullView.normalized !== current) {
+      const pemSpans = findPemPrivateKeySpans(fullView.normalized);
+      if (pemSpans.length > 0) {
+        const mappedPem = pemSpans
+          .filter((s) => s.end > s.start && s.end <= fullView.origEnds.length)
+          .map((s) => ({
+            start: fullView.origStarts[s.start]!,
+            end: fullView.origEnds[s.end - 1]!,
+            replacement: '[REDACTED:PRIVATE_KEY]',
+          }));
+        const next = applySpanReplacements(current, mappedPem);
+        if (next !== current) {
+          current = next;
+          if (!needsNormalizedSecretRedaction(current)) {
+            return current;
+          }
+          fullNormalized = normalizeForShadowSecretScan(current);
+          if (fullNormalized === current) {
+            return current;
+          }
+        }
+      }
+    }
+  }
+
+  // Skip line splitting and per-codepoint view construction entirely when normalized text has no secret candidates
+  if (!hasLineSecretCandidate(fullNormalized)) {
+    return current;
+  }
+
+  // Per-line mapped pass for invisible/NFKC-smuggled tokens, URLs, and assignments
+  const segments = current.split(/(\r?\n)/);
+  let changed = false;
+  for (let i = 0; i < segments.length; i += 2) {
+    const line = segments[i]!;
+    if (!line || !needsNormalizedSecretRedaction(line)) continue;
+    const normLine = normalizeForShadowSecretScan(line);
+    if (normLine === line || !hasLineSecretCandidate(normLine)) continue;
+
+    const quickSpans = collectSecretReplacementSpansInLine(normLine);
+    if (quickSpans.length === 0 && !COMBINING_OR_JAMO_RE.test(line)) continue;
+
+    const view = buildNormalizedScanView(line);
+    if (view.normalized === line) continue;
+    const normSpans =
+      view.normalized === normLine
+        ? quickSpans
+        : collectSecretReplacementSpansInLine(view.normalized);
+    if (normSpans.length === 0) continue;
+
+    const mapped = normSpans
+      .filter((s) => s.end > s.start && s.end <= view.origEnds.length)
+      .map((s) => ({
+        start: view.origStarts[s.start]!,
+        end: view.origEnds[s.end - 1]!,
+        replacement: s.replacement,
+      }));
+    if (mapped.length > 0) {
+      segments[i] = applySpanReplacements(line, mapped);
+      changed = true;
+    }
+  }
+
+  return changed ? segments.join('') : current;
 }

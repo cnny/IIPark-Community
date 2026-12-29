@@ -5,4 +5,8 @@ export function pendingMeeting(_meetings?: MeetingSummary[]): MeetingSummary | u
   return undefined
 }
 
+export function cloneEditionHud(hud: IIParkHud): IIParkHud {
+  return { ...hud }
+}
+
 export function applyEditionEvent(_hud: IIParkHud, _event: CompanyStreamEvent) {}

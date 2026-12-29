@@ -1,0 +1,217 @@
+<!doctype html>
+<meta charset="UTF-8">
+<title>独立会话未读检查</title>
+<style>
+  html.light {
+    color-scheme: light; --bg: #edf2f7; --panel: #f8fafc; --panel-hi: #e8eef5; --deep: white;
+    --ink: #1e3549; --light: #28435a; --sub: #566578; --teal: #096e61; --gold: #865106;
+    --border: #c9d4df; --line: #b8c5d3;
+  }
+  output { position: fixed; inset: auto 0 0; z-index: 10000; color: white; background: #164638 }
+</style>
+<div id="root"></div>
+<output></output>
+<script type="module">
+// Desktop Vite: /test/employee-chat-unread.html?run (add &light for a simulated light palette).
+// Without ?run, leave the studio open for keyboard and visual checks. All IPC is in memory.
+import '../src/renderer/styles/iipark.css'
+import '../src/renderer/styles/chat.css'
+import '../src/renderer/styles/edition.css'
+import { createElement as h, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { IIParkStore, IIParkProvider } from '../src/renderer/state/store.js'
+import { languageClient } from '../src/renderer/state/i18n.js'
+import { StudioDrawer } from '../src/renderer/components/StudioDrawer.js'
+import { EmployeeChatModal } from '../src/renderer/components/EmployeeChatModal.js'
+import { replyReceiptTarget } from '../src/shared/turn-blocks.js'
+
+const options = new URLSearchParams(location.search)
+if (options.has('light')) document.documentElement.classList.add('light')
+languageClient.connect({ onChange(fn) { fn({ locale: 'zh-CN', preference: 'zh-CN', revision: 1 }) } }, document.documentElement)
+const result = text => { document.title = document.querySelector('output').textContent = text }
+window.onerror = message => result(String(message))
+window.onunhandledrejection = e => result(String(e.reason))
+const member = { botId: 'demo', name: '小栀', title: '测试员', stats: {},
+  avatar: { v: 1, skin: 1, hair: { style: 'bob', color: 'teal' }, outfit: { style: 'hoodie', color: 'teal' } } }
+const store = new IIParkStore('mock')
+store.hud = { queue: [], tasks: [{ sessionId: 'B', state: 'running' }], config: {} }
+const titles = ['排查秘书不可用误报及消息拦截', '补齐秘书会话思考过程与工具调用展示',
+  '排查两版会话不可用账号与引擎显示问题', 'IIPark 双版本全应用多语言接入', '资料整理', '任务交接', '检查项目', '界面测试']
+const times = ['21:55', '21:54', '21:50', '10:42', '10:30', '10:12', '09:50', '09:15']
+const chats = titles.map((title, i) => {
+  const id = 'ABCDEFGH'[i], updatedAt = '2026-12-28T' + times[i] + ':00'
+  const text = '合成消息 ' + id + '，用于检查标题、列表摘要、提醒和时间的间距。'.repeat(3)
+  return { id, title, titleSource: 'user', updatedAt, employeeChatBotId: member.botId, spaceKey: store.spaceKey,
+    status: 'idle', agentType: 'codex', lastMessagePreview: text, unreadReplyCount: Number('ACD'.includes(id)),
+    messages: [{ id: id + '1', createdAt: updatedAt, role: 'assistant', text, blocks: [] }] }
+})
+const [a, b, c, d] = chats
+const listeners = new Set(), reads = []
+const emit = (chat, type) => listeners.forEach(fn => fn({ type, sessionId: chat.id,
+  employeeChatBotId: member.botId, spaceKey: store.spaceKey }))
+let holdA, holdList, holdReceipt, holdFocus, rejectOnce
+window.iipark = { providers: { capabilities: async () => ({}) }, sessions: {
+  onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+  async manageEmployeeChat(space, botId, id, change) {
+    if (holdFocus && id === a.id && change.action === 'focus') { holdFocus.started = true; await holdFocus.promise }
+  },
+  async get(id) {
+    const copy = structuredClone(chats.find(s => s.id === id))
+    if (holdA && id === a.id) { holdA.started = true; await holdA.promise }
+    return copy
+  },
+  async list() {
+    const rows = structuredClone(chats)
+    if (holdList) { holdList.started = true; await holdList.promise }
+    return rows
+  },
+  async readBossReply(id, messageId) {
+    reads.push(messageId)
+    if (holdReceipt) await holdReceipt.promise
+    if (rejectOnce) { rejectOnce = false; throw Error('模拟回写失败') }
+    const chat = chats.find(s => s.id === id)
+    if (messageId !== replyReceiptTarget(chat)?.id) return
+    chat.unreadReplyCount = 0
+    emit(chat, 'employee_reply_read')
+  }
+} }
+function Studio() {
+  const [sessionId, open] = useState()
+  return [h('main', { key: 'studio' }, h(StudioDrawer, { member, chatOpen: !!sessionId,
+    onOpenChat: (_, id) => open(id) })), sessionId && h(EmployeeChatModal, {
+    key: sessionId, member, sessionId, onClose: () => open(undefined)
+  })]
+}
+createRoot(document.getElementById('root')).render(h(IIParkProvider, { store, connect: false }, h(Studio)))
+
+const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+const find = selector => document.querySelector(selector)
+const row = (chat, parent = '.employee-chat') => find(parent + ' .conversation-open[title="' + chat.title + '"]')
+const drawer = chat => row(chat, '.studio-stream')
+const unread = button => button?.querySelector('.session-attention')?.textContent === '未读回复'
+const shown = chat => row(chat)?.matches('[aria-current]') && find('.chat-feed')?.textContent.includes('合成消息 ' + chat.id)
+function check(value, label) { if (!value) throw Error('FAIL ' + label) }
+async function until(fn, label) {
+  for (let i = 0; i < 80 && !fn(); i++) await frame()
+  check(fn(), label)
+}
+async function run() {
+  await until(() => drawer(d), 'studio')
+  drawer(b).focus()
+  await frame()
+  check(drawer(b) === document.activeElement && !drawer(b).hasAttribute('aria-current') && !reads.length, 'focus only')
+  check(chats.filter(chat => unread(drawer(chat))).map(s => s.id).join('') === 'ACD', 'initial badges')
+  const bounds = chat => drawer(chat).querySelector('.conversation-meta').getBoundingClientRect()
+  for (const chat of [a, b, c, d]) {
+    const preview = drawer(chat).querySelector('.conversation-preview').getBoundingClientRect()
+    check(preview.right < bounds(chat).left && bounds(chat).right === bounds(a).right, 'spacing ' + chat.id)
+  }
+  if (!options.has('run')) return
+
+  holdA = Promise.withResolvers()
+  drawer(a).click()
+  await until(() => holdA.started && row(b), 'A pending')
+  row(b).click()
+  await until(() => shown(b), 'B opened')
+  holdA.resolve()
+  holdA = undefined
+  await frame()
+  check(shown(b) && !reads.length && unread(row(a)), 'late A ignored')
+
+  // Return a pre-read snapshot after the receipt, while the next fetch is still pending.
+  holdReceipt = Promise.withResolvers()
+  row(c).click()
+  await until(() => shown(c) && reads.includes('C1'), 'C visible')
+  holdList = Promise.withResolvers()
+  emit(a, 'session_title_updated')
+  await until(() => holdList.started, 'old list pending')
+  holdReceipt.resolve()
+  holdReceipt = undefined
+  await until(() => !unread(row(c)), 'read C')
+  check(!unread(drawer(c)) && reads.join() === 'C1', 'suspended drawer receipt')
+  holdList.resolve()
+  holdList = Promise.withResolvers()
+  await until(() => holdList.started, 'coalesced refresh')
+  await frame()
+  check(!unread(row(c)), 'stale snapshot')
+  holdList.resolve()
+  holdList = undefined
+  row(b).click()
+  await until(() => shown(b), 'back to B')
+  c.lastMessagePreview = '后台进度'
+  emit(c, 'turn_completed')
+  await until(() => row(c).querySelector('.conversation-preview').textContent === c.lastMessagePreview, 'progress preview')
+  check(!unread(row(c)), 'progress after read')
+  c.messages.push({ ...c.messages[0], id: 'C2', text: '第二次答复' })
+  c.lastMessagePreview = '第二次答复'
+  c.unreadReplyCount++
+  emit(c, 'turn_completed')
+  await until(() => unread(row(c)), 'new reply behind B')
+  check(shown(b) && reads.join() === 'C1', 'background reply retained')
+
+  holdReceipt = Promise.withResolvers()
+  holdFocus = Promise.withResolvers()
+  row(a).click()
+  await until(() => holdFocus.started && reads.includes('A1'), 'A receipt sent')
+  row(b).click()
+  await until(() => shown(b), 'B before rejection')
+  holdReceipt.reject(Error('过期错误'))
+  holdReceipt = undefined
+  await frame()
+  check(!find('.employee-chat [role=alert]'), 'stale A error in B')
+  holdFocus.reject(Error('过期聚焦错误'))
+  holdFocus = undefined
+  await frame()
+  check(!find('.employee-chat [role=alert]'), 'stale A focus error in B')
+  rejectOnce = true
+  row(a).click()
+  await until(() => shown(a) && find('.employee-chat [role=alert]')?.textContent.includes('模拟回写失败'), 'retry available')
+  check(unread(row(a)), 'failed write preserved count')
+  const retry = () => find('.employee-chat [role=alert] button')
+  const aReads = () => reads.filter(id => id === 'A1').length
+  row(a).click()
+  emit(a, 'session_title_updated')
+  window.dispatchEvent(new Event('focus'))
+  await frame()
+  check(retry() && aReads() === 2, 'same row and refresh preserve manual retry')
+  rejectOnce = true
+  retry().click()
+  await until(() => aReads() === 3 && retry(), 'another failure is retryable')
+  window.dispatchEvent(new Event('focus'))
+  await frame()
+  check(aReads() === 3 && unread(row(a)), 'no automatic retry')
+  holdReceipt = Promise.withResolvers()
+  retry().click()
+  await until(() => aReads() === 4, 'one write per retry')
+  row(b).click()
+  await until(() => shown(b), 'B before old retry resolves')
+  a.messages.push({ ...a.messages[0], id: 'A2', text: 'A 后台新答' })
+  a.lastMessagePreview = 'A 后台新答'
+  a.unreadReplyCount++
+  emit(a, 'turn_completed')
+  holdReceipt.resolve()
+  holdReceipt = undefined
+  await until(() => row(a).querySelector('.conversation-preview').textContent === a.lastMessagePreview, 'fresh A')
+  check(shown(b) && unread(row(a)) && !reads.includes('A2') && !retry(), 'old retry preserves new reply')
+  row(a).click()
+  await until(() => !unread(row(a)) && reads.at(-1) === 'A2', 'new A read after opening')
+  check(reads.filter(id => id === 'A2').length === 1, 'one receipt for new A')
+
+  d.messages.push({ id: 'compact', role: 'system', blocks: [], createdAt: d.updatedAt, text: '系统通知。'.repeat(1000) })
+  rejectOnce = true
+  row(d).click()
+  await until(() => shown(d), 'D history')
+  await frame()
+  check(unread(row(d)) && !reads.includes('D1'), 'offscreen answer')
+  find('.chat-feed').scrollTop = 0
+  await until(() => retry() && reads.at(-1) === 'D1', 'failure before system notice')
+  retry().click()
+  await until(() => !unread(row(d)) && reads.at(-1) === 'D1', 'visible answer before system notice')
+  check(reads.filter(id => id === 'D1').length === 2 && !retry(), 'same D retry cleared once')
+  find('.employee-chat .work-head .close').click()
+  await until(() => !find('.employee-chat') && unread(drawer(c)), 'resume drawer')
+  check(chats.filter(chat => unread(drawer(chat))).map(s => s.id).join('') === 'C', 'only new reply remains')
+  result('PASS ' + (options.has('light') ? 'light' : 'dark') + ' · ' + reads.join(', '))
+}
+run()
+</script>

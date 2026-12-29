@@ -4,10 +4,10 @@ import type { Translate } from '../../shared/i18n.js'
 import { WorkspaceHost, WorkspaceButton, ItemFiles, ItemScope } from './WorkspacePanel.js'
 import { RobotPortrait } from './editionPeople.js'
 import {
-  ArrowLeft, Bot, Check, CircleDot, ChevronRight, ClipboardList, Clock3, FileCheck, GitFork,
-  MessageCircleQuestion, MessageSquareText, MessagesSquare, RotateCw, Target, Terminal, Undo2, X
+  ArrowLeft, ArrowRightLeft, Bot, Check, CircleDot, ChevronRight, ClipboardList, Clock3, FileCheck, GitFork,
+  MessageCircleQuestion, MessageSquareText, MessagesSquare, Paperclip, RotateCw, Target, Terminal, Undo2, User, X
 } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { EmployeeFeedback, RobotTraceEntry, RobotTraceResult, TaskDetail } from '../../shared/company.js'
 import type { EmployeeWorkItem } from '../../shared/employees.js'
 import type { LocalSession } from '../../shared/types.js'
@@ -17,6 +17,7 @@ import { approvalSummary, ROBOT_STATE, STATE_TEXT, stateToneClass, useTaskDetail
 import { DialogLayer } from './DialogLayer.js'
 import { TaskBrowserButton } from './TaskBrowser.js'
 import { DeliveryButton } from './DeliveryButton.js'
+import { VirtualList } from './VirtualList.js'
 import {
   clockTime, hasWorkContent, ItemState, itemTime, SessionProgress, traceErrorText, TurnDiff,
   WorkBlocks, WorkMessage, workNoticeText, WorkPlan
@@ -67,6 +68,36 @@ function FeedbackRow({ entry, botId, reload }: { entry: EmployeeFeedback; botId:
   </div>
 }
 
+export function attachmentLabel(filePath: string): string {
+  const parts = filePath.split(/[\\/]+/).filter(Boolean)
+  return parts.at(-1) || filePath
+}
+
+export function WorkItemMeta({ item }: { item: EmployeeWorkItem }) {
+  const { t, intlLocale } = useLanguage()
+  const showMeta = item.assignedTo === 'owner' || Boolean(item.reassignedFrom)
+  const attachments = item.attachments ?? []
+  if (!showMeta && !attachments.length) return null
+  return <>
+    {showMeta && <div className="work-item-meta">
+      {item.assignedTo === 'owner' && <span className="work-owner-badge"><User size={13} />{t('work.you')}</span>}
+      {item.reassignedFrom && <span className="work-reassigned">
+        <ArrowRightLeft size={13} />
+        {item.reassignedFrom.botName || item.reassignedFrom.botId}
+        {' · '}
+        <time dateTime={item.reassignedFrom.at}>{itemTime(item.reassignedFrom.at)}</time>
+        {item.reassignedFrom.note ? ' · ' + item.reassignedFrom.note : ''}
+      </span>}
+    </div>}
+    {!!attachments.length && <div className="work-attachments">
+      <small><Paperclip size={13} />{t('workspace.files')} · {attachments.length.toLocaleString(intlLocale)}</small>
+      <ul>
+        {attachments.map(filePath => <li key={filePath}><code title={filePath}>{attachmentLabel(filePath)}</code></li>)}
+      </ul>
+    </div>}
+  </>
+}
+
 function Overview({ detail, focus, robots, select, reload, onOpenAudience }: {
   detail: TaskDetail
   focus?: EmployeeWorkItem
@@ -103,7 +134,7 @@ function Overview({ detail, focus, robots, select, reload, onOpenAudience }: {
     {workItems.map(item => {
       const workers = robots.filter(r => r.sessionId && item.workerIds.includes(r.sessionId))
       const history = item.comments.filter((comment, i) =>
-        i !== item.comments.length - 1 || comment.author !== 'bot' || comment.text !== item.note)
+        i !== item.comments.length - 1 || comment.author !== 'bot' || comment.text !== item.note || !!comment.attachments?.length)
       return <ItemScope key={item.id} sessionId={summary.sessionId} itemId={item.id}><article className="work-item">
         {focus ? <div className="work-heading">
           <h3><Target size={16} />{t('chat.standard')}</h3>
@@ -115,6 +146,7 @@ function Overview({ detail, focus, robots, select, reload, onOpenAudience }: {
           <ItemState item={item} />
         </div>}
         <div className="work-criteria">{!focus && t('chat.standard') + ' · '}<AgentText inline text={item.doneMeans} /></div>
+        <WorkItemMeta item={item} />
         {focus && item.note && <h3 className="work-report-title">
           <FileCheck size={16} />{item.status === 'done' ? t('work.result') : t('work.latest')}
         </h3>}
@@ -148,7 +180,13 @@ function Overview({ detail, focus, robots, select, reload, onOpenAudience }: {
           <summary><ChevronRight size={14} />{t('work.followLog')} · {history.length.toLocaleString(intlLocale)}</summary>
           {history.map((comment, i) => <div key={i} className="work-event">
             <time dateTime={comment.at} title={new Date(comment.at).toLocaleString(intlLocale)}>{focus ? itemTime(comment.at) : clockTime(comment.at)}</time>
-            <div><strong>{comment.author === 'owner' ? t('work.you') : t('providers.employee')}</strong><AgentText text={comment.text} sessionId={summary.sessionId} /></div>
+            <div>
+              <strong>{comment.author === 'owner' ? t('work.you') : t('providers.employee')}</strong>
+              {comment.text && <AgentText text={comment.text} sessionId={summary.sessionId} />}
+              {!!comment.attachments?.length && <div className="work-comment-attachments">
+                {comment.attachments.map(filePath => <code key={filePath} title={filePath}>{attachmentLabel(filePath)}</code>)}
+              </div>}
+            </div>
           </div>)}
         </details>}
       </article></ItemScope>
@@ -169,23 +207,41 @@ function Overview({ detail, focus, robots, select, reload, onOpenAudience }: {
   </>
 }
 
-function Timeline({ detail }: { detail: TaskDetail }) {
+function Timeline({ detail, scrollRef }: { detail: TaskDetail; scrollRef: RefObject<HTMLDivElement | null> }) {
   const { t, intlLocale } = useLanguage()
-  const entries = detail.timeline.map(item => ({
-    at: item.at, text: item.text, state: item.state, label: item.state ? STATE_TEXT[item.state] : t('people.record')
-  })).reverse().sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+  const entries = useMemo(() => {
+    const mapped = detail.timeline.map((item, idx) => ({
+      at: item.at,
+      ts: Date.parse(item.at),
+      idx,
+      text: item.text,
+      state: item.state,
+      label: item.state ? STATE_TEXT[item.state] : t('people.record')
+    }))
+    mapped.reverse()
+    mapped.sort((a, b) => b.ts - a.ts)
+    return mapped
+  }, [detail.timeline, t])
   return <>
     <h3><Clock3 size={17} />{t('work.timeline')}</h3>
-    {entries.map((entry, index) => <div className="work-event" key={entry.at + index}>
-      <time dateTime={entry.at} title={new Date(entry.at).toLocaleString(intlLocale)}>{clockTime(entry.at)}</time>
-      <div>
-        <strong className={entry.state && stateToneClass(entry.state)}>{entry.label}</strong>
-        {entry.text.length > 240 ? <details>
-          <summary><ChevronRight size={14} /><AgentText inline text={entry.text} /></summary>
-          <AgentText text={entry.text} />
-        </details> : <AgentText text={entry.text} />}
-      </div>
-    </div>)}
+    <VirtualList
+      items={entries}
+      scrollRef={scrollRef}
+      estimateHeight={64}
+      getKey={(entry, index) => `${entry.at}:${entry.idx}:${index}`}
+      renderItem={entry => (
+        <div className="work-event">
+          <time dateTime={entry.at} title={new Date(entry.at).toLocaleString(intlLocale)}>{clockTime(entry.at)}</time>
+          <div>
+            <strong className={entry.state && stateToneClass(entry.state)}>{entry.label}</strong>
+            {entry.text.length > 240 ? <details>
+              <summary><ChevronRight size={14} /><AgentText inline text={entry.text} /></summary>
+              <AgentText text={entry.text} />
+            </details> : <AgentText text={entry.text} />}
+          </div>
+        </div>
+      )}
+    />
   </>
 }
 
@@ -249,10 +305,10 @@ export function SessionModal({
 }: SessionModalProps) {
   const { t, intlLocale } = useLanguage()
   const store = useIIParkStore()
-  const hud = useIIParkState(s => s.hud)
-  const task = hud?.tasks.find(t => t.taskId === taskId) ?? hud?.recentCompleted.find(t => t.taskId === taskId)
+  const task = useIIParkState(s => s.hud?.tasks.find(t => t.taskId === taskId) ?? s.hud?.recentCompleted.find(t => t.taskId === taskId))
   const { detail, detailError, reloadDetail } = useTaskDetail(taskId, task?.botId ?? '')
-  const member = hud?.roster.find(m => m.botId === (detail?.summary.botId ?? task?.botId))
+  const targetBotId = detail?.summary.botId ?? task?.botId
+  const member = useIIParkState(s => targetBotId ? s.hud?.roster.find(m => m.botId === targetBotId) : undefined)
   const name = member?.name || employeeName || t('providers.employee')
   const summary = detail?.summary ?? task
   const sessionKey = summary?.sessionId ?? sessionId
@@ -269,8 +325,8 @@ export function SessionModal({
   const [readError, setReadError] = useLocalizedError()
   const stream = useRef<HTMLDivElement>(null)
   const sticky = useRef(true)
-  const queued = hud?.queue.find(q => (q.chatSessionId ?? q.sessionId) === sessionKey &&
-    (!workItemId || (q.workItemId === workItemId && !q.prompt)))
+  const queued = useIIParkState(s => s.hud?.queue.find(q => (q.chatSessionId ?? q.sessionId) === sessionKey &&
+    (!workItemId || (q.workItemId === workItemId && !q.prompt))))
   const isSession = page === 'session'
   const robotId = robot?.robotId
   // Subscribe before the first read, but never render a previous owner's snapshot.
@@ -387,7 +443,7 @@ export function SessionModal({
               robot ? <Assignment key={robot.robotId} robot={robot} robots={robots} select={setSelected} trace={trace?.robotId === robot.robotId ? trace : null} /> :
               page === 'overview' ? <Overview detail={detail} focus={focus} robots={robots} select={setSelected}
                 reload={reloadDetail} onOpenAudience={onOpenAudience} /> :
-              page === 'timeline' ? <Timeline detail={detail} /> :
+              page === 'timeline' ? <Timeline detail={detail} scrollRef={stream} /> :
               session ? <>
                 <div className="work-heading"><h3><Terminal size={17} />{t('work.execution')}</h3>
                   <small>{[session.agentType ? engineLabel(session.agentType) : t('work.agent'), session.modelId, session.worktreeBranch].filter(Boolean).join(' · ')} · <span
@@ -395,8 +451,15 @@ export function SessionModal({
                 </div>
                 <SessionProgress session={session} />
                 {!session.messages.some(hasWorkContent) && <p>{t('work.execution')} · {t('people.empty')}</p>}
-                {session.messages.filter(hasWorkContent).map(message => <WorkMessage sessionId={session.id} chatId={taskId}
-                  key={message.id} message={message} employeeName={name} busy={false} />)}
+                <VirtualList
+                  items={session.messages.filter(hasWorkContent)}
+                  scrollRef={stream}
+                  estimateHeight={120}
+                  pinLast
+                  getKey={message => message.id}
+                  renderItem={message => <WorkMessage sessionId={session.id} chatId={taskId}
+                    message={message} employeeName={name} busy={false} />}
+                />
                 {sessionError && <p className="work-warning">{sessionError}</p>}
               </> : !readError && <p>{t('work.execution')} · {t('common.loading')}</p>}
           </div>

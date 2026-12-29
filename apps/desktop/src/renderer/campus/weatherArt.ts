@@ -39,6 +39,39 @@ function diamond(ctx: CanvasRenderingContext2D, radius: number) {
   ctx.closePath()
 }
 
+const GROUND_GLOW_SIZE = 96
+const MAX_GROUND_GLOW_SPRITES = 32
+const groundGlowCache = new Map<string, HTMLCanvasElement>()
+
+function getGroundGlowSprite(color: string, innerRatio: number): HTMLCanvasElement {
+  const q = Math.round(Math.max(0, Math.min(0.9, innerRatio)) * 20) / 20
+  const key = `${color}|${q}`
+  let sprite = groundGlowCache.get(key)
+  if (sprite) return sprite
+  if (groundGlowCache.size >= MAX_GROUND_GLOW_SPRITES) {
+    const oldest = groundGlowCache.entries().next().value
+    if (oldest) {
+      oldest[1].width = 0
+      oldest[1].height = 0
+      groundGlowCache.delete(oldest[0])
+    }
+  }
+  sprite = document.createElement('canvas')
+  sprite.width = GROUND_GLOW_SIZE
+  sprite.height = GROUND_GLOW_SIZE
+  const ink = sprite.getContext('2d')
+  if (ink) {
+    const half = GROUND_GLOW_SIZE / 2
+    const grad = ink.createRadialGradient(half, half, half * q, half, half, half)
+    grad.addColorStop(0, color)
+    grad.addColorStop(1, 'transparent')
+    ink.fillStyle = grad
+    ink.fillRect(0, 0, GROUND_GLOW_SIZE, GROUND_GLOW_SIZE)
+  }
+  groundGlowCache.set(key, sprite)
+  return sprite
+}
+
 // Paving sits flush with each foundation. Reflections begin at the front walls.
 export function drawGround(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number,
   base: number, light: CampusLight, t: number) {
@@ -48,14 +81,16 @@ export function drawGround(ctx: CanvasRenderingContext2D, x: number, y: number, 
   ctx.translate(x, y + base)
   // Light reflected off wet paving is strongest near lit windows.
   if (wet || light.daylight < 0.6) {
-    const glow = ctx.createRadialGradient(0, 0, radius * 0.45, 0, 0, radius + 48)
-    glow.addColorStop(0, wet && rain?.reflection ? rain.reflection : base === 28 ? '#ffba79' : '#76e5ed')
-    glow.addColorStop(1, 'transparent')
+    const color = wet && rain?.reflection ? rain.reflection : base === 28 ? '#ffba79' : '#76e5ed'
+    const outer = radius + 48
+    const sprite = getGroundGlowSprite(color, (radius * 0.45) / outer)
     ctx.save()
     ctx.scale(1, 0.53)
     ctx.globalAlpha = 0.22 * (1 - light.daylight) + 0.18 * wet
-    ctx.fillStyle = glow
-    ctx.fillRect(-radius - 48, -radius - 48, 2 * radius + 96, 2 * radius + 96)
+    const prevSmooth = ctx.imageSmoothingEnabled
+    if (!prevSmooth) ctx.imageSmoothingEnabled = true
+    ctx.drawImage(sprite, -outer, -outer, outer * 2, outer * 2)
+    if (!prevSmooth) ctx.imageSmoothingEnabled = false
     ctx.restore()
   }
   diamond(ctx, radius + 10)
@@ -123,8 +158,91 @@ export function skyColor(light: CampusLight, night: number, day: number, dusk: n
 
 interface Camera { cx: number; cy: number; w: number; h: number; scale: number }
 
+const BASE_PLAZA_TILE = 36
+const MIN_PLAZA_TILE_PX = 8
+const MIN_PLAZA_RIPPLE_SCALE = 0.25
+const PLAZA_PATTERN_COLS = 6
+const PLAZA_PATTERN_ROWS = 12 // Must remain even so staggered odd/even rows tile seamlessly.
+const PLAZA_PATTERN_W = PLAZA_PATTERN_COLS * 2 * BASE_PLAZA_TILE
+const PLAZA_PATTERN_H = (PLAZA_PATTERN_ROWS * BASE_PLAZA_TILE) / 2
+
+let plazaTile: CanvasRenderingContext2D | undefined
+let plazaPattern: CanvasPattern | null = null
+let plazaPatternOwner: CanvasRenderingContext2D | undefined
+let plazaKey = ''
+
+let plazaRippleTile: CanvasRenderingContext2D | undefined
+let plazaRipplePattern: CanvasPattern | null = null
+let plazaRippleOwner: CanvasRenderingContext2D | undefined
+let plazaRippleKey = ''
+
+function wrapIndex(i: number, period: number) {
+  return ((i % period) + period) % period
+}
+
+function plazaTileMultiplier(scale: number) {
+  let mult = 1
+  while (BASE_PLAZA_TILE * mult * scale < MIN_PLAZA_TILE_PX) mult *= 2
+  return mult
+}
+
+/** Layer animated plaza rain ripples in world space using a small repeatable pattern tile. */
+export function drawPlazaRipples(ctx: CanvasRenderingContext2D, cam: Camera, light: CampusLight, t: number) {
+  if (light.rain <= 0 || light.paint?.rain || cam.scale < MIN_PLAZA_RIPPLE_SCALE) return
+  const tileMult = plazaTileMultiplier(cam.scale)
+  const key = `${light.rain.toFixed(3)}|${t}`
+  if (key !== plazaRippleKey || !plazaRipplePattern) {
+    if (!plazaRippleTile) {
+      const canvas = document.createElement('canvas')
+      canvas.width = PLAZA_PATTERN_W
+      canvas.height = PLAZA_PATTERN_H
+      plazaRippleTile = canvas.getContext('2d')!
+      plazaRippleTile.imageSmoothingEnabled = false
+    }
+    plazaRippleTile.clearRect(0, 0, PLAZA_PATTERN_W, PLAZA_PATTERN_H)
+    plazaRippleTile.fillStyle = '#c8f2ff'
+    for (let row = 0; row < PLAZA_PATTERN_ROWS; row++) {
+      const dy = (row * BASE_PLAZA_TILE) / 2
+      for (let col = 0; col < PLAZA_PATTERN_COLS; col++) {
+        const sample = drops[Math.abs(row * 73 + col * 229) % drops.length]
+        if (sample.y >= 0.3) continue
+        const dx = (2 * col + (row & 1)) * BASE_PLAZA_TILE
+        const age = wrap(t * 1.5 + sample.x, 1)
+        const size = Math.round(age * 6)
+        const rx = dx + Math.round((sample.x - 0.5) * BASE_PLAZA_TILE)
+        plazaRippleTile.globalAlpha = (1 - age) * light.rain * 0.7
+        for (const ox of [0, -PLAZA_PATTERN_W, PLAZA_PATTERN_W]) {
+          const x0 = rx + ox - size
+          if (x0 + size * 2 <= 0 || x0 >= PLAZA_PATTERN_W) continue
+          for (const oy of [0, -PLAZA_PATTERN_H, PLAZA_PATTERN_H]) {
+            const y0 = dy + oy
+            if (y0 + 1 <= 0 || y0 - 2 >= PLAZA_PATTERN_H) continue
+            plazaRippleTile.fillRect(x0, y0, size * 2, 1)
+            plazaRippleTile.fillRect(x0 + 1, y0 - 2, size * 2 - 2, 1)
+          }
+        }
+      }
+    }
+    plazaRippleTile.globalAlpha = 1
+    plazaRipplePattern = ctx.createPattern(plazaRippleTile.canvas, 'repeat')
+    plazaRippleOwner = ctx
+    plazaRippleKey = key
+  } else if (plazaRippleOwner !== ctx && plazaRippleTile) {
+    plazaRipplePattern = ctx.createPattern(plazaRippleTile.canvas, 'repeat')
+    plazaRippleOwner = ctx
+  }
+  if (!plazaRipplePattern) return
+  const viewW = cam.w / cam.scale + 4
+  const viewH = cam.h / cam.scale + 4
+  ctx.save()
+  if (tileMult !== 1) ctx.scale(tileMult, tileMult)
+  ctx.fillStyle = plazaRipplePattern
+  ctx.fillRect((cam.cx - viewW / 2) / tileMult, (cam.cy - viewH / 2) / tileMult, viewW / tileMult, viewH / tileMult)
+  ctx.restore()
+}
+
 // Only the windows see sky. The overview looks down on one continuous tiled plaza.
-export function drawPlaza(ctx: CanvasRenderingContext2D, cam: Camera, light: CampusLight, t: number) {
+export function drawPlaza(ctx: CanvasRenderingContext2D, cam: Camera, light: CampusLight, t: number, includeRipples = true) {
   const { w, h, scale, cx, cy } = cam
   const bearing = light.azimuth * radians
   ctx.save()
@@ -144,44 +262,68 @@ export function drawPlaza(ctx: CanvasRenderingContext2D, cam: Camera, light: Cam
   }
   ctx.restore()
 
-  // Follow the same 2:1 projection as the room floors, including when panning.
-  ctx.save()
+  // Follow the same 2:1 projection as the room floors, baked into a small repeatable
+  // tile pattern so panning, zooming and rain remain O(1) instead of issuing tens of
+  // thousands of diamond path draws per frame.
+  const tileMult = plazaTileMultiplier(scale)
+  const patternScale = scale * tileMult
+  const strokeW = Math.round(Math.max(0.5, Math.min(2.5, 1 / Math.max(0.05, patternScale))) * 2) / 2
+  const strokeAlpha = Math.round((0.05 + light.rain * 0.05) * 100) / 100
+  const key = `${strokeAlpha}|${strokeW}`
+  if (key !== plazaKey || !plazaPattern) {
+    if (!plazaTile) {
+      const canvas = document.createElement('canvas')
+      canvas.width = PLAZA_PATTERN_W
+      canvas.height = PLAZA_PATTERN_H
+      plazaTile = canvas.getContext('2d')!
+    }
+    plazaTile.clearRect(0, 0, PLAZA_PATTERN_W, PLAZA_PATTERN_H)
+    plazaTile.lineWidth = strokeW
+    plazaTile.strokeStyle = '#081b36'
+    for (let row = -1; row <= PLAZA_PATTERN_ROWS + 1; row++) {
+      const wrappedRow = wrapIndex(row, PLAZA_PATTERN_ROWS)
+      const dy = (row * BASE_PLAZA_TILE) / 2
+      for (let col = -1; col <= PLAZA_PATTERN_COLS + 1; col++) {
+        const wrappedCol = wrapIndex(col, PLAZA_PATTERN_COLS)
+        const dx = (2 * col + (row & 1)) * BASE_PLAZA_TILE
+        const sample = drops[Math.abs(wrappedRow * 73 + wrappedCol * 229) % drops.length]
+        plazaTile.save()
+        plazaTile.translate(dx, dy)
+        diamond(plazaTile, BASE_PLAZA_TILE)
+        plazaTile.globalAlpha = strokeAlpha
+        plazaTile.stroke()
+        plazaTile.globalAlpha = sample.x * 0.065
+        plazaTile.fillStyle = sample.y < 0.5 ? '#a1e4ff' : '#01142d'
+        plazaTile.fill()
+        plazaTile.restore()
+      }
+    }
+    plazaTile.globalAlpha = 1
+    plazaPattern = ctx.createPattern(plazaTile.canvas, 'repeat')
+    plazaPatternOwner = ctx
+    plazaKey = key
+  } else if (plazaPatternOwner !== ctx && plazaTile) {
+    plazaPattern = ctx.createPattern(plazaTile.canvas, 'repeat')
+    plazaPatternOwner = ctx
+  }
+
   const ox = Math.round(w / 2 - cx * scale)
   const oy = Math.round(h / 2 - cy * scale)
-  const tile = 36
-  ctx.translate(ox, oy)
-  ctx.scale(scale, scale)
-  ctx.lineWidth = 1 / scale
-  ctx.strokeStyle = '#081b36'
-  const firstCol = Math.floor(-ox / (2 * tile * scale)) - 1
-  const lastCol = (w - ox) / (2 * tile * scale) + 1
-  const firstRow = Math.floor(-oy * 2 / (tile * scale)) - 1
-  const lastRow = (h - oy) * 2 / (tile * scale) + 1
-  for (let row = firstRow; row < lastRow; row++) {
-    for (let col = firstCol; col < lastCol; col++) {
-      const dx = (2 * col + (row & 1)) * tile
-      const dy = row * tile / 2
-      const sample = drops[Math.abs(row * 73 + col * 229) % drops.length]
-      ctx.translate(dx, dy)
-      diamond(ctx, tile)
-      ctx.globalAlpha = 0.05 + light.rain * 0.05
-      ctx.stroke()
-      ctx.globalAlpha = sample.x * 0.065
-      ctx.fillStyle = sample.y < 0.5 ? '#a1e4ff' : '#01142d'
-      ctx.fill()
-      if (light.rain && !light.paint?.rain && sample.y < 0.3) {
-        const age = wrap(t * 1.5 + sample.x, 1)
-        const size = Math.round(age * 6)
-        const rx = Math.round((sample.x - 0.5) * tile)
-        ctx.fillStyle = '#c8f2ff'
-        ctx.globalAlpha = (1 - age) * light.rain * 0.7
-        ctx.fillRect(rx - size, 0, size * 2, 1)
-        ctx.fillRect(rx - size + 1, -2, size * 2 - 2, 1)
-      }
-      ctx.translate(-dx, -dy)
-    }
+  if (plazaPattern) {
+    ctx.save()
+    ctx.translate(ox, oy)
+    ctx.scale(patternScale, patternScale)
+    ctx.fillStyle = plazaPattern
+    ctx.fillRect(-ox / patternScale - 2, -oy / patternScale - 2, w / patternScale + 4, h / patternScale + 4)
+    ctx.restore()
   }
-  ctx.restore()
+  if (includeRipples && light.rain > 0 && !light.paint?.rain && scale >= MIN_PLAZA_RIPPLE_SCALE) {
+    ctx.save()
+    ctx.translate(ox, oy)
+    ctx.scale(scale, scale)
+    drawPlazaRipples(ctx, cam, light, t)
+    ctx.restore()
+  }
 }
 
 function wrap(x: number, width: number) {
@@ -207,44 +349,94 @@ export function drawClouds(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ctx.restore()
 }
 
-// Use fixed world-space periods. Changing the zoom or opening a sidebar must
-// not change the period of the animation and reshuffle every falling drop.
+const OUTDOOR_TILE_W = 576
+const OUTDOOR_TILE_H = 384
+let outdoorTile: CanvasRenderingContext2D | undefined
+let outdoorPattern: CanvasPattern | null = null
+let outdoorKey = ''
+
+export function clearWeatherArtCache() {
+  if (outdoorTile) {
+    outdoorTile.canvas.width = 0
+    outdoorTile.canvas.height = 0
+    outdoorTile = undefined
+  }
+  outdoorPattern = null
+  outdoorKey = ''
+  if (plazaTile) {
+    plazaTile.canvas.width = 0
+    plazaTile.canvas.height = 0
+    plazaTile = undefined
+  }
+  plazaPattern = null
+  plazaPatternOwner = undefined
+  plazaKey = ''
+  if (plazaRippleTile) {
+    plazaRippleTile.canvas.width = 0
+    plazaRippleTile.canvas.height = 0
+    plazaRippleTile = undefined
+  }
+  plazaRipplePattern = null
+  plazaRippleOwner = undefined
+  plazaRippleKey = ''
+  for (const sprite of groundGlowCache.values()) {
+    sprite.width = 0
+    sprite.height = 0
+  }
+  groundGlowCache.clear()
+}
+
+// Use fixed world-space periods rendered into one repeating tile so zooming
+// out across large campuses remains O(1) instead of tiling millions of drops.
 export function drawOutdoorWeather(ctx: CanvasRenderingContext2D, cam: Camera, light: CampusLight, t: number) {
   light.paint?.outdoor(ctx, cam, light, t)
   const rainfall = light.paint?.rain ? 0 : light.rain
   const snowfall = light.paint?.snow ? 0 : light.snow
   if (!rainfall && !snowfall) return
-  const w = cam.w / cam.scale
-  const h = cam.h / cam.scale
-  const left = cam.cx - w / 2 - 12
-  const top = cam.cy - h / 2 - 12
   const wind = -Math.sin(light.windDirection * radians) * Math.min(light.windSpeed, 60)
-  const spanX = 576
-  const spanY = 384
-  ctx.save()
-  for (const snow of [false, true]) {
-    const amount = snow ? snowfall : rainfall
-    if (!amount) continue
-    const count = Math.ceil(380 * (0.15 + amount))
-    ctx.fillStyle = snow ? '#fffdf1' : '#c6ebff'
-    for (let i = 0; i < count; i++) {
-      const { x: u, y: v, depth } = drops[i]
-      const fall = t * depth * (snow ? 17 : 142)
-      const drift = (wind / (snow ? 40 : 79)) * wrap(fall, spanY)
-      const x0 = left + wrap(u * spanX + drift + (snow ? 5 * Math.sin(i + t) : 0) - left, spanX)
-      const y0 = top + wrap(v * spanY + fall - top, spanY)
-      ctx.globalAlpha = depth * (snow ? 0.76 : 0.44) * Math.min(1, amount * 10)
-      for (let y = Math.floor(y0); y < top + h + 24; y += spanY) {
-        for (let x = Math.floor(x0); x < left + w + 24; x += spanX) {
-          if (snow) {
-            const side = depth > 1 ? 2 : 1
-            ctx.fillRect(x, y, side, side)
-          } else {
-            for (let j = 0; j < 4 * depth; j++) ctx.fillRect(x + Math.round(wind * j / 79), y + j, 1, 1)
+  const key = `${rainfall.toFixed(3)},${snowfall.toFixed(3)},${wind.toFixed(2)},${t}`
+  if (key !== outdoorKey || !outdoorPattern) {
+    if (!outdoorTile) {
+      const canvas = document.createElement('canvas')
+      canvas.width = OUTDOOR_TILE_W
+      canvas.height = OUTDOOR_TILE_H
+      outdoorTile = canvas.getContext('2d')!
+      outdoorTile.imageSmoothingEnabled = false
+    }
+    outdoorTile.clearRect(0, 0, OUTDOOR_TILE_W, OUTDOOR_TILE_H)
+    for (const snow of [false, true]) {
+      const amount = snow ? snowfall : rainfall
+      if (!amount) continue
+      const count = Math.ceil(380 * (0.15 + amount))
+      outdoorTile.fillStyle = snow ? '#fffdf1' : '#c6ebff'
+      for (let i = 0; i < count; i++) {
+        const { x: u, y: v, depth } = drops[i]
+        const fall = t * depth * (snow ? 17 : 142)
+        const drift = (wind / (snow ? 40 : 79)) * wrap(fall, OUTDOOR_TILE_H)
+        const x0 = Math.floor(wrap(u * OUTDOOR_TILE_W + drift + (snow ? 5 * Math.sin(i + t) : 0), OUTDOOR_TILE_W))
+        const y0 = Math.floor(wrap(v * OUTDOOR_TILE_H + fall, OUTDOOR_TILE_H))
+        outdoorTile.globalAlpha = depth * (snow ? 0.76 : 0.44) * Math.min(1, amount * 10)
+        if (snow) {
+          const side = depth > 1 ? 2 : 1
+          outdoorTile.fillRect(x0, y0, side, side)
+        } else {
+          for (let j = 0; j < 4 * depth; j++) {
+            const px = wrap(x0 + Math.round(wind * j / 79), OUTDOOR_TILE_W)
+            const py = wrap(y0 + j, OUTDOOR_TILE_H)
+            outdoorTile.fillRect(px, py, 1, 1)
           }
         }
       }
     }
+    outdoorTile.globalAlpha = 1
+    outdoorPattern = ctx.createPattern(outdoorTile.canvas, 'repeat')
+    outdoorKey = key
   }
+  if (!outdoorPattern) return
+  const w = cam.w / cam.scale + 2
+  const h = cam.h / cam.scale + 2
+  ctx.save()
+  ctx.fillStyle = outdoorPattern
+  ctx.fillRect(cam.cx - w / 2, cam.cy - h / 2, w, h)
   ctx.restore()
 }

@@ -1,13 +1,24 @@
 import { workItemTool } from './work-items.js'
-import { isOwnerFeedbackTool, ownerFeedbackTools, readOwnerFeedback, type OwnerFeedback } from './owner-feedback.js'
+import { watchPrTool } from './pr-watcher.js'
+import { lookAroundTool } from './look-around.js'
+import {
+  isOwnerFeedbackTool,
+  ownerFeedbackTools,
+  readOwnerFeedback,
+  readTopicSchema,
+  readTopicTool,
+  type OwnerFeedback
+} from './owner-feedback.js'
 import { callOfficeTool, type OfficeTurnTool } from './office-turn-tools.js'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { lstat, realpath } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { access, lstat, realpath } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { AGENT_KINDS, agentName, isAgentKind, type BuiltinAgentKind } from '@iipark/protocol'
 import { PERMISSION_MODES } from '../../shared/types.js'
+import { mountProjectIds } from '../../shared/company-logic.js'
 import { projectMounts } from '../../shared/requirement-projects.js'
 import type { AgentModelSelection } from '../../shared/company.js'
 import { OFFICE_TOOLS, latestEmployeeInstruction, type EmployeeWorkItem } from '../../shared/employees.js'
@@ -25,6 +36,7 @@ import type {
   LocalMessageBlock,
   LocalSession,
   NativeSubagent,
+  PersistedParentQuestion,
   PersonalWorktree,
   Project,
   ProjectMount,
@@ -32,29 +44,38 @@ import type {
   ReasoningEffort,
   SendMessageInput,
   SendMessageResult,
+  SubagentResourceState,
   UpdateLocalSessionPatch
 } from '../../shared/types.js'
 import { runGit } from '../worktrees/manager.js'
 import type { PersonalWorktrees } from '../worktrees/personal.js'
+import { classifyHumanOnlyApproval } from './approval-policy.js'
+import { containsPath, hasReadWriteOverlap, normalizePhysicalPath, pathsOverlap } from './project-mount-guard.js'
 import type { SubagentMcpConfig } from './types.js'
 
 export { SUBAGENT_MCP_TOOL_NAMES, type SubagentMcpToolName }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
+const MAX_JSON_RPC_BATCH_SIZE = 20
 const MAX_MCP_SESSIONS = 256
 const DEFAULT_MAX_CONCURRENT_CHILDREN = 4
 const DEFAULT_MAX_TOTAL_SPAWNS_PER_SESSION = 20
 const DEFAULT_CIRCUIT_BREAKER_THRESHOLD = 3
 const CIRCUIT_BREAKER_COOLDOWN_MS = 2 * 60 * 1000
 const MIN_WAIT_TIMEOUT_MS = 5_000
-const MAX_WAIT_TIMEOUT_MS = 180_000
-const DEFAULT_WAIT_TIMEOUT_MS = 60_000
+export const MAX_WAIT_TIMEOUT_MS = 300_000
+export const DEFAULT_WAIT_TIMEOUT_MS = 180_000
 const MIN_ASK_PARENT_TIMEOUT_MS = 5_000
 const MAX_ASK_PARENT_TIMEOUT_MS = 300_000
 const DEFAULT_ASK_PARENT_TIMEOUT_MS = 120_000
 const INTERRUPT_SETTLE_TIMEOUT_MS = 3_000
 
 export const DEFAULT_MAX_CLOSURE_WAKES_PER_TURN = 3
+export const DEFAULT_BOT_MAX_CLOSURE_WAKES_PER_TURN = 10
+export const DEFAULT_BOT_CLOSURE_COALESCE_MS = 2_000
+export const DEFAULT_CLOSURE_RETRY_BACKOFF_MS = 1_000
+export const DEFAULT_MAX_CLOSURE_WAKE_RETRIES = 3
+export const DEFAULT_WORKER_AUTO_RELEASE_MS = 120_000
 export const DEFAULT_SETTLEMENT_SUMMARY_MAX_CHARS = 800
 export const DEFAULT_SETTLEMENT_ERROR_MAX_CHARS = 400
 export const DEFAULT_QUESTION_PROMPT_MAX_CHARS = 1_200
@@ -64,6 +85,7 @@ export const SUBAGENT_TOOLS_GUIDANCE_TAG = 'iipark_subagent_tools'
 export const SUBAGENT_CHILD_GUIDANCE_TAG = 'iipark_subagent_child_context'
 export const SUBAGENT_SETTLEMENT_TAG = 'iipark_subagent_settlement'
 export const SUBAGENT_QUESTION_TAG = 'iipark_subagent_question'
+export const SUBAGENT_PARENT_REPLY_TAG = 'iipark_parent_reply'
 
 const SUBAGENT_TOOL = {
   listEngines: 'subagent_list_engines',
@@ -78,6 +100,7 @@ const SUBAGENT_TOOL = {
   denyApproval: 'subagent_deny_approval',
   approveOnce: 'subagent_approve_once',
   keepOpen: 'subagent_keep_open',
+  release: 'subagent_release',
   askParent: 'subagent_ask_parent',
   reportDone: 'subagent_report_done'
 } as const satisfies Record<string, SubagentMcpToolName>
@@ -142,10 +165,11 @@ export interface SubagentEngineBridge {
   getEmployeeWorkerCatalogs(agentType?: AgentKind): Promise<AgentModelCatalog[]>
   resolveWorkItem(sessionId: string, itemId: string | undefined, workerId?: string): string | undefined
   linkWorkItem(sessionId: string, itemId: string, workerId: string): Promise<void>
-  employeeItem(sessionId: string, args: Record<string, unknown>): Promise<Record<string, unknown>>
+  employeeItem(sessionId: string, args: Record<string, unknown>): Promise<unknown>
   employeeHistory(callerId: string, input: EmployeeHistoryRequest): Record<string, unknown>
   markWorkerReportDelivered(childId: string, parentId: string, reportedAt: string): Promise<void>
   listSubagentSessions(parentSessionId: string): Promise<LocalSession[]>
+  listChildSessionsSync?(parentSessionId: string): LocalSession[]
   listBotSessionsSync(spaceKey: string): LocalSession[]
   createSession(
     input: CreateLocalSessionInput,
@@ -189,12 +213,36 @@ export interface SubagentEngineBridge {
     reason?: string,
     extra?: { error?: string | null; statusOverride?: string; messageOverride?: string | null }
   ): void
+  setPendingParentQuestion?: (
+    subagentId: string,
+    question: PersistedParentQuestion | null
+  ) => Promise<void>
+  listPendingParentQuestions?: (spaceKey: string) => Promise<PersistedParentQuestion[]>
+  releaseWorkerRuntime?: (subagentId: string, options?: { force?: boolean }) => Promise<boolean | void>
+  updateSubagentResourceMeta?: (
+    subagentId: string,
+    patch: {
+      resourceState?: SubagentResourceState
+      autoReleaseAt?: string | null
+      keepOpen?: boolean
+    }
+  ) => Promise<void>
+  employeeWatchPr?: (sessionId: string, args: Record<string, unknown>) => Promise<unknown>
+  employeeLookAround?: (sessionId: string, args: Record<string, unknown>) => Promise<unknown>
+  employeeColleagues?: (sessionId: string) => Promise<unknown>
+  supportsReadOnlyAdditionalDirectories?: (agentType: AgentKind, sessionId?: string) => boolean
 }
 
 export interface SubagentMcpServerOptions {
   engine: SubagentEngineBridge
   getEmployeeWorkerConfig?: (spaceKey: string, botId: string) => AgentModelSelection | undefined
   onOwnerFeedback?: (spaceKey: string, botId: string, input: OwnerFeedback) => Promise<Record<string, unknown>>
+  onReadTopicMemory?: (
+    spaceKey: string,
+    botId: string,
+    topic: string,
+    allowedProjectIds: string[]
+  ) => Promise<string>
   personalWorktrees?: PersonalWorktrees | null
   getSettings: () => AppSettings
   listProjects?: (spaceKey?: string) => Project[]
@@ -205,6 +253,11 @@ export interface SubagentMcpServerOptions {
   maxTotalSpawnsPerSession?: number
   circuitBreakerThreshold?: number
   maxClosureWakesPerTurn?: number
+  botMaxClosureWakesPerTurn?: number
+  botClosureCoalesceMs?: number
+  closureRetryBackoffMs?: number
+  maxClosureWakeRetries?: number
+  workerAutoReleaseMs?: number
 }
 
 interface SubagentTokenBinding {
@@ -225,8 +278,15 @@ interface PendingParentQuestion {
   question: string
   options: string[]
   createdAt: string
-  resolve: (result: { answered: boolean; answer?: string; reason?: string }) => void
-  timer: NodeJS.Timeout
+  mode: 'async' | 'blocking'
+  resolve?: (result: { answered: boolean; answer?: string; reason?: string }) => void
+  timer?: NodeJS.Timeout
+}
+
+interface WorkerResourceRecord {
+  resourceState: SubagentResourceState
+  autoReleaseAt: string | null
+  keepOpen: boolean
 }
 
 interface SubagentWaiter {
@@ -245,6 +305,18 @@ interface ParentClosureTracker {
   bot?: boolean
   trackedChildIds: Set<string>
   generation: number
+}
+
+interface StickyWorkerRecord {
+  subagentId: string
+  parentSessionId: string
+  spaceKey?: string
+  title: string
+  workspace: string
+  worktreePath: string | null
+  status: SubagentWaitState
+  updatedAt: number
+  seq: number
 }
 
 interface SettlementChildSummary {
@@ -293,6 +365,15 @@ export interface EmployeeHistoryRequest {
 // The current Bot may read its own history and dispatch workers directly.
 const OFFICE_CHAT_TOOLS = [
   workItemTool,
+  watchPrTool,
+  lookAroundTool,
+  readTopicTool,
+  {
+    name: OFFICE_TOOLS.colleagues,
+    description:
+      'List active colleagues in this space ({ bot_id, name, title, purpose }) for governed cross-employee work item handoff via office_item action="reassign". Read-only; never allows direct peer chat or permission escalation.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
   {
     name: OFFICE_TOOLS.models,
     description: 'Show your worker default and available campus agents with exact model IDs. Use when asked about models or to locate a model the owner explicitly requested for a worker.',
@@ -326,7 +407,7 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
   {
     name: 'subagent_spawn',
     description:
-      'Spawn an asynchronous IIPark child subagent session on any enabled engine. Use workspace="worktree" for isolated parallel Git edits (supports cross-repo project_id or workspace_path), workspace="shared" for read-only analysis or non-Git folders, or workspace="existing" with workspace_path/project_id for another allowed project or Git linked worktree. Pass request_id for idempotent retries.',
+      'Spawn an asynchronous IIPark child subagent session on any enabled engine. Each spawn cold-starts a full process and fresh context: default to 1 worker per repo/task and prefer subagent_send on an existing worker for follow-ups rather than spawning a second worker (only start a new worker for an unrelated task, a different repo, or an explicit parallel/blind-review request). Use workspace="worktree" for isolated parallel Git edits (supports cross-repo project_id or workspace_path), workspace="shared" for read-only analysis or non-Git folders, or workspace="existing" with workspace_path/project_id for another allowed project or Git linked worktree. Pass request_id for idempotent retries.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -386,6 +467,11 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
           description:
             'If true, automatically promote the child subagent to a standalone visible session when it completes cleanly.'
         },
+        needs_browser: {
+          type: 'boolean',
+          description:
+            'Set to true when this worker will need the built-in browser (e.g., inspecting localhost/web pages, verifying UI layout, interacting with forms, or taking screenshots) so browser tools are attached from Turn 1.'
+        },
         request_id: {
           type: 'string',
           description: 'Optional caller-supplied idempotency key to avoid duplicate spawns on retry.'
@@ -428,7 +514,7 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
   {
     name: 'subagent_wait',
     description:
-      'Event-driven wait for one or more owned subagents until any (mode="any") or all (mode="all") reach a notable state (completed, errored, cancelled, waiting_approval, waiting_question, waiting_parent) or timeout. Always prefer subagent_wait over polling subagent_status.',
+      'Event-driven wait for one or more owned subagents until any (mode="any") or all (mode="all") reach a notable state (completed, errored, cancelled, waiting_approval, waiting_question, waiting_parent) or timeout. Always prefer subagent_wait over polling subagent_status. Bot/employee parents receive automatic completion wakes when workers report back—end your turn and wait for the wake rather than polling in a loop.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -445,7 +531,7 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
         },
         timeout_ms: {
           type: 'number',
-          description: 'Wait timeout in milliseconds (clamped 5000..180000, default 60000).'
+          description: 'Wait timeout in milliseconds (clamped 5000..300000, default 180000).'
         }
       },
       required: ['subagent_ids'],
@@ -531,7 +617,7 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
   {
     name: 'subagent_reply',
     description:
-      'Reply to a pending subagent_ask_parent question from an owned child subagent, immediately unblocking the child.',
+      'Reply to a pending subagent_ask_parent question from an owned child subagent (survives restarts and wakes the waiting worker automatically with your answer).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -551,7 +637,7 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
   {
     name: 'subagent_ask_parent',
     description:
-      'Child-only tool: ask your parent coordinator agent a blocking clarification or decision question and wait for subagent_reply.',
+      'Child-only tool: ask your parent coordinator a clarification or decision question. By default (wait=false) this persists the question and returns immediately — end your turn right away and you will be woken automatically with the parent reply. Pass wait=true only if you explicitly require legacy blocking wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -564,9 +650,15 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
           items: { type: 'string' },
           description: 'Optional concise list of suggested options.'
         },
+        wait: {
+          type: 'boolean',
+          description:
+            'Optional: defaults to false (non-blocking async; returns immediately and wakes you when answered). Set true only for legacy blocking wait.'
+        },
         timeout_ms: {
           type: 'number',
-          description: 'Timeout in milliseconds waiting for parent reply (clamped 5000..300000, default 120000).'
+          description:
+            'Only used when wait=true: timeout in milliseconds waiting for parent reply (clamped 5000..300000, default 120000).'
         }
       },
       required: ['question'],
@@ -650,13 +742,29 @@ const STATIC_SUBAGENT_MCP_TOOLS: readonly McpToolDef[] = [
   {
     name: 'subagent_keep_open',
     description:
-      'Promote an owned child subagent immediately into a standalone top-level IIPark session so the user can inspect and continue it independently.',
+      'Retain an owned child subagent (preventing idle auto-release; for non-bot root sessions, promotes it immediately into a standalone top-level IIPark session so the user can inspect and continue it independently).',
     inputSchema: {
       type: 'object',
       properties: {
         subagent_id: {
           type: 'string',
-          description: 'The owned subagent_id to promote to a standalone session.'
+          description: 'The owned subagent_id to retain / keep open.'
+        }
+      },
+      required: ['subagent_id'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'subagent_release',
+    description:
+      'Explicitly release the live runtime of a settled owned subagent immediately and clear keep-open. Idempotent if already released; refuses while active. The transcript remains readable via subagent_read and resumable via subagent_send.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        subagent_id: {
+          type: 'string',
+          description: 'The owned subagent_id to release.'
         }
       },
       required: ['subagent_id'],
@@ -671,7 +779,14 @@ const STATIC_PARENT_MCP_TOOLS: readonly McpToolDef[] = STATIC_SUBAGENT_MCP_TOOLS
 
 const BOT_PARENT_MCP_TOOLS = STATIC_PARENT_MCP_TOOLS.map(tool => {
   if (tool.name === SUBAGENT_TOOL.list) {
-    return { ...tool, description: 'List your workers across your chats in this space, including finished workers, their chat_id and item_id. Continue related work with subagent_send.' }
+    return { ...tool, description: 'List your workers across your chats in this space, including finished or released workers, their chat_id, item_id, resource_state, auto_release_at, pending_question, and cross_chat_access ("full" | "read_only" | "original_chat_only"). Cross-chat inspection/continuation requires matching project mounts and permissions; for "original_chat_only" entries, direct the owner to the worker\'s original chat instead of calling other subagent_* tools.' }
+  }
+  if (tool.name === SUBAGENT_TOOL.keepOpen) {
+    return {
+      ...tool,
+      description:
+        'Retain an owned worker in place so its live runtime is not auto-released after the 2-minute idle timeout. Cleared later by subagent_release.'
+    }
   }
   if (tool.name !== SUBAGENT_TOOL.spawn && tool.name !== SUBAGENT_TOOL.send) return tool
   const spawn = tool.name === SUBAGENT_TOOL.spawn
@@ -679,7 +794,7 @@ const BOT_PARENT_MCP_TOOLS = STATIC_PARENT_MCP_TOOLS.map(tool => {
   return {
     ...tool,
     description: spawn ? tool.description :
-      'Send a follow-up to one of your workers. A finished worker resumes in this chat. A busy worker stays with its current chat and item. The returned chat_id receives its report.',
+      'Send a follow-up to one of your workers (even if finished or released) when this chat owns it or has cross_chat_access="full" (matching project mounts and permissions). For "original_chat_only" or "read_only" cross-chat workers, direct the owner to the worker\'s original chat. A finished or released worker resumes in this chat. A busy worker stays with its current chat and item. The returned chat_id receives its report.',
     inputSchema: {
       ...tool.inputSchema,
       ...(spawn && { required: ['title', 'prompt', 'item_id'] }),
@@ -690,7 +805,13 @@ const BOT_PARENT_MCP_TOOLS = STATIC_PARENT_MCP_TOOLS.map(tool => {
           model: { ...properties.model, description: 'Omit to use the worker default. Set only when the owner explicitly requests a model.' },
           workspace: {
             ...properties.workspace,
-            description: 'Omit to isolate new work in a Git worktree when possible. Choose shared for read-only analysis or shared work, existing for a specified checkout, worktree to require isolation.'
+            description:
+              'Omit to use an isolated Git worktree by default for writable Git repositories (falling back to the target checkout only if worktrees are unavailable or the folder has no Git commit). Choose shared for read-only analysis or shared work, existing for a specified checkout, worktree to require isolation.'
+          },
+          keep_open: {
+            ...properties.keep_open,
+            description:
+              'If true, retain the worker in place after completion so its live runtime is not auto-released after the 2-minute idle timeout (cleared later by subagent_release).'
           }
         }),
         item_id: {
@@ -722,7 +843,8 @@ export function buildStaticSessionStartSubagentToolsGuidance(): string {
     SUBAGENT_TOOL.stop,
     SUBAGENT_TOOL.denyApproval,
     SUBAGENT_TOOL.approveOnce,
-    SUBAGENT_TOOL.keepOpen
+    SUBAGENT_TOOL.keepOpen,
+    SUBAGENT_TOOL.release
   ]
     .map((name) => `\`${name}\``)
     .join(', ')
@@ -757,7 +879,7 @@ export function buildStaticSessionStartSubagentChildGuidance(): string {
     'You are running as a IIPark-managed child subagent delegated by a parent agent.',
     '- Focus strictly on your assigned scope, owned files, and acceptance criteria.',
     '- In a shared workspace, stay strictly within your owned files/scope and never edit unowned files concurrently with the parent or sibling subagents.',
-    `- If you are blocked on an ambiguous decision or requirement that your parent must resolve, call \`${SUBAGENT_TOOL.askParent}({ question, options? })\` to ask the parent agent.`,
+    `- If you are blocked on an ambiguous decision or requirement that your parent must resolve, call \`${SUBAGENT_TOOL.askParent}({ question, options? })\` — it returns immediately, so end your turn right away and you will be woken automatically when answered via \`${SUBAGENT_TOOL.reply}\`.`,
     `- Before finishing, call \`${SUBAGENT_TOOL.reportDone}({ outcome: "succeeded" | "failed", summary, files_modified? })\` with concise results and verification evidence (if omitted, your final reply will still settle the task).`,
     `</${SUBAGENT_CHILD_GUIDANCE_TAG}>`
   ].join('\n')
@@ -769,6 +891,14 @@ export function buildSharedWorkspaceCoordinationHint(): string {
 
 function sha256Buffer(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest()
+}
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -819,6 +949,30 @@ function extractLatestAssistantSummary(session: LocalSession, maxLen = 2000): st
     if (msg.role !== 'assistant') continue
     const conclusion = extractConclusionMarkdown(msg.blocks).trim()
     if (conclusion) return clipText(conclusion, maxLen)
+  }
+  return null
+}
+
+function findPendingApprovalBlock(
+  session: LocalSession,
+  approvalId: string
+): Extract<LocalMessageBlock, { type: 'approval' }> | null {
+  const inspectBlocks = (blocks: readonly LocalMessageBlock[]) => {
+    for (const b of blocks) {
+      if (b.type === 'approval' && b.status === 'pending' && b.approvalId === approvalId) {
+        return b
+      }
+    }
+    return null
+  }
+  for (const msg of session.messages ?? []) {
+    const direct = inspectBlocks(msg.blocks ?? [])
+    if (direct) return direct
+    for (const sub of msg.subagents ?? []) {
+      if (!sub.blocks) continue
+      const nested = inspectBlocks(sub.blocks)
+      if (nested) return nested
+    }
   }
   return null
 }
@@ -1099,6 +1253,7 @@ export class SubagentMcpServer {
   private readonly engine: SubagentEngineBridge
   private readonly getEmployeeWorkerConfig: SubagentMcpServerOptions['getEmployeeWorkerConfig']
   private readonly onOwnerFeedback: SubagentMcpServerOptions['onOwnerFeedback']
+  private readonly onReadTopicMemory: SubagentMcpServerOptions['onReadTopicMemory']
   private readonly personalWorktrees: PersonalWorktrees | null
   private readonly getSettings: () => AppSettings
   private readonly listProjects?: (spaceKey?: string) => Project[]
@@ -1109,6 +1264,11 @@ export class SubagentMcpServer {
   private readonly maxTotalSpawnsOverride?: number
   private readonly circuitBreakerThreshold: number
   private readonly maxClosureWakesPerTurn: number
+  private readonly botMaxClosureWakesPerTurn: number
+  private readonly botClosureCoalesceMs: number
+  private readonly closureRetryBackoffMs: number
+  private readonly maxClosureWakeRetries: number
+  private readonly workerAutoReleaseMs: number
 
   private readonly sessionTokens = new Map<string, string>()
   private readonly bindingsByToken = new Map<string, SubagentTokenBinding>()
@@ -1118,8 +1278,18 @@ export class SubagentMcpServer {
   private readonly reportsBySubagentId = new Map<string, SubagentReportDone>()
   private readonly pendingParentQuestionsById = new Map<string, PendingParentQuestion>()
   private readonly pendingParentQuestionIdBySubagent = new Map<string, string>()
+  private readonly askingParentInFlightBySubagent = new Set<string>()
+  private readonly answeringQuestionIds = new Set<string>()
+  private readonly replyDeliveryInFlightBySubagent = new Set<string>()
+  private readonly replyTurn2StartedBySubagent = new Set<string>()
+  private readonly deferredTurnCompletedBySubagent = new Map<string, string>()
   private readonly stoppedSubagentIds = new Set<string>()
   private readonly keepOpenSubagentIds = new Set<string>()
+  private readonly autoReleaseTimers = new Map<string, NodeJS.Timeout>()
+  private readonly workerResourceStateById = new Map<string, WorkerResourceRecord>()
+  private readonly workerResourceEpochById = new Map<string, number>()
+  private workerResourceEpochSeq = 0
+  private stopped = false
 
   private readonly spawnIdempotencyByCaller = new Map<string, Map<string, Promise<ToolOutcome>>>()
   private readonly sendIdempotencyByCaller = new Map<string, Map<string, Promise<ToolOutcome>>>()
@@ -1134,9 +1304,19 @@ export class SubagentMcpServer {
 
   private readonly closureTrackersByParent = new Map<string, ParentClosureTracker>()
   private readonly closureGenerationByParent = new Map<string, number>()
+  private closureGenerationSeq = 0
   private readonly closureWakeInFlightParents = new Set<string>()
+  private readonly closureReevalPendingParents = new Set<string>()
   private readonly closureWakeCountByParent = new Map<string, number>()
+  private readonly closureBudgetExhaustedNotifiedParents = new Set<string>()
   private readonly notifiedSettlementSigByParent = new Map<string, Map<string, string>>()
+  private readonly botClosureCoalesceTimers = new Map<string, NodeJS.Timeout>()
+  private readonly closureRetryTimers = new Map<string, NodeJS.Timeout>()
+  private readonly closureRetryCountByParent = new Map<string, number>()
+  private readonly stickyWorkersByParent = new Map<string, Map<string, StickyWorkerRecord>>()
+  private readonly spaceKeyBySessionId = new Map<string, string>()
+  private readonly knownSpaceKeys = new Set<string>()
+  private stickyWorkerSeq = 0
   private readonly wokenQuestionIds = new Set<string>()
 
   private readonly waiters = new Set<SubagentWaiter>()
@@ -1145,11 +1325,13 @@ export class SubagentMcpServer {
 
   private server: http.Server | null = null
   private connectionInfo: SubagentMcpConnectionInfo | null = null
+  private expectedHost: string | null = null
 
   constructor(options: SubagentMcpServerOptions) {
     this.engine = options.engine
     this.getEmployeeWorkerConfig = options.getEmployeeWorkerConfig
     this.onOwnerFeedback = options.onOwnerFeedback
+    this.onReadTopicMemory = options.onReadTopicMemory
     this.personalWorktrees = options.personalWorktrees ?? null
     this.getSettings = options.getSettings
     this.listProjects = options.listProjects
@@ -1173,6 +1355,26 @@ export class SubagentMcpServer {
       typeof options.maxClosureWakesPerTurn === 'number' && Number.isFinite(options.maxClosureWakesPerTurn)
         ? Math.max(0, Math.floor(options.maxClosureWakesPerTurn))
         : DEFAULT_MAX_CLOSURE_WAKES_PER_TURN
+    this.botMaxClosureWakesPerTurn =
+      typeof options.botMaxClosureWakesPerTurn === 'number' && Number.isFinite(options.botMaxClosureWakesPerTurn)
+        ? Math.max(0, Math.floor(options.botMaxClosureWakesPerTurn))
+        : DEFAULT_BOT_MAX_CLOSURE_WAKES_PER_TURN
+    this.botClosureCoalesceMs =
+      typeof options.botClosureCoalesceMs === 'number' && Number.isFinite(options.botClosureCoalesceMs)
+        ? Math.max(0, Math.floor(options.botClosureCoalesceMs))
+        : DEFAULT_BOT_CLOSURE_COALESCE_MS
+    this.closureRetryBackoffMs =
+      typeof options.closureRetryBackoffMs === 'number' && Number.isFinite(options.closureRetryBackoffMs)
+        ? Math.max(0, Math.floor(options.closureRetryBackoffMs))
+        : DEFAULT_CLOSURE_RETRY_BACKOFF_MS
+    this.maxClosureWakeRetries =
+      typeof options.maxClosureWakeRetries === 'number' && Number.isFinite(options.maxClosureWakeRetries)
+        ? Math.max(0, Math.floor(options.maxClosureWakeRetries))
+        : DEFAULT_MAX_CLOSURE_WAKE_RETRIES
+    this.workerAutoReleaseMs =
+      typeof options.workerAutoReleaseMs === 'number' && Number.isFinite(options.workerAutoReleaseMs)
+        ? Math.max(0, Math.floor(options.workerAutoReleaseMs))
+        : DEFAULT_WORKER_AUTO_RELEASE_MS
   }
 
   private resolveMaxConcurrentChildren(): number {
@@ -1213,6 +1415,7 @@ export class SubagentMcpServer {
 
   public async start(): Promise<SubagentMcpConnectionInfo> {
     if (this.connectionInfo) return { ...this.connectionInfo }
+    this.stopped = false
 
     const server = http.createServer((req, res) => {
       void this.handleRequest(req, res)
@@ -1240,6 +1443,7 @@ export class SubagentMcpServer {
 
     const baseUrl = `http://127.0.0.1:${addr.port}`
     this.server = server
+    this.expectedHost = `127.0.0.1:${addr.port}`
     this.connectionInfo = {
       baseUrl,
       mcpUrl: `${baseUrl}/mcp`
@@ -1248,13 +1452,26 @@ export class SubagentMcpServer {
   }
 
   public async stop(): Promise<void> {
-    // Unblock any active wait / ask_parent calls cleanly before closing sockets.
+    this.stopped = true
+    // Unblock any active blocking wait / ask_parent calls cleanly before closing sockets.
+    // Do NOT clear persisted async pending questions on stop() so they survive app restarts.
     for (const pending of Array.from(this.pendingParentQuestionsById.values())) {
-      clearTimeout(pending.timer)
+      if (pending.timer) clearTimeout(pending.timer)
       this.pendingParentQuestionsById.delete(pending.questionId)
       this.pendingParentQuestionIdBySubagent.delete(pending.subagentId)
-      pending.resolve({ answered: false, reason: 'server_stopped' })
+      pending.resolve?.({ answered: false, reason: 'server_stopped' })
     }
+    this.askingParentInFlightBySubagent.clear()
+    this.answeringQuestionIds.clear()
+    this.replyDeliveryInFlightBySubagent.clear()
+    this.replyTurn2StartedBySubagent.clear()
+    this.deferredTurnCompletedBySubagent.clear()
+    for (const timer of this.autoReleaseTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.autoReleaseTimers.clear()
+    this.workerResourceStateById.clear()
+    this.workerResourceEpochById.clear()
     for (const waiter of Array.from(this.waiters)) {
       this.waiters.delete(waiter)
       waiter.resolve('server_stopped')
@@ -1263,16 +1480,31 @@ export class SubagentMcpServer {
       this.idleWaiters.delete(idle)
       idle.resolve()
     }
+    for (const timer of this.botClosureCoalesceTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.botClosureCoalesceTimers.clear()
+    for (const timer of this.closureRetryTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.closureRetryTimers.clear()
+    this.closureRetryCountByParent.clear()
     this.closureTrackersByParent.clear()
     this.closureGenerationByParent.clear()
     this.closureWakeInFlightParents.clear()
+    this.closureReevalPendingParents.clear()
     this.closureWakeCountByParent.clear()
+    this.closureBudgetExhaustedNotifiedParents.clear()
     this.notifiedSettlementSigByParent.clear()
+    this.stickyWorkersByParent.clear()
+    this.spaceKeyBySessionId.clear()
+    this.knownSpaceKeys.clear()
     this.wokenQuestionIds.clear()
     this.mcpSessions.clear()
 
     const server = this.server
     this.server = null
+    this.expectedHost = null
     this.connectionInfo = null
     if (!server) return
     await new Promise<void>((resolve) => {
@@ -1368,13 +1600,23 @@ export class SubagentMcpServer {
     this.reportsBySubagentId.delete(sessionId)
     this.stoppedSubagentIds.delete(sessionId)
     this.keepOpenSubagentIds.delete(sessionId)
+    this.askingParentInFlightBySubagent.delete(sessionId)
+    this.replyDeliveryInFlightBySubagent.delete(sessionId)
+    this.replyTurn2StartedBySubagent.delete(sessionId)
+    this.deferredTurnCompletedBySubagent.delete(sessionId)
+    this.workerResourceEpochById.delete(sessionId)
+    this.cancelAutoReleaseTimer(sessionId)
+    this.workerResourceStateById.delete(sessionId)
     const affectedClosureParents: string[] = []
     for (const [parentId, tracker] of this.closureTrackersByParent.entries()) {
       if (parentId !== sessionId && tracker.trackedChildIds.has(sessionId)) {
         affectedClosureParents.push(parentId)
       }
     }
-    this.clearParentClosureState(sessionId, { clearHistory: true })
+    this.clearParentClosureState(sessionId, { clearHistory: true, pruneGeneration: true })
+    this.stickyWorkersByParent.delete(sessionId)
+    this.removeStickyWorker(sessionId)
+    this.spaceKeyBySessionId.delete(sessionId)
     this.lastReportedBlockedSigByCaller.delete(sessionId)
     this.clearReportedBlockedSigForChild(sessionId)
     this.cancelPendingParentQuestion(sessionId, 'session_deleted')
@@ -1386,6 +1628,7 @@ export class SubagentMcpServer {
     }
     this.notifyIdleWaiters(sessionId)
     this.notifyParentAborted(sessionId)
+    this.closureGenerationByParent.delete(sessionId)
     for (const parentId of affectedClosureParents) {
       void this.evaluateParentClosure(parentId)
     }
@@ -1410,12 +1653,433 @@ export class SubagentMcpServer {
 
   public notifyChildPromoted(parentSessionId: string, childSessionId: string): void {
     this.keepOpenSubagentIds.delete(childSessionId)
+    this.workerResourceEpochById.delete(childSessionId)
+    this.cancelAutoReleaseTimer(childSessionId)
+    this.workerResourceStateById.delete(childSessionId)
+    this.removeStickyWorker(childSessionId, parentSessionId)
     this.clearReportedBlockedSigForChild(childSessionId)
     this.stateVersion += 1
     this.notifyIdleWaiters(childSessionId)
     void this.evaluateWaiters(parentSessionId, childSessionId, 'promoted').finally(() => {
       void this.evaluateParentClosure(parentSessionId)
     })
+  }
+
+  private hasOpenPersistedParentQuestion(child: LocalSession | null | undefined): boolean {
+    const persisted = child?.subagentMeta?.pendingParentQuestion
+    return Boolean(persisted && !persisted.answeredAt)
+  }
+
+  private hasPendingParentQuestion(child: LocalSession): boolean {
+    if (this.pendingParentQuestionIdBySubagent.has(child.id)) return true
+    // Once async reply delivery succeeded and cleared the in-memory map, treat the
+    // old persisted question as cleared while setPendingParentQuestion(null) flushes.
+    if (this.replyDeliveryInFlightBySubagent.has(child.id) && this.replyTurn2StartedBySubagent.has(child.id)) {
+      return false
+    }
+    return this.hasOpenPersistedParentQuestion(child)
+  }
+
+  private getEffectivePendingParentQuestion(child: LocalSession): PendingParentQuestionSummary | undefined {
+    const qId = this.pendingParentQuestionIdBySubagent.get(child.id)
+    const inMemory = qId ? this.pendingParentQuestionsById.get(qId) : undefined
+    if (inMemory) {
+      return {
+        question_id: inMemory.questionId,
+        question: inMemory.question,
+        options: [...inMemory.options],
+        created_at: inMemory.createdAt
+      }
+    }
+    const persisted = child.subagentMeta?.pendingParentQuestion
+    if (persisted && !persisted.answeredAt) {
+      return {
+        question_id: persisted.questionId,
+        question: persisted.question,
+        options: [...(persisted.options ?? [])],
+        created_at: persisted.createdAt
+      }
+    }
+    return undefined
+  }
+
+  private hydratePersistedPendingQuestion(child: LocalSession): PendingParentQuestion | undefined {
+    const existingId = this.pendingParentQuestionIdBySubagent.get(child.id)
+    if (existingId) {
+      const existing = this.pendingParentQuestionsById.get(existingId)
+      if (existing) return existing
+    }
+    const persisted = child.subagentMeta?.pendingParentQuestion
+    if (!persisted || persisted.answeredAt) return undefined
+    const hydrated: PendingParentQuestion = {
+      questionId: persisted.questionId,
+      subagentId: persisted.subagentId || child.id,
+      parentSessionId: persisted.parentSessionId || child.subagentMeta?.parentSessionId || '',
+      question: persisted.question,
+      options: [...(persisted.options ?? [])],
+      createdAt: persisted.createdAt,
+      mode: 'async'
+    }
+    if (!hydrated.parentSessionId) return undefined
+    this.pendingParentQuestionsById.set(hydrated.questionId, hydrated)
+    this.pendingParentQuestionIdBySubagent.set(hydrated.subagentId, hydrated.questionId)
+    return hydrated
+  }
+
+  private async findPendingParentQuestion(
+    questionId: string,
+    options?: { callerSessionId?: string; callerSpaceKey?: string }
+  ): Promise<{ pending: PendingParentQuestion; fromPersistence: boolean } | null> {
+    const inMemory = this.pendingParentQuestionsById.get(questionId)
+    if (inMemory) {
+      return { pending: inMemory, fromPersistence: false }
+    }
+
+    const spaceKeys = new Set<string>()
+    if (options?.callerSpaceKey) spaceKeys.add(options.callerSpaceKey)
+    if (options?.callerSessionId) {
+      const known = this.spaceKeyBySessionId.get(options.callerSessionId)
+      if (known) spaceKeys.add(known)
+    }
+    for (const sk of this.knownSpaceKeys) spaceKeys.add(sk)
+    if (spaceKeys.size === 0) spaceKeys.add('personal')
+
+    if (this.engine.listPendingParentQuestions) {
+      for (const sk of spaceKeys) {
+        const list = await this.engine.listPendingParentQuestions(sk).catch(() => [])
+        const match = list.find((q) => q.questionId === questionId && !q.answeredAt)
+        if (match) {
+          return {
+            pending: {
+              questionId: match.questionId,
+              subagentId: match.subagentId,
+              parentSessionId: match.parentSessionId,
+              question: match.question,
+              options: [...(match.options ?? [])],
+              createdAt: match.createdAt,
+              mode: 'async'
+            },
+            fromPersistence: true
+          }
+        }
+      }
+    }
+
+    // Fallback scan across loaded Bot sessions and caller's direct children so persisted questions
+    // always resolve cleanly even when listPendingParentQuestions isn't wired.
+    const candidates: LocalSession[] = []
+    if (options?.callerSessionId) {
+      const direct = await this.engine.listSubagentSessions(options.callerSessionId).catch(() => [])
+      candidates.push(...direct)
+    }
+    if (typeof this.engine.listBotSessionsSync === 'function') {
+      for (const sk of spaceKeys) {
+        try {
+          candidates.push(...this.engine.listBotSessionsSync(sk))
+        } catch {
+          // Ignore best-effort scan errors
+        }
+      }
+    }
+    for (const session of candidates) {
+      const persisted = session.subagentMeta?.pendingParentQuestion
+      if (persisted && !persisted.answeredAt && persisted.questionId === questionId) {
+        const parentSessionId = persisted.parentSessionId || session.subagentMeta?.parentSessionId
+        if (!parentSessionId) continue
+        return {
+          pending: {
+            questionId: persisted.questionId,
+            subagentId: persisted.subagentId || session.id,
+            parentSessionId,
+            question: persisted.question,
+            options: [...(persisted.options ?? [])],
+            createdAt: persisted.createdAt,
+            mode: 'async'
+          },
+          fromPersistence: true
+        }
+      }
+    }
+
+    return null
+  }
+
+  private resolveWorkerResourceState(child: LocalSession): WorkerResourceRecord {
+    const mem = this.workerResourceStateById.get(child.id)
+    const meta = child.subagentMeta
+    const keepOpen = Boolean(mem?.keepOpen ?? meta?.keepOpen ?? this.keepOpenSubagentIds.has(child.id))
+    const resourceState: SubagentResourceState =
+      mem?.resourceState ?? meta?.resourceState ?? (keepOpen ? 'retained' : 'active')
+    const autoReleaseAt = mem !== undefined ? mem.autoReleaseAt : (meta?.autoReleaseAt ?? null)
+    return { resourceState, autoReleaseAt, keepOpen }
+  }
+
+  private isWorkerKeptOpen(child: LocalSession): boolean {
+    return this.resolveWorkerResourceState(child).keepOpen
+  }
+
+  private getWorkerResourceEpoch(childSessionId: string): number {
+    const existing = this.workerResourceEpochById.get(childSessionId)
+    if (existing !== undefined) return existing
+    const next = ++this.workerResourceEpochSeq
+    this.workerResourceEpochById.set(childSessionId, next)
+    return next
+  }
+
+  private bumpWorkerResourceEpoch(childSessionId: string): number {
+    const next = ++this.workerResourceEpochSeq
+    this.workerResourceEpochById.set(childSessionId, next)
+    return next
+  }
+
+  private isWorkerResourceEpochStale(childSessionId: string, expectedEpoch: number): boolean {
+    return this.stopped || this.workerResourceEpochById.get(childSessionId) !== expectedEpoch
+  }
+
+  private isEligibleBotChat(session: LocalSession | null | undefined): session is LocalSession {
+    return Boolean(
+      session &&
+        session.employeeChatBotId &&
+        session.spaceKey &&
+        !session.subagentMeta &&
+        !session.groupSessionId &&
+        session.sessionRole !== 'requirement_bot'
+    )
+  }
+
+  private async isBotLineage(binding: SubagentTokenBinding): Promise<boolean> {
+    const root = await this.engine.getSession(binding.rootSessionId).catch(() => null)
+    return Boolean(root?.employeeChatBotId)
+  }
+
+  private assertCrossChatWorkerAccess(
+    caller: LocalSession,
+    child: LocalSession,
+    kind: 'mutate' | 'read'
+  ): ToolOutcome | null {
+    if (child.subagentMeta?.parentSessionId === caller.id) return null
+
+    const callerMounts = projectMounts(caller)
+    const callerMountAccess = new Map<string, ProjectMount['access'] | undefined>()
+    for (const mount of callerMounts) {
+      const existing = callerMountAccess.get(mount.projectId)
+      if (!callerMountAccess.has(mount.projectId)) {
+        callerMountAccess.set(mount.projectId, mount.access)
+      } else if (existing !== 'read' && mount.access === 'read') {
+        callerMountAccess.set(mount.projectId, 'read')
+      }
+    }
+
+    const childMounts = projectMounts(child)
+    for (const mount of childMounts) {
+      if (!callerMountAccess.has(mount.projectId)) {
+        return {
+          isError: true,
+          data: {
+            ok: false,
+            code: 'forbidden',
+            error:
+              kind === 'read'
+                ? 'This worker has project mounts outside the current chat. Inspect it in its original chat.'
+                : 'The worker has broader project mounts than this chat. Continue in its original chat.'
+          }
+        }
+      }
+      if (kind === 'mutate') {
+        const callerAccess = callerMountAccess.get(mount.projectId)
+        if (callerAccess === 'read' && mount.access !== 'read') {
+          return {
+            isError: true,
+            data: {
+              ok: false,
+              code: 'forbidden',
+              error: 'The worker has broader permissions than this chat. Continue in its original chat.'
+            }
+          }
+        }
+      }
+    }
+
+    // Check additionalDirectories coverage across chats (prevents reading/controlling workers with unmounted folders).
+    if (child.additionalDirectories?.length) {
+      const projects = caller.spaceKey ? (this.listProjects?.(caller.spaceKey) ?? []) : []
+      const projectFolderById = new Map(projects.map((p) => [p.id, p.folderPath]))
+      const callerDirs = [
+        caller.workspacePath,
+        ...(caller.additionalDirectories ?? []),
+        ...callerMounts.map((m) => m.workspacePath ?? projectFolderById.get(m.projectId))
+      ]
+        .filter((d): d is string => Boolean(d && d.trim()))
+        .map((d) => normalizePhysicalPath(d))
+
+      for (const dir of child.additionalDirectories) {
+        const normChildDir = normalizePhysicalPath(dir)
+        const covered = callerDirs.some((cd) => cd === normChildDir || containsPath(cd, normChildDir))
+        if (!covered) {
+          return {
+            isError: true,
+            data: {
+              ok: false,
+              code: 'forbidden',
+              error:
+                kind === 'read'
+                  ? 'This worker accesses directories outside the current chat. Inspect it in its original chat.'
+                  : 'The worker has broader directory mounts than this chat. Continue in its original chat.'
+            }
+          }
+        }
+      }
+    }
+
+    if (kind === 'mutate') {
+      if (PERMISSION_MODES.indexOf(child.permissionMode) > PERMISSION_MODES.indexOf(caller.permissionMode)) {
+        return {
+          isError: true,
+          data: {
+            ok: false,
+            code: 'forbidden',
+            error: 'The worker has broader permissions than this chat. Continue in its original chat.'
+          }
+        }
+      }
+    }
+
+    return null
+  }
+
+  private cancelAutoReleaseTimer(childSessionId: string): void {
+    const timer = this.autoReleaseTimers.get(childSessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.autoReleaseTimers.delete(childSessionId)
+    }
+  }
+
+  private markWorkerActiveResource(childSessionId: string, child?: LocalSession | null): void {
+    this.bumpWorkerResourceEpoch(childSessionId)
+    this.cancelAutoReleaseTimer(childSessionId)
+    const prevKeepOpen =
+      this.workerResourceStateById.get(childSessionId)?.keepOpen ??
+      Boolean(child?.subagentMeta?.keepOpen ?? this.keepOpenSubagentIds.has(childSessionId))
+    this.workerResourceStateById.set(childSessionId, {
+      resourceState: 'active',
+      autoReleaseAt: null,
+      keepOpen: prevKeepOpen
+    })
+    void this.engine
+      .updateSubagentResourceMeta?.(childSessionId, {
+        resourceState: 'active',
+        autoReleaseAt: null
+      })
+      .catch(() => undefined)
+  }
+
+  private async releaseStoppedWorker(childSessionId: string, expectedEpoch: number): Promise<void> {
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    const child = await this.engine.getSession(childSessionId).catch(() => null)
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    if (!child || child.sessionRole !== 'subagent') return
+    if (child.status === 'running' || child.status === 'waiting_approval') return
+    if ((child.queuedMessages?.length ?? 0) > 0) return
+
+    const released = await this.engine.releaseWorkerRuntime?.(child.id, { force: true }).catch(() => false)
+    if (released === false || this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+
+    this.workerResourceStateById.set(child.id, {
+      resourceState: 'released',
+      autoReleaseAt: null,
+      keepOpen: false
+    })
+    await this.engine
+      .updateSubagentResourceMeta?.(child.id, {
+        resourceState: 'released',
+        autoReleaseAt: null,
+        keepOpen: false
+      })
+      .catch(() => undefined)
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    this.stateVersion += 1
+  }
+
+  private async maybeArmWorkerAutoRelease(childSessionId: string): Promise<void> {
+    if (this.stopped) return
+    const expectedEpoch = this.getWorkerResourceEpoch(childSessionId)
+    this.cancelAutoReleaseTimer(childSessionId)
+    const child = await this.engine.getSession(childSessionId).catch(() => null)
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    if (!child || child.sessionRole !== 'subagent') return
+    const state = this.classifyWaitState(child)
+    if (state !== 'completed' && state !== 'errored' && state !== 'cancelled') return
+    if (this.hasPendingParentQuestion(child)) return
+    if (this.isWorkerKeptOpen(child) || this.keepOpenSubagentIds.has(child.id)) {
+      this.workerResourceStateById.set(child.id, {
+        resourceState: 'retained',
+        autoReleaseAt: null,
+        keepOpen: true
+      })
+      await this.engine
+        .updateSubagentResourceMeta?.(child.id, {
+          resourceState: 'retained',
+          autoReleaseAt: null,
+          keepOpen: true
+        })
+        .catch(() => undefined)
+      return
+    }
+    if (this.resolveWorkerResourceState(child).resourceState === 'released') return
+
+    const autoReleaseAt = new Date(Date.now() + this.workerAutoReleaseMs).toISOString()
+    this.workerResourceStateById.set(child.id, {
+      resourceState: 'reclaimable',
+      autoReleaseAt,
+      keepOpen: false
+    })
+    await this.engine
+      .updateSubagentResourceMeta?.(child.id, {
+        resourceState: 'reclaimable',
+        autoReleaseAt
+      })
+      .catch(() => undefined)
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    this.stateVersion += 1
+
+    const timer = setTimeout(() => {
+      if (this.autoReleaseTimers.get(child.id) === timer) {
+        this.autoReleaseTimers.delete(child.id)
+      }
+      void this.executeAutoRelease(child.id, expectedEpoch)
+    }, this.workerAutoReleaseMs)
+    timer.unref?.()
+    this.autoReleaseTimers.set(child.id, timer)
+  }
+
+  private async executeAutoRelease(childSessionId: string, expectedEpoch: number): Promise<void> {
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    const child = await this.engine.getSession(childSessionId).catch(() => null)
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    if (!child || child.sessionRole !== 'subagent') return
+    if (this.isWorkerKeptOpen(child) || this.keepOpenSubagentIds.has(child.id)) return
+    if (child.status === 'running' || child.status === 'waiting_approval') return
+    if ((child.queuedMessages?.length ?? 0) > 0) return
+    if (this.hasPendingParentQuestion(child)) return
+    const state = this.classifyWaitState(child)
+    if (state !== 'completed' && state !== 'errored' && state !== 'cancelled') return
+
+    const released = await this.engine.releaseWorkerRuntime?.(child.id, { force: false }).catch(() => false)
+    if (released === false || this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    this.workerResourceStateById.set(child.id, {
+      resourceState: 'released',
+      autoReleaseAt: null,
+      keepOpen: false
+    })
+    await this.engine
+      .updateSubagentResourceMeta?.(child.id, {
+        resourceState: 'released',
+        autoReleaseAt: null
+      })
+      .catch(() => undefined)
+    if (this.isWorkerResourceEpochStale(childSessionId, expectedEpoch)) return
+    this.stateVersion += 1
   }
 
   public async replySubagentQuestion(
@@ -1428,12 +2092,35 @@ export class SubagentMcpServer {
     if (!cleanQuestionId || !cleanAnswer) {
       return { ok: false, error: 'Both questionId and answer are required.' }
     }
-    const pending = this.pendingParentQuestionsById.get(cleanQuestionId)
-    if (!pending) {
+    const callerSession = await this.engine.getSession(parentSessionId).catch(() => null)
+    this.noteSessionSpaceKey(callerSession)
+    const found = await this.findPendingParentQuestion(cleanQuestionId, {
+      callerSessionId: parentSessionId,
+      callerSpaceKey: callerSession?.spaceKey
+    })
+    if (!found) {
       return { ok: false, error: 'Question is no longer pending.' }
     }
-    // Authorize direct parent OR an ancestor session (so root UI can answer depth-2 grandchild questions)
+    const { pending, fromPersistence } = found
+    // Authorize direct parent, an ancestor session (depth-2 grandchild UI), OR another eligible chat of the same Bot
     let authorized = pending.parentSessionId === parentSessionId
+    if (!authorized && this.isEligibleBotChat(callerSession)) {
+      const child = await this.engine.getSession(pending.subagentId).catch(() => null)
+      if (child && child.spaceKey === callerSession.spaceKey) {
+        if (this.botWorkers(callerSession).has(child.id)) {
+          authorized = true
+        } else {
+          const owningParent = await this.engine.getSession(pending.parentSessionId).catch(() => null)
+          if (
+            this.isEligibleBotChat(owningParent) &&
+            owningParent.spaceKey === callerSession.spaceKey &&
+            owningParent.employeeChatBotId === callerSession.employeeChatBotId
+          ) {
+            authorized = true
+          }
+        }
+      }
+    }
     if (!authorized) {
       const visited = new Set<string>([pending.parentSessionId])
       let cursorId: string | null = pending.parentSessionId
@@ -1453,26 +2140,170 @@ export class SubagentMcpServer {
     if (!authorized) {
       return { ok: false, error: 'This question does not belong to a child of the specified session.' }
     }
-    // Re-check after async authorization walk to preserve strict first-answer-wins
-    if (this.pendingParentQuestionsById.get(cleanQuestionId) !== pending) {
-      return { ok: false, error: 'Question was already answered.' }
+    const resolved = await this.resolvePendingParentQuestion(pending, cleanAnswer, fromPersistence)
+    if (!resolved.ok) {
+      return { ok: false, error: resolved.error }
     }
-    this.resolvePendingParentQuestion(pending, cleanAnswer)
     return { ok: true }
   }
 
-  private resolvePendingParentQuestion(pending: PendingParentQuestion, answer: string): void {
-    clearTimeout(pending.timer)
-    this.pendingParentQuestionsById.delete(pending.questionId)
-    this.wokenQuestionIds.delete(pending.questionId)
-    if (this.pendingParentQuestionIdBySubagent.get(pending.subagentId) === pending.questionId) {
-      this.pendingParentQuestionIdBySubagent.delete(pending.subagentId)
+  private async resolvePendingParentQuestion(
+    pending: PendingParentQuestion,
+    answer: string,
+    fromPersistence = false
+  ): Promise<{ ok: boolean; mode?: 'async' | 'blocking'; delivery?: 'direct' | 'sent' | 'queued'; error?: string }> {
+    if (this.answeringQuestionIds.has(pending.questionId)) {
+      return { ok: false, error: 'Question was already answered.' }
     }
-    this.stateVersion += 1
-    this.engine.mirrorChildSessionToParent(pending.subagentId, 'parent_replied', {
-      messageOverride: null
-    })
-    pending.resolve({ answered: true, answer })
+    if (!fromPersistence && this.pendingParentQuestionsById.get(pending.questionId) !== pending) {
+      return { ok: false, error: 'Question was already answered.' }
+    }
+
+    this.answeringQuestionIds.add(pending.questionId)
+    const isAsyncMode = !pending.resolve
+    if (isAsyncMode) {
+      this.replyTurn2StartedBySubagent.delete(pending.subagentId)
+      this.replyDeliveryInFlightBySubagent.add(pending.subagentId)
+    }
+    let deliverySucceeded = false
+    try {
+      if (fromPersistence) {
+        const freshChild = await this.engine.getSession(pending.subagentId).catch(() => null)
+        const persisted = freshChild?.subagentMeta?.pendingParentQuestion
+        if (!persisted || persisted.answeredAt || persisted.questionId !== pending.questionId) {
+          return { ok: false, error: 'Question was already answered.' }
+        }
+      }
+
+      if (pending.resolve) {
+        // Legacy blocking mode (wait: true): unblock the in-flight tool call directly.
+        if (pending.timer) clearTimeout(pending.timer)
+        this.pendingParentQuestionsById.delete(pending.questionId)
+        this.wokenQuestionIds.delete(pending.questionId)
+        if (this.pendingParentQuestionIdBySubagent.get(pending.subagentId) === pending.questionId) {
+          this.pendingParentQuestionIdBySubagent.delete(pending.subagentId)
+        }
+        await this.engine.setPendingParentQuestion?.(pending.subagentId, null).catch(() => undefined)
+        this.stateVersion += 1
+        this.engine.mirrorChildSessionToParent(pending.subagentId, 'parent_replied', {
+          messageOverride: null
+        })
+        pending.resolve({ answered: true, answer })
+        deliverySucceeded = true
+        return { ok: true, mode: 'blocking', delivery: 'direct' }
+      }
+
+      // Async mode (default): deliver/enqueue <iipark_parent_reply> FIRST while keeping
+      // pendingParentQuestion intact and replyDeliveryInFlightBySubagent held, so a concurrent
+      // Turn-1 turn_completed event cannot misclassify the worker as errored or prematurely promote it.
+      const [child, parent] = await Promise.all([
+        this.engine.getSession(pending.subagentId).catch(() => null),
+        this.engine.getSession(pending.parentSessionId).catch(() => null)
+      ])
+      if (parent?.employeeChatBotId) {
+        this.trackBotWorker(pending.parentSessionId, pending.subagentId)
+      }
+      this.markWorkerActiveResource(pending.subagentId, child)
+      this.updateStickyWorkerStatus(pending.parentSessionId, pending.subagentId, 'running')
+      const replyText = `<${SUBAGENT_PARENT_REPLY_TAG} question_id="${escapeXmlAttr(pending.questionId)}">\n${answer}\n</${SUBAGENT_PARENT_REPLY_TAG}>`
+      let delivery: 'sent' | 'queued' = 'sent'
+      const sent = await this.engine
+        .sendMessage(pending.subagentId, { text: replyText, automated: true })
+        .catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+      if (!sent.ok) {
+        const queued = await this.engine
+          .enqueueMessage(pending.subagentId, { text: replyText, automated: true })
+          .catch((err) => ({ ok: false, queuedMessages: [], error: err instanceof Error ? err.message : String(err) }))
+        if (!queued.ok) {
+          // Ensure pending question remains intact AND re-mirror waiting_parent to parent.
+          const restored: PersistedParentQuestion = {
+            questionId: pending.questionId,
+            subagentId: pending.subagentId,
+            parentSessionId: pending.parentSessionId,
+            question: pending.question,
+            options: [...pending.options],
+            createdAt: pending.createdAt
+          }
+          this.pendingParentQuestionsById.set(pending.questionId, pending)
+          this.pendingParentQuestionIdBySubagent.set(pending.subagentId, pending.questionId)
+          await this.engine.setPendingParentQuestion?.(pending.subagentId, restored).catch(() => undefined)
+          this.stateVersion += 1
+          this.updateStickyWorkerStatus(pending.parentSessionId, pending.subagentId, 'waiting_parent')
+          this.engine.mirrorChildSessionToParent(pending.subagentId, 'waiting_parent', {
+            statusOverride: 'waiting_parent',
+            messageOverride: clipText(pending.question, 300)
+          })
+          return {
+            ok: false,
+            error: queued.error ?? sent.error ?? 'Failed to wake worker with parent reply.'
+          }
+        }
+        delivery = 'queued'
+      }
+
+      // Delivery succeeded — clear in-memory question state immediately.
+      deliverySucceeded = true
+      if (pending.timer) clearTimeout(pending.timer)
+      this.pendingParentQuestionsById.delete(pending.questionId)
+      this.wokenQuestionIds.delete(pending.questionId)
+      if (this.pendingParentQuestionIdBySubagent.get(pending.subagentId) === pending.questionId) {
+        this.pendingParentQuestionIdBySubagent.delete(pending.subagentId)
+      }
+      if (delivery === 'sent') {
+        // Any turn_completed captured BEFORE sendMessage returned without Turn 2 starting was Turn 1;
+        // absorb it now, then mark Turn 2 started so any completion during setPendingParentQuestion(null)
+        // is deferred until persistence finishes and replayed cleanly in finally.
+        if (
+          !this.replyTurn2StartedBySubagent.has(pending.subagentId) &&
+          !this.reportsBySubagentId.has(pending.subagentId)
+        ) {
+          this.deferredTurnCompletedBySubagent.delete(pending.subagentId)
+        }
+        this.replyTurn2StartedBySubagent.add(pending.subagentId)
+      }
+      if (!this.pendingParentQuestionIdBySubagent.has(pending.subagentId)) {
+        await this.engine.setPendingParentQuestion?.(pending.subagentId, null).catch(() => undefined)
+      }
+      this.stateVersion += 1
+      // Avoid wiping Turn 2's report/completion summary (or a brand-new Turn-2 question)
+      // when Turn 2 already reported or settled before setPendingParentQuestion(null) finished.
+      const freshAfterClear = await this.engine.getSession(pending.subagentId).catch(() => null)
+      const skipClearMirror =
+        this.reportsBySubagentId.has(pending.subagentId) ||
+        this.deferredTurnCompletedBySubagent.has(pending.subagentId) ||
+        Boolean(
+          freshAfterClear &&
+            (freshAfterClear.subagentReportDone ||
+              this.hasPendingParentQuestion(freshAfterClear) ||
+              TERMINAL_WAIT_STATES.has(this.classifyWaitState(freshAfterClear)))
+        )
+      if (!skipClearMirror) {
+        this.engine.mirrorChildSessionToParent(pending.subagentId, 'parent_replied', {
+          messageOverride: null
+        })
+      }
+      return { ok: true, mode: 'async', delivery }
+    } finally {
+      if (isAsyncMode) {
+        const turn2Started = this.replyTurn2StartedBySubagent.delete(pending.subagentId)
+        this.replyDeliveryInFlightBySubagent.delete(pending.subagentId)
+        const deferredParentId = this.deferredTurnCompletedBySubagent.get(pending.subagentId)
+        if (deferredParentId) {
+          this.deferredTurnCompletedBySubagent.delete(pending.subagentId)
+          if (!deliverySucceeded) {
+            // Delivery failed & rolled back: Turn 1 ended while question stays pending -> stay waiting_parent.
+            this.updateStickyWorkerStatus(deferredParentId, pending.subagentId, 'waiting_parent')
+            this.notifyIdleWaiters(pending.subagentId)
+            void this.evaluateWaiters(deferredParentId, pending.subagentId, 'waiting_parent')
+          } else if (turn2Started || this.reportsBySubagentId.has(pending.subagentId)) {
+            // Turn 2 itself started and finished while replyDeliveryInFlightBySubagent was held;
+            // replay full completion settlement if the worker is already in a terminal state.
+            void this.replayDeferredTurnCompletionIfTerminal(deferredParentId, pending.subagentId)
+          }
+        }
+      }
+      this.answeringQuestionIds.delete(pending.questionId)
+    }
   }
 
   private clearReportedBlockedSigForChild(childSessionId: string): void {
@@ -1497,8 +2328,12 @@ export class SubagentMcpServer {
       return await fn()
     } finally {
       const next = (this.frozenSessions.get(sessionId) ?? 1) - 1
-      if (next <= 0) this.frozenSessions.delete(sessionId)
-      else this.frozenSessions.set(sessionId, next)
+      if (next <= 0) {
+        this.frozenSessions.delete(sessionId)
+        this.drainPendingClosureReeval(sessionId)
+      } else {
+        this.frozenSessions.set(sessionId, next)
+      }
     }
   }
 
@@ -1506,36 +2341,69 @@ export class SubagentMcpServer {
     return (this.frozenSessions.get(sessionId) ?? 0) > 0
   }
 
-  public getChildStateOverlay(childSessionId: string): SubagentChildOverlay {
+  public getChildStateOverlay(childSessionId: string, child?: LocalSession | null): SubagentChildOverlay {
     const reportDone = this.reportsBySubagentId.get(childSessionId)
     const qId = this.pendingParentQuestionIdBySubagent.get(childSessionId)
     const pendingQ = qId ? this.pendingParentQuestionsById.get(qId) : undefined
+    let pendingParentQuestion: PendingParentQuestionSummary | undefined = pendingQ
+      ? {
+          question_id: pendingQ.questionId,
+          question: pendingQ.question,
+          options: [...pendingQ.options],
+          created_at: pendingQ.createdAt
+        }
+      : undefined
+    if (!pendingParentQuestion) {
+      let resolvedChild = child
+      if (!resolvedChild && typeof this.engine.listBotSessionsSync === 'function') {
+        const spaceKeys = new Set<string>()
+        const known = this.spaceKeyBySessionId.get(childSessionId)
+        if (known) spaceKeys.add(known)
+        for (const sk of this.knownSpaceKeys) spaceKeys.add(sk)
+        if (spaceKeys.size === 0) spaceKeys.add('personal')
+        for (const sk of spaceKeys) {
+          try {
+            const match = this.engine.listBotSessionsSync(sk).find((s) => s.id === childSessionId)
+            if (match) {
+              resolvedChild = match
+              break
+            }
+          } catch {
+            // Best-effort sync scan
+          }
+        }
+      }
+      const persisted = resolvedChild?.subagentMeta?.pendingParentQuestion
+      if (persisted && !persisted.answeredAt) {
+        pendingParentQuestion = {
+          question_id: persisted.questionId,
+          question: persisted.question,
+          options: [...(persisted.options ?? [])],
+          created_at: persisted.createdAt
+        }
+      }
+    }
     const stopped = this.stoppedSubagentIds.has(childSessionId)
     return {
       ...(reportDone ? { reportDone } : {}),
-      ...(pendingQ
-        ? {
-            pendingParentQuestion: {
-              question_id: pendingQ.questionId,
-              question: pendingQ.question,
-              options: [...pendingQ.options],
-              created_at: pendingQ.createdAt
-            }
-          }
-        : {}),
+      ...(pendingParentQuestion ? { pendingParentQuestion } : {}),
       ...(stopped ? { stopped: true } : {})
     }
   }
 
   public notifyChildStopped(childSessionId: string): void {
+    const epoch = this.bumpWorkerResourceEpoch(childSessionId)
     this.stoppedSubagentIds.add(childSessionId)
     this.keepOpenSubagentIds.delete(childSessionId)
+    this.cancelAutoReleaseTimer(childSessionId)
     this.childStartupContext.delete(childSessionId)
+    this.updateStickyWorkerStatus(null, childSessionId, 'cancelled')
     this.clearReportedBlockedSigForChild(childSessionId)
     const cancelledParent = this.cancelPendingParentQuestion(childSessionId, 'stopped')
     this.stateVersion += 1
     this.notifyIdleWaiters(childSessionId)
     void this.wakeWaitersForChild(childSessionId, 'cancelled', cancelledParent)
+    void this.releaseStoppedWorker(childSessionId, epoch)
   }
 
   public isEmployeeWaiting(chatId: string): boolean {
@@ -1543,10 +2411,15 @@ export class SubagentMcpServer {
   }
 
   // Release the employee's blocking wait without stopping any of its workers.
-  public wakeEmployeeWait(chatId: string, correction?: string): void {
-    for (const waiter of this.waiters) {
-      if (waiter.callerSessionId === chatId) waiter.resolve('owner_correction', correction)
+  public wakeEmployeeWait(chatId: string, correction?: string): boolean {
+    let woke = false
+    for (const waiter of Array.from(this.waiters)) {
+      if (waiter.callerSessionId === chatId) {
+        woke = true
+        waiter.resolve('owner_correction', correction)
+      }
     }
+    return woke
   }
 
   public notifyParentAborted(parentSessionId: string): void {
@@ -1576,7 +2449,7 @@ export class SubagentMcpServer {
   private trackBotWorker(parentId: string, childId: string): void {
     let tracker = this.closureTrackersByParent.get(parentId)
     if (!tracker) {
-      tracker = { trackedChildIds: new Set(), generation: this.closureGenerationByParent.get(parentId) ?? 0 }
+      tracker = { trackedChildIds: new Set(), generation: this.getParentClosureGeneration(parentId) }
       this.closureTrackersByParent.set(parentId, tracker)
     }
     tracker.bot = true
@@ -1586,7 +2459,44 @@ export class SubagentMcpServer {
   public restoreBotWorkers(parentId: string, children: readonly LocalSession[]): void {
     for (const child of children) {
       if (child.sessionRole === 'subagent' && child.subagentMeta?.parentSessionId === parentId) {
+        const hydrated = this.hydratePersistedPendingQuestion(child)
+        if (hydrated) {
+          this.engine.mirrorChildSessionToParent(child.id, 'waiting_parent', {
+            statusOverride: 'waiting_parent',
+            messageOverride: clipText(hydrated.question, 300)
+          })
+        } else {
+          // After restart, live adapter processes from prior runs are gone; reconcile any
+          // settled 'reclaimable' or idle stopped workers to 'released' so closeEmployeeChat cannot deadlock.
+          const state = this.classifyWaitState(child)
+          const resState = child.subagentMeta.resourceState
+          const isSettledIdle =
+            child.status !== 'running' &&
+            child.status !== 'waiting_approval' &&
+            (child.queuedMessages?.length ?? 0) === 0 &&
+            TERMINAL_WAIT_STATES.has(state)
+          if (
+            isSettledIdle &&
+            !child.subagentMeta.keepOpen &&
+            (resState === 'reclaimable' ||
+              resState === 'active' ||
+              (state === 'cancelled' && resState !== 'released'))
+          ) {
+            this.workerResourceStateById.set(child.id, {
+              resourceState: 'released',
+              autoReleaseAt: null,
+              keepOpen: false
+            })
+            void this.engine
+              .updateSubagentResourceMeta?.(child.id, {
+                resourceState: 'released',
+                autoReleaseAt: null
+              })
+              .catch(() => undefined)
+          }
+        }
         this.trackBotWorker(parentId, child.id)
+        this.recordStickyWorker(parentId, child)
       }
     }
     void this.notifyParentTurnCompleted(parentId, children, true)
@@ -1596,6 +2506,7 @@ export class SubagentMcpServer {
   public handoverBotChat(previousId: string, homeId: string, children: readonly LocalSession[]): void {
     const moved = new Set(children.filter(child => child.subagentMeta?.parentSessionId === homeId).map(child => child.id))
     this.clearParentClosureState(previousId, { clearHistory: true })
+    this.stickyWorkersByParent.delete(previousId)
     for (const binding of this.bindingsByToken.values()) {
       if (binding.rootSessionId !== previousId ||
           (!moved.has(binding.sessionId) && !binding.ancestorIds.some(id => moved.has(id)))) continue
@@ -1606,6 +2517,16 @@ export class SubagentMcpServer {
       if (pending.parentSessionId !== previousId || !moved.has(pending.subagentId)) continue
       pending.parentSessionId = homeId
       this.wokenQuestionIds.delete(pending.questionId)
+      void this.engine
+        .setPendingParentQuestion?.(pending.subagentId, {
+          questionId: pending.questionId,
+          subagentId: pending.subagentId,
+          parentSessionId: homeId,
+          question: pending.question,
+          options: [...pending.options],
+          createdAt: pending.createdAt
+        })
+        .catch(() => undefined)
     }
     for (const id of moved) {
       const startup = this.childStartupContext.get(id)
@@ -1614,17 +2535,36 @@ export class SubagentMcpServer {
     this.restoreBotWorkers(homeId, children)
   }
 
+  public resetClosureBudget(parentSessionId: string): void {
+    this.closureWakeCountByParent.delete(parentSessionId)
+    this.closureBudgetExhaustedNotifiedParents.delete(parentSessionId)
+    this.clearClosureRetry(parentSessionId)
+  }
+
   public notifyParentTurnStarted(
     parentSessionId: string,
     options?: { resetClosureBudget?: boolean }
   ): void {
+    this.clearBotClosureCoalesceTimer(parentSessionId)
+    this.clearClosureRetry(parentSessionId)
+    this.closureReevalPendingParents.delete(parentSessionId)
     const generation = this.bumpParentClosureGeneration(parentSessionId)
     const tracker = this.closureTrackersByParent.get(parentSessionId)
     if (tracker?.bot) tracker.generation = generation
     else this.closureTrackersByParent.delete(parentSessionId)
     if (options?.resetClosureBudget) {
-      this.closureWakeCountByParent.delete(parentSessionId)
+      this.resetClosureBudget(parentSessionId)
     }
+  }
+
+  public notifyNonClosableTurnCompleted(parentSessionId: string): void {
+    const tracker = this.closureTrackersByParent.get(parentSessionId)
+    if (!tracker?.bot || tracker.trackedChildIds.size === 0) return
+    if (this.isFrozen(parentSessionId) || this.closureWakeInFlightParents.has(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    void this.recheckParentPendingWakes(parentSessionId)
   }
 
   public async notifyParentTurnCompleted(
@@ -1634,17 +2574,41 @@ export class SubagentMcpServer {
   ): Promise<void> {
     if (!bot && this.maxClosureWakesPerTurn <= 0) return
     if (this.isFrozen(parentSessionId) || this.engine.isQueuePaused?.(parentSessionId)) {
-      if (!bot) this.closureTrackersByParent.delete(parentSessionId)
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      if (bot) {
+        if (preloadedDirectChildren) {
+          for (const child of preloadedDirectChildren) {
+            if (child.sessionRole === 'subagent' && child.subagentMeta?.parentSessionId === parentSessionId) {
+              this.recordStickyWorker(parentSessionId, child)
+              if (ACTIVE_WAIT_STATES.has(this.classifyWaitState(child))) {
+                this.trackBotWorker(parentSessionId, child.id)
+              }
+            }
+          }
+        }
+        if (this.isFrozen(parentSessionId)) {
+          this.closureReevalPendingParents.add(parentSessionId)
+        }
+      } else {
+        this.closureTrackersByParent.delete(parentSessionId)
+      }
       return
     }
-    const capturedGen = this.closureGenerationByParent.get(parentSessionId) ?? 0
+    const capturedGen = this.getParentClosureGeneration(parentSessionId)
     const startVersion = this.stateVersion
     let children = preloadedDirectChildren
     if (!children) {
       const parent = await this.engine.getSession(parentSessionId).catch(() => null)
+      this.noteSessionSpaceKey(parent)
       if (!this.isParentSessionAutoWakeable(parent, parentSessionId)) return
       children = await this.engine.listSubagentSessions(parentSessionId).catch(() => [])
-      if ((this.closureGenerationByParent.get(parentSessionId) ?? 0) !== capturedGen) return
+      if (this.closureGenerationByParent.get(parentSessionId) !== capturedGen) return
+    }
+    for (const child of children) {
+      if (child.sessionRole === 'subagent' && child.subagentMeta?.parentSessionId === parentSessionId) {
+        this.hydratePersistedPendingQuestion(child)
+        this.recordStickyWorker(parentSessionId, child)
+      }
     }
     // Preloaded children are registered before the first await. A fast worker can already have
     // finished by the time the bot ends its dispatch turn, so retain its outstanding report.
@@ -1695,8 +2659,13 @@ export class SubagentMcpServer {
   ): void {
     this.stateVersion += 1
     if (eventType === 'turn_preparing' || eventType === 'turn_started') {
+      if (this.replyDeliveryInFlightBySubagent.has(childSessionId)) {
+        this.replyTurn2StartedBySubagent.add(childSessionId)
+      }
       this.stoppedSubagentIds.delete(childSessionId)
       this.clearReportedBlockedSigForChild(childSessionId)
+      this.markWorkerActiveResource(childSessionId)
+      this.updateStickyWorkerStatus(parentSessionId, childSessionId, 'running')
       if (eventType === 'turn_preparing') {
         this.reportsBySubagentId.delete(childSessionId)
       }
@@ -1704,20 +2673,26 @@ export class SubagentMcpServer {
     }
     if (eventType === 'approval_resolved' || eventType === 'ask_question_resolved') {
       this.clearReportedBlockedSigForChild(childSessionId)
+      this.updateStickyWorkerStatus(parentSessionId, childSessionId, 'running')
       // A worker may have ended its turn before its last native request was answered.
       if (this.closureTrackersByParent.get(parentSessionId)?.bot) void this.evaluateParentClosure(parentSessionId)
       return
     }
     if (eventType === 'turn_aborted') {
+      const epoch = this.bumpWorkerResourceEpoch(childSessionId)
       this.stoppedSubagentIds.add(childSessionId)
       this.keepOpenSubagentIds.delete(childSessionId)
+      this.cancelAutoReleaseTimer(childSessionId)
       this.childStartupContext.delete(childSessionId)
+      this.updateStickyWorkerStatus(parentSessionId, childSessionId, 'cancelled')
       this.clearReportedBlockedSigForChild(childSessionId)
       this.cancelPendingParentQuestion(childSessionId, 'aborted')
       this.notifyIdleWaiters(childSessionId)
-      void this.evaluateWaiters(parentSessionId, childSessionId, 'cancelled').finally(() => {
-        void this.evaluateParentClosure(parentSessionId)
-      })
+      void this.evaluateWaiters(parentSessionId, childSessionId, 'cancelled')
+        .then(() => this.evaluateParentClosure(parentSessionId))
+        .finally(() => {
+          void this.releaseStoppedWorker(childSessionId, epoch)
+        })
       return
     }
     if (eventType === 'turn_failed') {
@@ -1725,13 +2700,18 @@ export class SubagentMcpServer {
       this.childStartupContext.delete(childSessionId)
       if (startupCtx && !startupCtx.hadProgress) {
         this.recordEngineFailure(startupCtx.callerSessionId, startupCtx.engine)
+        this.removeStickyWorker(childSessionId, parentSessionId)
+      } else {
+        this.updateStickyWorkerStatus(parentSessionId, childSessionId, 'errored')
       }
       this.clearReportedBlockedSigForChild(childSessionId)
       this.cancelPendingParentQuestion(childSessionId, 'child_failed')
       this.notifyIdleWaiters(childSessionId)
-      void this.evaluateWaiters(parentSessionId, childSessionId, 'errored').finally(() => {
-        void this.evaluateParentClosure(parentSessionId)
-      })
+      void this.evaluateWaiters(parentSessionId, childSessionId, 'errored')
+        .then(() => this.evaluateParentClosure(parentSessionId))
+        .finally(() => {
+          void this.maybeArmWorkerAutoRelease(childSessionId)
+        })
       return
     }
     if (eventType === 'turn_completed') {
@@ -1740,40 +2720,92 @@ export class SubagentMcpServer {
       if (startupCtx) {
         this.resetEngineFailures(startupCtx.callerSessionId, startupCtx.engine)
       }
-      this.clearReportedBlockedSigForChild(childSessionId)
-      this.cancelPendingParentQuestion(childSessionId, 'child_completed')
-      this.notifyIdleWaiters(childSessionId)
-      const shouldKeepOpen = this.keepOpenSubagentIds.delete(childSessionId)
-      void this.evaluateWaiters(parentSessionId, childSessionId, 'completed')
-        .then(() => this.evaluateParentClosure(parentSessionId))
-        .finally(() => {
-          if (shouldKeepOpen) {
-            void this.engine.promoteSubagentSession?.(childSessionId).catch(() => undefined)
-          }
-        })
+      // If subagent_reply is currently delivering <iipark_parent_reply> to this worker,
+      // defer Turn-1 settlement/promotion so we never misclassify it as errored without report_done.
+      if (this.replyDeliveryInFlightBySubagent.has(childSessionId)) {
+        this.deferredTurnCompletedBySubagent.set(childSessionId, parentSessionId)
+        this.clearReportedBlockedSigForChild(childSessionId)
+        this.notifyIdleWaiters(childSessionId)
+        return
+      }
+      const openQId = this.pendingParentQuestionIdBySubagent.get(childSessionId)
+      const openPending = openQId ? this.pendingParentQuestionsById.get(openQId) : undefined
+      if (openPending && openPending.mode === 'async') {
+        // Worker legitimately ended its turn after calling async subagent_ask_parent.
+        // Preserve the pending question (do NOT cancel, do NOT mark errored, do NOT arm auto-release).
+        this.updateStickyWorkerStatus(parentSessionId, childSessionId, 'waiting_parent')
+        this.clearReportedBlockedSigForChild(childSessionId)
+        this.notifyIdleWaiters(childSessionId)
+        void this.evaluateWaiters(parentSessionId, childSessionId, 'waiting_parent')
+          .then(() => this.maybeWakeParentForQuestion(parentSessionId, openPending))
+          .then(() => this.evaluateParentClosure(parentSessionId))
+        return
+      }
+      if (openPending && openPending.mode === 'blocking') {
+        this.cancelPendingParentQuestion(childSessionId, 'child_completed')
+      }
+      this.finalizeChildTurnCompleted(parentSessionId, childSessionId)
       return
     }
     if (eventType === 'approval_requested') {
       this.notifyChildProgress(childSessionId)
+      this.updateStickyWorkerStatus(parentSessionId, childSessionId, 'waiting_approval')
       void this.evaluateWaiters(parentSessionId, childSessionId, 'waiting_human')
       return
     }
     if (eventType === 'ask_question_requested') {
       this.notifyChildProgress(childSessionId)
+      this.updateStickyWorkerStatus(parentSessionId, childSessionId, 'waiting_question')
       void this.evaluateWaiters(parentSessionId, childSessionId, 'waiting_human')
     }
   }
 
+  private finalizeChildTurnCompleted(parentSessionId: string, childSessionId: string): void {
+    const report = this.reportsBySubagentId.get(childSessionId)
+    this.updateStickyWorkerStatus(
+      parentSessionId,
+      childSessionId,
+      report?.outcome === 'failed' ? 'errored' : 'completed'
+    )
+    this.clearReportedBlockedSigForChild(childSessionId)
+    this.notifyIdleWaiters(childSessionId)
+    const shouldKeepOpen = this.keepOpenSubagentIds.delete(childSessionId)
+    void this.evaluateWaiters(parentSessionId, childSessionId, 'completed')
+      .then(() => this.evaluateParentClosure(parentSessionId))
+      .finally(() => {
+        if (shouldKeepOpen) {
+          void this.engine.promoteSubagentSession?.(childSessionId).catch(() => undefined)
+        } else {
+          void this.maybeArmWorkerAutoRelease(childSessionId)
+        }
+      })
+  }
+
+  private async replayDeferredTurnCompletionIfTerminal(
+    parentSessionId: string,
+    childSessionId: string
+  ): Promise<void> {
+    if (this.stopped) return
+    const child = await this.engine.getSession(childSessionId).catch(() => null)
+    if (!child || child.sessionRole !== 'subagent') return
+    if (!TERMINAL_WAIT_STATES.has(this.classifyWaitState(child))) return
+    this.finalizeChildTurnCompleted(parentSessionId, childSessionId)
+  }
+
   private cancelPendingParentQuestion(subagentId: string, reason: string): string | null {
     const qId = this.pendingParentQuestionIdBySubagent.get(subagentId)
-    if (!qId) return null
+    if (!qId) {
+      void this.engine.setPendingParentQuestion?.(subagentId, null).catch(() => undefined)
+      return null
+    }
     this.pendingParentQuestionIdBySubagent.delete(subagentId)
     this.wokenQuestionIds.delete(qId)
     const pending = this.pendingParentQuestionsById.get(qId)
-    if (!pending) return null
     this.pendingParentQuestionsById.delete(qId)
-    clearTimeout(pending.timer)
-    pending.resolve({ answered: false, reason })
+    void this.engine.setPendingParentQuestion?.(subagentId, null).catch(() => undefined)
+    if (!pending) return null
+    if (pending.timer) clearTimeout(pending.timer)
+    pending.resolve?.({ answered: false, reason })
     return pending.parentSessionId
   }
 
@@ -1798,22 +2830,519 @@ export class SubagentMcpServer {
     await this.evaluateParentClosure(parentId)
   }
 
+  private getParentClosureGeneration(parentSessionId: string): number {
+    const existing = this.closureGenerationByParent.get(parentSessionId)
+    if (existing !== undefined) return existing
+    const next = ++this.closureGenerationSeq
+    this.closureGenerationByParent.set(parentSessionId, next)
+    return next
+  }
+
   private bumpParentClosureGeneration(parentSessionId: string): number {
-    const next = (this.closureGenerationByParent.get(parentSessionId) ?? 0) + 1
+    const next = ++this.closureGenerationSeq
     this.closureGenerationByParent.set(parentSessionId, next)
     return next
   }
 
   private clearParentClosureState(
     parentSessionId: string,
-    options: { clearHistory: boolean }
+    options: { clearHistory: boolean; pruneGeneration?: boolean }
   ): void {
-    this.bumpParentClosureGeneration(parentSessionId)
+    this.clearBotClosureCoalesceTimer(parentSessionId)
+    this.clearClosureRetry(parentSessionId)
+    this.closureReevalPendingParents.delete(parentSessionId)
+    if (options.pruneGeneration) {
+      this.closureGenerationByParent.delete(parentSessionId)
+    } else {
+      this.bumpParentClosureGeneration(parentSessionId)
+    }
     this.closureTrackersByParent.delete(parentSessionId)
     if (options.clearHistory) {
       this.closureWakeCountByParent.delete(parentSessionId)
+      this.closureBudgetExhaustedNotifiedParents.delete(parentSessionId)
       this.notifiedSettlementSigByParent.delete(parentSessionId)
     }
+  }
+
+  private resolveMaxClosureWakesForTracker(tracker: ParentClosureTracker): number {
+    return tracker.bot ? this.botMaxClosureWakesPerTurn : this.maxClosureWakesPerTurn
+  }
+
+  private hasReachedClosureWakeCap(parentSessionId: string, tracker: ParentClosureTracker): boolean {
+    return (this.closureWakeCountByParent.get(parentSessionId) ?? 0) >= this.resolveMaxClosureWakesForTracker(tracker)
+  }
+
+  private canEmitBotBudgetEscalation(parentSessionId: string, tracker: ParentClosureTracker): boolean {
+    return (
+      Boolean(tracker.bot) &&
+      this.resolveMaxClosureWakesForTracker(tracker) > 0 &&
+      !this.closureBudgetExhaustedNotifiedParents.has(parentSessionId)
+    )
+  }
+
+  private clearBotClosureCoalesceTimer(parentSessionId: string): void {
+    const timer = this.botClosureCoalesceTimers.get(parentSessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.botClosureCoalesceTimers.delete(parentSessionId)
+    }
+  }
+
+  private clearClosureRetry(parentSessionId: string): void {
+    const timer = this.closureRetryTimers.get(parentSessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.closureRetryTimers.delete(parentSessionId)
+    }
+    this.closureRetryCountByParent.delete(parentSessionId)
+  }
+
+  private drainPendingClosureReeval(parentSessionId: string): void {
+    if (!this.closureReevalPendingParents.delete(parentSessionId)) return
+    if (this.isFrozen(parentSessionId) || this.closureWakeInFlightParents.has(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    queueMicrotask(() => {
+      void this.recheckParentPendingWakes(parentSessionId)
+    })
+  }
+
+  private async recheckParentPendingWakes(
+    parentSessionId: string,
+    options?: { flushBotCoalesce?: boolean }
+  ): Promise<void> {
+    const tracker = this.closureTrackersByParent.get(parentSessionId)
+    if (!tracker || tracker.trackedChildIds.size === 0) return
+    for (const childId of Array.from(tracker.trackedChildIds)) {
+      let qId = this.pendingParentQuestionIdBySubagent.get(childId)
+      let pending = qId ? this.pendingParentQuestionsById.get(qId) : undefined
+      if (!pending) {
+        const child = await this.engine.getSession(childId).catch(() => null)
+        if (child) {
+          pending = this.hydratePersistedPendingQuestion(child)
+          qId = pending?.questionId
+        }
+      }
+      if (pending && pending.parentSessionId === parentSessionId && !this.wokenQuestionIds.has(pending.questionId)) {
+        await this.maybeWakeParentForQuestion(parentSessionId, pending)
+        if (this.wokenQuestionIds.has(pending.questionId) || this.closureReevalPendingParents.has(parentSessionId)) {
+          return
+        }
+      }
+    }
+    await this.evaluateParentClosure(parentSessionId, options)
+  }
+
+  private async maybeScheduleClosureWakeRetry(
+    parentSessionId: string,
+    expectedTracker: ParentClosureTracker,
+    expectedGen: number,
+    options?: { allowBudgetEscalation?: boolean }
+  ): Promise<void> {
+    if (this.maxClosureWakeRetries <= 0) return
+    if (this.closureRetryTimers.has(parentSessionId)) return
+    const attempt = this.closureRetryCountByParent.get(parentSessionId) ?? 0
+    if (attempt >= this.maxClosureWakeRetries) return
+    const parent = await this.engine.getSession(parentSessionId).catch(() => null)
+    if (
+      !this.isParentEligibleForClosureWake(
+        parent,
+        parentSessionId,
+        expectedTracker,
+        expectedGen,
+        options?.allowBudgetEscalation
+      )
+    ) {
+      return
+    }
+    if (expectedTracker.trackedChildIds.size === 0) return
+    this.closureRetryCountByParent.set(parentSessionId, attempt + 1)
+    const timer = setTimeout(() => {
+      if (this.closureRetryTimers.get(parentSessionId) === timer) {
+        this.closureRetryTimers.delete(parentSessionId)
+      }
+      if (this.closureTrackersByParent.get(parentSessionId) !== expectedTracker) return
+      if (this.closureGenerationByParent.get(parentSessionId) !== expectedGen) return
+      void this.recheckParentPendingWakes(parentSessionId, { flushBotCoalesce: true })
+    }, this.closureRetryBackoffMs)
+    timer.unref?.()
+    this.closureRetryTimers.set(parentSessionId, timer)
+  }
+
+  private scheduleBotClosureCoalesce(
+    parentSessionId: string,
+    expectedTracker: ParentClosureTracker,
+    expectedGen: number
+  ): void {
+    if (this.botClosureCoalesceTimers.has(parentSessionId)) return
+    const timer = setTimeout(() => {
+      if (this.botClosureCoalesceTimers.get(parentSessionId) === timer) {
+        this.botClosureCoalesceTimers.delete(parentSessionId)
+      }
+      if (this.closureTrackersByParent.get(parentSessionId) !== expectedTracker) return
+      if (this.closureGenerationByParent.get(parentSessionId) !== expectedGen) return
+      void this.evaluateParentClosure(parentSessionId, { flushBotCoalesce: true })
+    }, this.botClosureCoalesceMs)
+    timer.unref?.()
+    this.botClosureCoalesceTimers.set(parentSessionId, timer)
+  }
+
+  private noteSessionSpaceKey(session: Pick<LocalSession, 'id' | 'spaceKey'> | null | undefined): void {
+    if (!session?.spaceKey) return
+    this.spaceKeyBySessionId.set(session.id, session.spaceKey)
+    this.knownSpaceKeys.add(session.spaceKey)
+  }
+
+  private formatStickyWorkspace(child: Pick<LocalSession, 'workspacePath' | 'worktreeBranch'>): string {
+    const rawPath = child.workspacePath?.replace(/[\r\n]+/g, ' ').trim()
+    const rawBranch = child.worktreeBranch?.replace(/[\r\n]+/g, ' ').trim()
+    if (rawPath && rawBranch) return `${rawPath} (branch ${rawBranch})`
+    if (rawPath) return rawPath
+    if (rawBranch) return rawBranch
+    return 'shared'
+  }
+
+  private resolveStickyWorktreePath(
+    child: Pick<LocalSession, 'worktreePath' | 'personalWorktree'>
+  ): string | null {
+    const raw = child.personalWorktree?.workspacePath ?? child.personalWorktree?.root ?? child.worktreePath
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+  }
+
+  private isStartupErroredWorker(session: LocalSession, status: SubagentWaitState): boolean {
+    if (status !== 'errored') return false
+    if (session.messages.length === 0) return true
+    return !session.messages.some((message) => message.role === 'assistant')
+  }
+
+  private recordStickyWorker(
+    parentSessionId: string,
+    child: LocalSession,
+    statusOverride?: SubagentWaitState
+  ): void {
+    if (child.sessionRole !== 'subagent') return
+    this.noteSessionSpaceKey(child)
+    const status = statusOverride ?? this.classifyWaitState(child)
+    if (this.isStartupErroredWorker(child, status)) {
+      this.removeStickyWorker(child.id, parentSessionId)
+      return
+    }
+    const rawTitle = (child.subagentMeta?.assignmentTitle || child.title || child.id)
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    const parsedUpdatedAt = Date.parse(child.updatedAt ?? '')
+    const updatedAt = Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : Date.now()
+    let map = this.stickyWorkersByParent.get(parentSessionId)
+    if (!map) {
+      map = new Map()
+      this.stickyWorkersByParent.set(parentSessionId, map)
+    }
+    map.set(child.id, {
+      subagentId: child.id,
+      parentSessionId,
+      spaceKey: child.spaceKey,
+      title: clipText(rawTitle || child.id, 80),
+      workspace: this.formatStickyWorkspace(child),
+      worktreePath: this.resolveStickyWorktreePath(child),
+      status,
+      updatedAt,
+      seq: ++this.stickyWorkerSeq
+    })
+  }
+
+  private updateStickyWorkerStatus(
+    parentSessionId: string | null | undefined,
+    childSessionId: string,
+    status: SubagentWaitState
+  ): void {
+    if (parentSessionId) {
+      const rec = this.stickyWorkersByParent.get(parentSessionId)?.get(childSessionId)
+      if (rec) {
+        rec.status = status
+        rec.updatedAt = Date.now()
+        rec.seq = ++this.stickyWorkerSeq
+      }
+      return
+    }
+    for (const map of this.stickyWorkersByParent.values()) {
+      const rec = map.get(childSessionId)
+      if (rec) {
+        rec.status = status
+        rec.updatedAt = Date.now()
+        rec.seq = ++this.stickyWorkerSeq
+      }
+    }
+  }
+
+  private removeStickyWorker(childSessionId: string, parentSessionId?: string): void {
+    if (parentSessionId) {
+      const map = this.stickyWorkersByParent.get(parentSessionId)
+      map?.delete(childSessionId)
+      if (map && map.size === 0) this.stickyWorkersByParent.delete(parentSessionId)
+      return
+    }
+    for (const [parentId, map] of this.stickyWorkersByParent.entries()) {
+      if (map.delete(childSessionId) && map.size === 0) {
+        this.stickyWorkersByParent.delete(parentId)
+      }
+    }
+  }
+
+  private collectStickyWorkerCandidates(
+    parentSessionId: string,
+    spaceKey?: string
+  ): {
+    candidates: Map<string, StickyWorkerRecord>
+    openItemWorkerIds: Set<string>
+    closedItemWorkerIds: Set<string>
+  } {
+    const explicitSpaceKey = spaceKey?.trim() || undefined
+    if (explicitSpaceKey) {
+      this.spaceKeyBySessionId.set(parentSessionId, explicitSpaceKey)
+      this.knownSpaceKeys.add(explicitSpaceKey)
+    }
+
+    const candidates = new Map<string, StickyWorkerRecord>()
+    const tracked = this.stickyWorkersByParent.get(parentSessionId)
+    if (tracked) {
+      for (const [id, rec] of tracked.entries()) {
+        let liveStatus = rec.status
+        if (this.pendingParentQuestionIdBySubagent.has(id)) {
+          liveStatus = 'waiting_parent'
+        } else if (this.stoppedSubagentIds.has(id) && ACTIVE_WAIT_STATES.has(liveStatus)) {
+          liveStatus = 'cancelled'
+        }
+        candidates.set(id, { ...rec, status: liveStatus })
+      }
+    }
+
+    const openItemWorkerIds = new Set<string>()
+    const closedItemWorkerIds = new Set<string>()
+    const recordWorkItems = (items: readonly EmployeeWorkItem[] | undefined) => {
+      if (!items?.length) return
+      for (const item of items) {
+        const closed =
+          item.status === 'cancelled' ||
+          (item.status === 'done' && Boolean(item.acceptedAt || item.archivedAt))
+        for (const workerId of item.workerIds ?? []) {
+          if (closed) closedItemWorkerIds.add(workerId)
+          else openItemWorkerIds.add(workerId)
+        }
+      }
+    }
+
+    const ingestChildSession = (session: LocalSession) => {
+      if (
+        session.sessionRole !== 'subagent' ||
+        session.subagentMeta?.parentSessionId !== parentSessionId
+      ) {
+        candidates.delete(session.id)
+        return
+      }
+      const status = this.classifyWaitState(session)
+      if (this.isStartupErroredWorker(session, status)) {
+        candidates.delete(session.id)
+        return
+      }
+      const worktreePath = this.resolveStickyWorktreePath(session)
+      const existing = candidates.get(session.id)
+      const rawTitle = (session.subagentMeta.assignmentTitle || session.title || session.id)
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const parsedUpdatedAt = Date.parse(session.updatedAt ?? '')
+      const updatedAt = Number.isFinite(parsedUpdatedAt)
+        ? parsedUpdatedAt
+        : existing?.updatedAt ?? 0
+      candidates.set(session.id, {
+        subagentId: session.id,
+        parentSessionId,
+        spaceKey: session.spaceKey,
+        title: clipText(rawTitle || session.id, 80),
+        workspace: this.formatStickyWorkspace(session),
+        worktreePath,
+        status,
+        updatedAt,
+        seq: existing?.seq ?? 0
+      })
+    }
+
+    const hasChildIndex = typeof this.engine.listChildSessionsSync === 'function'
+    if (hasChildIndex) {
+      const directChildren = this.engine.listChildSessionsSync!(parentSessionId)
+      const liveChildIds = new Set<string>()
+      for (const child of directChildren) {
+        liveChildIds.add(child.id)
+        ingestChildSession(child)
+      }
+      for (const trackedId of Array.from(candidates.keys())) {
+        if (!liveChildIds.has(trackedId) && !this.stickyWorkersByParent.get(parentSessionId)?.has(trackedId)) {
+          candidates.delete(trackedId)
+        }
+      }
+    }
+
+    if (typeof this.engine.listBotSessionsSync === 'function') {
+      const parentSpaceKey = explicitSpaceKey ?? this.spaceKeyBySessionId.get(parentSessionId)
+      const spaceKeys = parentSpaceKey
+        ? [parentSpaceKey]
+        : this.knownSpaceKeys.size > 0
+          ? Array.from(this.knownSpaceKeys)
+          : ['personal']
+      for (const candidateSpaceKey of spaceKeys) {
+        let sessions: LocalSession[]
+        try {
+          sessions = this.engine.listBotSessionsSync(candidateSpaceKey)
+        } catch {
+          continue
+        }
+        const parentSession = sessions.find((s) => s.id === parentSessionId)
+        const parentBotId = parentSession?.employeeChatBotId
+        if (parentSession) {
+          this.noteSessionSpaceKey(parentSession)
+          recordWorkItems(parentSession.workItems)
+        }
+        for (const session of sessions) {
+          if (session.id === parentSessionId) continue
+          if (parentBotId && session.employeeChatBotId === parentBotId) {
+            recordWorkItems(session.workItems)
+          }
+          if (!hasChildIndex) {
+            ingestChildSession(session)
+          } else if (
+            candidates.has(session.id) &&
+            (session.sessionRole !== 'subagent' ||
+              session.subagentMeta?.parentSessionId !== parentSessionId)
+          ) {
+            candidates.delete(session.id)
+          }
+        }
+      }
+    }
+
+    return { candidates, openItemWorkerIds, closedItemWorkerIds }
+  }
+
+  private renderStickyWorkerTurnNote(validCandidates: StickyWorkerRecord[]): string | null {
+    if (validCandidates.length === 0) return null
+
+    const rank = (status: SubagentWaitState): number => {
+      if (ACTIVE_WAIT_STATES.has(status)) return 3
+      if (status === 'completed') return 2
+      if (status === 'errored') return 1
+      return 0
+    }
+
+    validCandidates.sort((a, b) => {
+      const rankDiff = rank(b.status) - rank(a.status)
+      if (rankDiff !== 0) return rankDiff
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
+      return b.seq - a.seq
+    })
+
+    const formatEntry = (rec: StickyWorkerRecord): { title: string; workspace: string; summary: string } => {
+      const title = rec.title.replace(/[\r\n]+/g, ' ').replace(/"/g, "'").trim() || rec.subagentId
+      const workspace = rec.workspace.replace(/[\r\n]+/g, ' ').trim() || 'shared'
+      return {
+        title,
+        workspace,
+        summary: `"${title}" (subagent_id: ${rec.subagentId}, workspace: ${workspace}, status: ${rec.status})`
+      }
+    }
+
+    const best = validCandidates[0]!
+    const bestInfo = formatEntry(best)
+    if (validCandidates.length === 1) {
+      return `[IIPark: this conversation's primary worker is ${bestInfo.summary}. Send code follow-ups on this repo/task to it with subagent_send rather than starting a second worker; only start a new worker for an unrelated task, a different repo, or an explicit parallel/blind-review request.]`
+    }
+
+    const others = validCandidates.slice(1)
+    const seenWorkspaces = new Set([bestInfo.workspace])
+    const secondary: StickyWorkerRecord[] = []
+    for (const rec of others) {
+      if (secondary.length >= 2) break
+      const ws = rec.workspace.replace(/[\r\n]+/g, ' ').trim() || 'shared'
+      if (!seenWorkspaces.has(ws)) {
+        seenWorkspaces.add(ws)
+        secondary.push(rec)
+      }
+    }
+    for (const rec of others) {
+      if (secondary.length >= 2) break
+      if (!secondary.includes(rec)) secondary.push(rec)
+    }
+    const unlistedCount = others.length - secondary.length
+    const secondaryList = secondary.map((rec) => formatEntry(rec).summary).join('; ')
+    const extraHint =
+      unlistedCount > 0
+        ? ` (+${unlistedCount} other active/reusable worker${unlistedCount === 1 ? '' : 's'}; check subagent_list before spawning or routing)`
+        : ' (check subagent_list before spawning or routing)'
+    return `[IIPark: this conversation's primary worker is ${bestInfo.summary}; other reusable workers: ${secondaryList}${extraHint}. Send code follow-ups on a matching repo/task to its existing worker with subagent_send rather than starting a duplicate worker; only start a new worker for an unrelated task, a different repo, or an explicit parallel/blind-review request.]`
+  }
+
+  public async formatStickyWorkerTurnNoteAsync(
+    parentSessionId: string,
+    spaceKey?: string
+  ): Promise<string | null> {
+    if (!parentSessionId) return null
+    const { candidates, openItemWorkerIds, closedItemWorkerIds } = this.collectStickyWorkerCandidates(
+      parentSessionId,
+      spaceKey
+    )
+    const preFiltered: StickyWorkerRecord[] = []
+    const worktreePaths = new Set<string>()
+    for (const [id, rec] of candidates.entries()) {
+      if (!ACTIVE_WAIT_STATES.has(rec.status) && rec.status !== 'completed' && rec.status !== 'errored') {
+        continue
+      }
+      if (closedItemWorkerIds.has(id) && !openItemWorkerIds.has(id)) continue
+      preFiltered.push(rec)
+      if (rec.worktreePath) worktreePaths.add(rec.worktreePath)
+    }
+    if (preFiltered.length === 0) return null
+
+    const worktreeExists = new Map<string, boolean>()
+    if (worktreePaths.size > 0) {
+      await Promise.all(
+        Array.from(worktreePaths).map(async (wtPath) => {
+          const ok = await access(wtPath).then(() => true, () => false)
+          worktreeExists.set(wtPath, ok)
+        })
+      )
+    }
+
+    const validCandidates = preFiltered.filter(
+      (rec) => !rec.worktreePath || worktreeExists.get(rec.worktreePath) === true
+    )
+    return this.renderStickyWorkerTurnNote(validCandidates)
+  }
+
+  public formatStickyWorkerTurnNote(parentSessionId: string, spaceKey?: string): string | null {
+    if (!parentSessionId) return null
+    const { candidates, openItemWorkerIds, closedItemWorkerIds } = this.collectStickyWorkerCandidates(
+      parentSessionId,
+      spaceKey
+    )
+    const worktreeExists = new Map<string, boolean>()
+    const validCandidates: StickyWorkerRecord[] = []
+    for (const [id, rec] of candidates.entries()) {
+      if (!ACTIVE_WAIT_STATES.has(rec.status) && rec.status !== 'completed' && rec.status !== 'errored') {
+        continue
+      }
+      if (closedItemWorkerIds.has(id) && !openItemWorkerIds.has(id)) continue
+      if (rec.worktreePath) {
+        let ok = worktreeExists.get(rec.worktreePath)
+        if (ok === undefined) {
+          ok = existsSync(rec.worktreePath)
+          worktreeExists.set(rec.worktreePath, ok)
+        }
+        if (!ok) continue
+      }
+      validCandidates.push(rec)
+    }
+    return this.renderStickyWorkerTurnNote(validCandidates)
   }
 
   private isParentSessionAutoWakeable(
@@ -1834,12 +3363,15 @@ export class SubagentMcpServer {
     parent: LocalSession | null,
     parentSessionId: string,
     expectedTracker: ParentClosureTracker,
-    expectedGen: number
+    expectedGen: number,
+    allowBudgetEscalation = false
   ): parent is LocalSession {
     if (this.closureTrackersByParent.get(parentSessionId) !== expectedTracker) return false
-    if ((this.closureGenerationByParent.get(parentSessionId) ?? 0) !== expectedGen) return false
-    if (!expectedTracker.bot && (this.closureWakeCountByParent.get(parentSessionId) ?? 0) >= this.maxClosureWakesPerTurn) {
-      return false
+    if (this.closureGenerationByParent.get(parentSessionId) !== expectedGen) return false
+    if (this.hasReachedClosureWakeCap(parentSessionId, expectedTracker)) {
+      if (!allowBudgetEscalation || !this.canEmitBotBudgetEscalation(parentSessionId, expectedTracker)) {
+        return false
+      }
     }
     return this.isParentSessionAutoWakeable(parent, parentSessionId)
   }
@@ -1905,7 +3437,11 @@ export class SubagentMcpServer {
     }
   }
 
-  private buildSettlementWakePrompt(entries: SettlementChildSummary[], bot: boolean): string {
+  private buildSettlementWakePrompt(
+    entries: SettlementChildSummary[],
+    bot: boolean,
+    options?: { budgetExhausted?: boolean; maxWakes?: number }
+  ): string {
     const lines: string[] = [
       `<${SUBAGENT_SETTLEMENT_TAG}>`,
       'The following workers have reported back:',
@@ -1931,8 +3467,11 @@ export class SubagentMcpServer {
         }
         return detailLines.join('\n')
       }),
-      bot ? 'Check these results against their office_item completion criteria. Continue unresolved work with the original worker. Use office_item done only for verified deliverables, needs_you only for owner decisions. Do not repeat completed work or send an audience for progress.' :
-      `Integrate and report these settled results to the user. Do NOT re-run or duplicate work already completed by these subagents; only inspect details via \`${SUBAGENT_TOOL.read}\`/\`${SUBAGENT_TOOL.status}\` if needed or handle any failed/cancelled child.`,
+      bot
+        ? options?.budgetExhausted
+          ? `Automatic worker wake budget reached (${options.maxWakes ?? this.botMaxClosureWakesPerTurn} wakes in this owner turn). Further automatic worker wakes are paused until the owner replies. Report current status to the owner now or raise office_item needs_you if an owner decision is required, and inspect any remaining workers with subagent_list/subagent_status.`
+          : 'Check these results against their office_item completion criteria. Continue unresolved work with the original worker. Use office_item done only for verified deliverables, needs_you only for owner decisions. Do not repeat completed work or send an audience for progress.'
+        : `Integrate and report these settled results to the user. Do NOT re-run or duplicate work already completed by these subagents; only inspect details via \`${SUBAGENT_TOOL.read}\`/\`${SUBAGENT_TOOL.status}\` if needed or handle any failed/cancelled child.`,
       `</${SUBAGENT_SETTLEMENT_TAG}>`
     ]
     return lines.join('\n')
@@ -1945,6 +3484,8 @@ export class SubagentMcpServer {
     title: string
     question: string
     options: string[]
+    budgetExhausted?: boolean
+    maxWakes?: number
   }): string {
     const lines: string[] = [
       `<${SUBAGENT_QUESTION_TAG}>`,
@@ -1960,25 +3501,54 @@ export class SubagentMcpServer {
     }
     lines.push(
       input.bot
-        ? `If you can answer, call \`${SUBAGENT_TOOL.reply}({ question_id: ${JSON.stringify(input.questionId)}, answer: "..." })\` and end this turn. Worker reports arrive automatically. If only the owner can decide, use office_item set needs_you with asks and leave the worker question open.`
+        ? input.budgetExhausted
+          ? `Automatic worker wake budget reached (${input.maxWakes ?? this.botMaxClosureWakesPerTurn} wakes in this owner turn). Further automatic worker wakes are paused until the owner replies. Answer this question with \`${SUBAGENT_TOOL.reply}({ question_id: ${JSON.stringify(input.questionId)}, answer: "..." })\` if you can, and report current status to the owner or use office_item set needs_you with asks.`
+          : `If you can answer, call \`${SUBAGENT_TOOL.reply}({ question_id: ${JSON.stringify(input.questionId)}, answer: "..." })\` and end this turn. Worker reports arrive automatically. If only the owner can decide, use office_item set needs_you with asks and leave the worker question open.`
         : `Answer immediately by calling \`${SUBAGENT_TOOL.reply}({ question_id: ${JSON.stringify(input.questionId)}, answer: "..." })\`, then settle any remaining active subagents via \`${SUBAGENT_TOOL.wait}(mode: "all")\` before finishing.`
     )
     lines.push(`</${SUBAGENT_QUESTION_TAG}>`)
     return lines.join('\n')
   }
 
-  private async evaluateParentClosure(parentSessionId: string): Promise<void> {
+  private async evaluateParentClosure(
+    parentSessionId: string,
+    options?: { flushBotCoalesce?: boolean }
+  ): Promise<void> {
     const tracker = this.closureTrackersByParent.get(parentSessionId)
-    if (!tracker || tracker.trackedChildIds.size === 0) return
-    if (this.closureWakeInFlightParents.has(parentSessionId)) return
-    if (this.isFrozen(parentSessionId) || this.engine.isQueuePaused?.(parentSessionId)) return
-    if (!tracker.bot && (this.closureWakeCountByParent.get(parentSessionId) ?? 0) >= this.maxClosureWakesPerTurn) {
+    if (!tracker || tracker.trackedChildIds.size === 0) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      return
+    }
+    if (this.closureWakeInFlightParents.has(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    if (this.isFrozen(parentSessionId)) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    if (this.engine.isQueuePaused?.(parentSessionId)) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      return
+    }
+    const isBudgetEscalation = this.hasReachedClosureWakeCap(parentSessionId, tracker)
+    if (isBudgetEscalation && !this.canEmitBotBudgetEscalation(parentSessionId, tracker)) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
       return
     }
 
     const capturedGen = tracker.generation
     const parent = await this.engine.getSession(parentSessionId).catch(() => null)
-    if (!this.isParentEligibleForClosureWake(parent, parentSessionId, tracker, capturedGen)) return
+    if (this.isFrozen(parentSessionId)) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    if (!this.isParentEligibleForClosureWake(parent, parentSessionId, tracker, capturedGen, isBudgetEscalation)) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      return
+    }
 
     const trackedIds = Array.from(tracker.trackedChildIds)
     const childSessions = await Promise.all(
@@ -1990,6 +3560,7 @@ export class SubagentMcpServer {
     const sigsToRecord = new Map<string, string>()
     const prevNotifiedSigs = this.notifiedSettlementSigByParent.get(parentSessionId)
     let hasUnnotifiedSettlement = false
+    let hasActiveTrackedChild = false
 
     for (let i = 0; i < trackedIds.length; i++) {
       const childId = trackedIds[i]!
@@ -2020,7 +3591,10 @@ export class SubagentMcpServer {
       }
       const state = this.classifyWaitState(child)
       if (!TERMINAL_WAIT_STATES.has(state)) {
-        if (tracker.bot) continue
+        if (tracker.bot) {
+          if (state === 'running') hasActiveTrackedChild = true
+          continue
+        }
         return
       }
       const summary = await this.buildSettlementChildSummary(child, state, false)
@@ -2039,27 +3613,78 @@ export class SubagentMcpServer {
     }
 
     const freshParent = await this.engine.getSession(parentSessionId).catch(() => null)
-    if (!this.isParentEligibleForClosureWake(freshParent, parentSessionId, tracker, capturedGen)) {
+    if (this.isFrozen(parentSessionId)) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      this.closureReevalPendingParents.add(parentSessionId)
       return
     }
-    if (this.closureWakeInFlightParents.has(parentSessionId)) return
-    if (!hasUnnotifiedSettlement) {
+    if (this.closureWakeInFlightParents.has(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    const finalBudgetEscalation = this.hasReachedClosureWakeCap(parentSessionId, tracker)
+    if (
+      !this.isParentEligibleForClosureWake(
+        freshParent,
+        parentSessionId,
+        tracker,
+        capturedGen,
+        finalBudgetEscalation
+      )
+    ) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
+      return
+    }
+    const currentNotified = this.notifiedSettlementSigByParent.get(parentSessionId)
+    const stillUnnotified =
+      hasUnnotifiedSettlement &&
+      Array.from(sigsToRecord.entries()).some(
+        ([childId, sig]) =>
+          (!tracker.bot || tracker.trackedChildIds.has(childId)) &&
+          currentNotified?.get(childId) !== sig
+      )
+    if (!stillUnnotified) {
+      this.clearBotClosureCoalesceTimer(parentSessionId)
       if (!tracker.bot) this.closureTrackersByParent.delete(parentSessionId)
       return
     }
 
+    // Orca-style burst coalescing for bot parents: when sibling workers are still
+    // running, buffer settled reports briefly so burst completions share one parent wake.
+    if (
+      tracker.bot &&
+      hasActiveTrackedChild &&
+      this.botClosureCoalesceMs > 0 &&
+      !options?.flushBotCoalesce &&
+      !finalBudgetEscalation
+    ) {
+      this.scheduleBotClosureCoalesce(parentSessionId, tracker, capturedGen)
+      return
+    }
+
+    this.clearBotClosureCoalesceTimer(parentSessionId)
     this.closureWakeInFlightParents.add(parentSessionId)
     if (!tracker.bot) this.closureTrackersByParent.delete(parentSessionId)
     const prevCount = this.closureWakeCountByParent.get(parentSessionId) ?? 0
-    this.closureWakeCountByParent.set(parentSessionId, prevCount + 1)
+    if (finalBudgetEscalation) {
+      this.closureBudgetExhaustedNotifiedParents.add(parentSessionId)
+    } else {
+      this.closureWakeCountByParent.set(parentSessionId, prevCount + 1)
+    }
 
-    const prompt = this.buildSettlementWakePrompt(settledEntries, !!tracker.bot)
+    const prompt = this.buildSettlementWakePrompt(settledEntries, !!tracker.bot, {
+      budgetExhausted: finalBudgetEscalation,
+      maxWakes: this.resolveMaxClosureWakesForTracker(tracker)
+    })
+    let deliveredReports: Map<string, string> | null = null
+    let wakeFailed = false
     try {
       const result = await this.engine.sendMessage(parentSessionId, {
         text: prompt,
         automated: true
       })
       if (result.ok) {
+        this.clearClosureRetry(parentSessionId)
         let sigMap = this.notifiedSettlementSigByParent.get(parentSessionId)
         if (!sigMap) {
           sigMap = new Map()
@@ -2069,16 +3694,49 @@ export class SubagentMcpServer {
           sigMap.set(childId, sig)
           if (tracker.bot) tracker.trackedChildIds.delete(childId)
         }
-        for (const [id, reportedAt] of reports) {
-          await this.engine.markWorkerReportDelivered(id, parentSessionId, reportedAt)
+        deliveredReports = reports
+      } else {
+        wakeFailed = true
+        if (finalBudgetEscalation) {
+          this.closureBudgetExhaustedNotifiedParents.delete(parentSessionId)
+        } else {
+          this.closureWakeCountByParent.set(parentSessionId, prevCount)
         }
+      }
+    } catch {
+      wakeFailed = true
+      if (finalBudgetEscalation) {
+        this.closureBudgetExhaustedNotifiedParents.delete(parentSessionId)
       } else {
         this.closureWakeCountByParent.set(parentSessionId, prevCount)
       }
-    } catch {
-      this.closureWakeCountByParent.set(parentSessionId, prevCount)
     } finally {
       this.closureWakeInFlightParents.delete(parentSessionId)
+      if (wakeFailed) {
+        this.closureReevalPendingParents.delete(parentSessionId)
+      } else {
+        this.drainPendingClosureReeval(parentSessionId)
+      }
+    }
+
+    // Perform report delivery persistence outside the in-flight wake lock so concurrent
+    // sibling completions or fast NO_REPLY turns are never dropped while writing to disk.
+    if (deliveredReports && deliveredReports.size > 0) {
+      for (const [id, reportedAt] of deliveredReports) {
+        await this.engine.markWorkerReportDelivered(id, parentSessionId, reportedAt).catch(() => undefined)
+      }
+    }
+    if (wakeFailed) {
+      if (
+        !tracker.bot &&
+        !this.closureTrackersByParent.has(parentSessionId) &&
+        this.closureGenerationByParent.get(parentSessionId) === capturedGen
+      ) {
+        this.closureTrackersByParent.set(parentSessionId, tracker)
+      }
+      await this.maybeScheduleClosureWakeRetry(parentSessionId, tracker, capturedGen, {
+        allowBudgetEscalation: finalBudgetEscalation
+      })
     }
   }
 
@@ -2090,9 +3748,17 @@ export class SubagentMcpServer {
     if (this.wokenQuestionIds.has(pending.questionId)) return
     const tracker = this.closureTrackersByParent.get(parentSessionId)
     if (!tracker || !tracker.trackedChildIds.has(pending.subagentId)) return
-    if (this.closureWakeInFlightParents.has(parentSessionId)) return
-    if (this.isFrozen(parentSessionId) || this.engine.isQueuePaused?.(parentSessionId)) return
-    if (!tracker.bot && (this.closureWakeCountByParent.get(parentSessionId) ?? 0) >= this.maxClosureWakesPerTurn) {
+    if (this.closureWakeInFlightParents.has(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    if (this.isFrozen(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    if (this.engine.isQueuePaused?.(parentSessionId)) return
+    const isBudgetEscalation = this.hasReachedClosureWakeCap(parentSessionId, tracker)
+    if (isBudgetEscalation && !this.canEmitBotBudgetEscalation(parentSessionId, tracker)) {
       return
     }
 
@@ -2104,18 +3770,41 @@ export class SubagentMcpServer {
 
     if (this.pendingParentQuestionsById.get(pending.questionId) !== pending) return
     if (this.wokenQuestionIds.has(pending.questionId)) return
-    if (!this.isParentEligibleForClosureWake(parent, parentSessionId, tracker, capturedGen)) return
-    if (this.closureWakeInFlightParents.has(parentSessionId)) return
+    if (this.isFrozen(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    if (this.closureWakeInFlightParents.has(parentSessionId)) {
+      this.closureReevalPendingParents.add(parentSessionId)
+      return
+    }
+    const finalBudgetEscalation = this.hasReachedClosureWakeCap(parentSessionId, tracker)
+    if (
+      !this.isParentEligibleForClosureWake(
+        parent,
+        parentSessionId,
+        tracker,
+        capturedGen,
+        finalBudgetEscalation
+      )
+    ) {
+      return
+    }
     const hasActiveWaiter = Array.from(this.waiters).some(
       (w) => w.callerSessionId === parentSessionId && w.subagentIds.has(pending.subagentId)
     )
     if (hasActiveWaiter) return
 
+    this.clearBotClosureCoalesceTimer(parentSessionId)
     this.wokenQuestionIds.add(pending.questionId)
     this.closureWakeInFlightParents.add(parentSessionId)
     if (!tracker.bot) this.closureTrackersByParent.delete(parentSessionId)
     const prevCount = this.closureWakeCountByParent.get(parentSessionId) ?? 0
-    this.closureWakeCountByParent.set(parentSessionId, prevCount + 1)
+    if (finalBudgetEscalation) {
+      this.closureBudgetExhaustedNotifiedParents.add(parentSessionId)
+    } else {
+      this.closureWakeCountByParent.set(parentSessionId, prevCount + 1)
+    }
 
     const prompt = this.buildQuestionWakePrompt({
       bot: !!tracker.bot,
@@ -2123,33 +3812,66 @@ export class SubagentMcpServer {
       subagentId: pending.subagentId,
       title: child?.subagentMeta?.assignmentTitle ?? child?.title ?? pending.subagentId,
       question: pending.question,
-      options: pending.options
+      options: pending.options,
+      budgetExhausted: finalBudgetEscalation,
+      maxWakes: this.resolveMaxClosureWakesForTracker(tracker)
     })
+    let wakeFailed = false
     try {
       const result = await this.engine.sendMessage(parentSessionId, {
         text: prompt,
         automated: true
       })
-      if (!result.ok) {
+      if (result.ok) {
+        this.clearClosureRetry(parentSessionId)
+      } else {
+        wakeFailed = true
         this.wokenQuestionIds.delete(pending.questionId)
-        this.closureWakeCountByParent.set(parentSessionId, prevCount)
+        if (finalBudgetEscalation) {
+          this.closureBudgetExhaustedNotifiedParents.delete(parentSessionId)
+        } else {
+          this.closureWakeCountByParent.set(parentSessionId, prevCount)
+        }
       }
     } catch {
+      wakeFailed = true
       this.wokenQuestionIds.delete(pending.questionId)
-      this.closureWakeCountByParent.set(parentSessionId, prevCount)
+      if (finalBudgetEscalation) {
+        this.closureBudgetExhaustedNotifiedParents.delete(parentSessionId)
+      } else {
+        this.closureWakeCountByParent.set(parentSessionId, prevCount)
+      }
     } finally {
       this.closureWakeInFlightParents.delete(parentSessionId)
+      if (wakeFailed) {
+        this.closureReevalPendingParents.delete(parentSessionId)
+      } else {
+        this.drainPendingClosureReeval(parentSessionId)
+      }
+    }
+
+    if (wakeFailed) {
+      if (
+        !tracker.bot &&
+        !this.closureTrackersByParent.has(parentSessionId) &&
+        this.closureGenerationByParent.get(parentSessionId) === capturedGen
+      ) {
+        this.closureTrackersByParent.set(parentSessionId, tracker)
+      }
+      await this.maybeScheduleClosureWakeRetry(parentSessionId, tracker, capturedGen, {
+        allowBudgetEscalation: finalBudgetEscalation
+      })
     }
   }
 
   private async evaluateWaiters(
-    parentSessionId: string,
+    _parentSessionId: string,
     changedChildId: string,
     trigger: string
   ): Promise<void> {
-    const candidates = Array.from(this.waiters).filter(
-      (w) => w.callerSessionId === parentSessionId && w.subagentIds.has(changedChildId)
-    )
+    // Every registered waiter has already verified child ownership upfront via requireOwnedChild
+    // (including cross-chat Bot ownership), so match by changedChildId directly.
+    const candidates = Array.from(this.waiters).filter((w) => w.subagentIds.has(changedChildId))
     if (candidates.length === 0) return
 
     for (const waiter of candidates) {
@@ -2181,7 +3903,7 @@ export class SubagentMcpServer {
   }
 
   private classifyWaitState(child: LocalSession): SubagentWaitState {
-    if (this.pendingParentQuestionIdBySubagent.has(child.id)) {
+    if (this.hasPendingParentQuestion(child)) {
       return 'waiting_parent'
     }
     const pendingApprovals = collectPendingApprovals(child)
@@ -2396,6 +4118,18 @@ export class SubagentMcpServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // MCP 2025-03-26 Streamable HTTP DNS-rebinding & cross-origin protection:
+    // require exact localhost Host binding and forbid browser Origin headers.
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.trim() : ''
+    if (!this.expectedHost || hostHeader !== this.expectedHost || req.headers.origin !== undefined) {
+      this.writeJson(res, 403, {
+        ok: false,
+        code: 'forbidden',
+        error: 'Forbidden Host or Origin header.'
+      })
+      return
+    }
+
     const method = (req.method || 'GET').toUpperCase()
     let pathname = '/'
     try {
@@ -2500,6 +4234,17 @@ export class SubagentMcpServer {
           })
           return
         }
+        if (payload.length > MAX_JSON_RPC_BATCH_SIZE) {
+          this.writeJson(res, 400, {
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32600,
+              message: `Invalid Request: batch size exceeds maximum of ${MAX_JSON_RPC_BATCH_SIZE}.`
+            }
+          })
+          return
+        }
         const responses: JsonRpcResponse[] = []
         for (const item of payload) {
           const outcome = await this.processRpc(
@@ -2560,6 +4305,7 @@ export class SubagentMcpServer {
     }
     const caller = !binding.officeTurnTools && binding.depth === 0 && (method === 'initialize' || method === 'tools/list')
       ? await this.engine.getSession(binding.sessionId) : null
+    this.noteSessionSpaceKey(caller)
     const employeeChat = caller?.employeeChatBotId
     if (method === 'initialize') {
       const createdSessionId = randomUUID()
@@ -2697,6 +4443,13 @@ export class SubagentMcpServer {
     throw new Error('Unknown Bot tool.')
   }
 
+  private wrapOfficeResult(value: unknown): ToolOutcome {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return { data: value as Record<string, unknown> }
+    }
+    return { data: { ok: true, result: value } }
+  }
+
   private async executeTool(
     binding: SubagentTokenBinding,
     toolName: string,
@@ -2731,12 +4484,67 @@ export class SubagentMcpServer {
           return this.handleSpawn(binding, args, this.workerDefault(caller))
         }
         if (toolName === OFFICE_TOOLS.item) {
-          return { data: await this.engine.employeeItem(caller.id, args) }
+          return this.wrapOfficeResult(await this.engine.employeeItem(caller.id, args))
+        }
+        if (toolName === OFFICE_TOOLS.watchPr) {
+          if (!this.engine.employeeWatchPr) throw new Error('PR watch is unavailable.')
+          return this.wrapOfficeResult(await this.engine.employeeWatchPr(caller.id, args))
+        }
+        if (toolName === OFFICE_TOOLS.lookAround) {
+          if (!this.engine.employeeLookAround) throw new Error('Look-around is unavailable.')
+          return this.wrapOfficeResult(await this.engine.employeeLookAround(caller.id, args))
+        }
+        if (toolName === OFFICE_TOOLS.colleagues) {
+          if (!this.engine.employeeColleagues) throw new Error('Colleague directory is unavailable.')
+          return this.wrapOfficeResult(await this.engine.employeeColleagues(caller.id))
+        }
+        if (toolName === OFFICE_TOOLS.readTopic) {
+          if (!this.onReadTopicMemory || !caller.spaceKey) {
+            throw new Error('Topic memory reader is unavailable.')
+          }
+          const { topic } = readTopicSchema.parse(args)
+          const allowedProjectIds = mountProjectIds(projectMounts(caller))
+          const content = await this.onReadTopicMemory(
+            caller.spaceKey,
+            caller.employeeChatBotId,
+            topic,
+            allowedProjectIds
+          )
+          return {
+            data: {
+              ok: true,
+              topic,
+              exists: content.length > 0,
+              content
+            }
+          }
         }
         if (isOwnerFeedbackTool(toolName)) {
           if (!this.onOwnerFeedback || !caller.spaceKey) throw new Error('员工会话已不可用。')
-          const input = readOwnerFeedback(caller, toolName, args)
-          return { data: await this.onOwnerFeedback(caller.spaceKey, caller.employeeChatBotId, input) }
+          const input = readOwnerFeedback(
+            caller,
+            toolName,
+            args,
+            this.listProjects?.(caller.spaceKey) ?? []
+          )
+          const data = await this.onOwnerFeedback(caller.spaceKey, caller.employeeChatBotId, input)
+          if (data?.status === 'skipped') {
+            const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason.trim() : 'unknown'
+            const detail = typeof data.detail === 'string' && data.detail.trim() ? data.detail.trim() : undefined
+            return {
+              data: {
+                ...data,
+                ok: data.ok ?? true,
+                status: 'skipped',
+                reason,
+                ...(detail ? { detail } : {}),
+                message: detail
+                  ? `Not saved (status=skipped, reason=${reason}): ${detail}`
+                  : `Not saved (status=skipped, reason=${reason}).`
+              }
+            }
+          }
+          return { data }
         }
         if (toolName === OFFICE_TOOLS.models || toolName === OFFICE_TOOLS.history) {
           return this.officeTool(caller, toolName, args)
@@ -2772,6 +4580,8 @@ export class SubagentMcpServer {
         return this.handleApproveOnce(binding, args)
       case 'subagent_keep_open':
         return this.handleKeepOpen(binding, args)
+      case 'subagent_release':
+        return this.handleRelease(binding, args)
       default:
         return {
           isError: true,
@@ -2800,9 +4610,45 @@ export class SubagentMcpServer {
     return provider?.authStatus ?? 'unknown'
   }
 
+  private async isOwnedByCaller(
+    binding: SubagentTokenBinding,
+    child: LocalSession | null
+  ): Promise<{ owned: boolean; caller: LocalSession | null }> {
+    if (!child || child.sessionRole !== 'subagent' || !child.subagentMeta?.parentSessionId) {
+      return { owned: false, caller: null }
+    }
+    if (child.subagentMeta.parentSessionId === binding.sessionId) {
+      return { owned: true, caller: null }
+    }
+    // Cross-chat Bot worker ownership symmetry: a standalone Bot root session may access
+    // workers belonging to another standalone chat of the same (spaceKey, employeeChatBotId),
+    // subject to cross-chat permission & mount non-escalation guards.
+    // Non-bot root sessions, group/requirement chats, and nested subagents keep strict ownership.
+    if (binding.depth === 0) {
+      const caller = await this.engine.getSession(binding.sessionId).catch(() => null)
+      this.noteSessionSpaceKey(caller)
+      if (this.isEligibleBotChat(caller) && child.spaceKey === caller.spaceKey) {
+        if (this.botWorkers(caller).has(child.id)) {
+          return { owned: true, caller }
+        }
+        const owningParent = await this.engine.getSession(child.subagentMeta.parentSessionId).catch(() => null)
+        if (
+          this.isEligibleBotChat(owningParent) &&
+          owningParent.spaceKey === caller.spaceKey &&
+          owningParent.employeeChatBotId === caller.employeeChatBotId
+        ) {
+          return { owned: true, caller }
+        }
+      }
+      return { owned: false, caller }
+    }
+    return { owned: false, caller: null }
+  }
+
   private async requireOwnedChild(
     binding: SubagentTokenBinding,
-    subagentId: string
+    subagentId: string,
+    crossChatAccess?: 'mutate' | 'read'
   ): Promise<{ child: LocalSession } | { error: ToolOutcome }> {
     if (!subagentId) {
       return {
@@ -2825,7 +4671,8 @@ export class SubagentMcpServer {
       }
     }
     const child = await this.engine.getSession(subagentId)
-    if (!child || child.sessionRole !== 'subagent' || child.subagentMeta?.parentSessionId !== binding.sessionId) {
+    const ownership = await this.isOwnedByCaller(binding, child)
+    if (!child || !ownership.owned) {
       return {
         error: {
           isError: true,
@@ -2837,6 +4684,19 @@ export class SubagentMcpServer {
         }
       }
     }
+    if (crossChatAccess && child.subagentMeta?.parentSessionId !== binding.sessionId) {
+      const caller = ownership.caller ?? (await this.engine.getSession(binding.sessionId).catch(() => null))
+      if (!caller) {
+        return {
+          error: {
+            isError: true,
+            data: { ok: false, code: 'forbidden', error: 'Unable to verify cross-chat permissions.' }
+          }
+        }
+      }
+      const denied = this.assertCrossChatWorkerAccess(caller, child, crossChatAccess)
+      if (denied) return { error: denied }
+    }
     return { child }
   }
 
@@ -2844,7 +4704,8 @@ export class SubagentMcpServer {
     const status = this.classifyWaitState(child)
     const pendingApprovals = collectPendingApprovals(child)
     const pendingQuestions = collectPendingQuestions(child)
-    const overlay = this.getChildStateOverlay(child.id)
+    const pendingParentQuestion = this.getEffectivePendingParentQuestion(child) ?? null
+    const resource = this.resolveWorkerResourceState(child)
     return {
       subagent_id: child.id,
       session_id: child.id,
@@ -2856,9 +4717,13 @@ export class SubagentMcpServer {
       project_id: child.projectId ?? null,
       status,
       turn_state: child.status,
+      resource_state: resource.resourceState,
+      auto_release_at: resource.autoReleaseAt,
+      keep_open: resource.keepOpen,
       has_pending_approval: pendingApprovals.length > 0,
-      has_pending_question: pendingQuestions.length > 0,
-      pending_parent_question: overlay.pendingParentQuestion ?? null,
+      has_pending_question: pendingQuestions.length > 0 || pendingParentQuestion !== null,
+      pending_question: pendingParentQuestion,
+      pending_parent_question: pendingParentQuestion,
       worktree_branch: child.worktreeBranch ?? null,
       workspace_path: child.workspacePath ?? null,
       isolation: child.subagentMeta?.isolation ?? 'shared',
@@ -2873,7 +4738,8 @@ export class SubagentMcpServer {
     const status = this.classifyWaitState(child)
     const pendingApprovals = collectPendingApprovals(child)
     const pendingQuestions = collectPendingQuestions(child)
-    const overlay = this.getChildStateOverlay(child.id)
+    const pendingParentQuestion = this.getEffectivePendingParentQuestion(child) ?? null
+    const resource = this.resolveWorkerResourceState(child)
     const effectiveReport = this.resolveReportDone(child)
 
     let worktreeSummary: Record<string, unknown> | null = null
@@ -2906,6 +4772,9 @@ export class SubagentMcpServer {
       project_id: child.projectId ?? null,
       status,
       turn_state: child.status,
+      resource_state: resource.resourceState,
+      auto_release_at: resource.autoReleaseAt,
+      keep_open: resource.keepOpen,
       error: child.lastError ?? (effectiveReport?.outcome === 'failed' ? effectiveReport.summary : null),
       isolation: child.subagentMeta?.isolation ?? 'shared',
       workspace_path: child.workspacePath ?? null,
@@ -2913,7 +4782,8 @@ export class SubagentMcpServer {
       worktree: worktreeSummary,
       pending_approvals: pendingApprovals,
       pending_questions: pendingQuestions,
-      pending_parent_question: overlay.pendingParentQuestion ?? null,
+      pending_question: pendingParentQuestion,
+      pending_parent_question: pendingParentQuestion,
       latest_summary: effectiveReport?.summary ?? extractLatestAssistantSummary(child),
       report_done: effectiveReport ?? null,
       message_count: child.messages.length,
@@ -3113,19 +4983,30 @@ export class SubagentMcpServer {
     return matched ? { ...matched, mainWorktreePath } : null
   }
 
+  private listMountedProjects(callerSession: LocalSession): Array<Project & { folderPath: string }> {
+    const mountedIds = new Set(projectMounts(callerSession).map((m) => m.projectId))
+    if (mountedIds.size === 0) return []
+    return (this.listProjects?.(callerSession.spaceKey) ?? []).filter(
+      (p): p is Project & { folderPath: string } =>
+        mountedIds.has(p.id) &&
+        !p.archived &&
+        typeof p.folderPath === 'string' &&
+        p.folderPath.trim().length > 0
+    )
+  }
+
   private resolveTargetProject(
     callerSession: LocalSession,
     rawProjectId: string
   ): { project: Project } | { error: ToolOutcome } {
-    const activeProjects = (this.listProjects?.(callerSession.spaceKey) ?? []).filter(
-      (p): p is Project & { folderPath: string } =>
-        !p.archived && typeof p.folderPath === 'string' && p.folderPath.trim().length > 0
-    )
-    const exactId = activeProjects.find((p) => p.id === rawProjectId)
+    // Strictly scope target project resolution to projects explicitly mounted on callerSession.
+    // Never expose or authorize unmounted space projects.
+    const mountedProjects = this.listMountedProjects(callerSession)
+    const exactId = mountedProjects.find((p) => p.id === rawProjectId)
     if (exactId) return { project: exactId }
 
     const needle = rawProjectId.trim().toLowerCase()
-    const byName = activeProjects.filter((p) => p.name.trim().toLowerCase() === needle)
+    const byName = mountedProjects.filter((p) => p.name.trim().toLowerCase() === needle)
     if (byName.length === 1) return { project: byName[0]! }
 
     return {
@@ -3136,12 +5017,11 @@ export class SubagentMcpServer {
           code: 'project_not_found',
           error:
             byName.length > 1
-              ? `Ambiguous project_id "${rawProjectId}" matched multiple IIPark projects. Pass an exact project ID from available_projects.`
-              : `Unknown or archived IIPark project "${rawProjectId}". Pass a registered project ID or workspace_path.`,
-          available_projects: activeProjects.slice(0, 30).map((p) => ({
+              ? `Ambiguous project_id "${rawProjectId}" matched multiple mounted projects. Pass an exact project ID from available_projects.`
+              : `Project "${rawProjectId}" is not mounted on this session or is archived.`,
+          available_projects: mountedProjects.slice(0, 30).map((p) => ({
             id: p.id,
-            name: p.name,
-            folder_path: p.folderPath
+            name: p.name
           }))
         }
       }
@@ -3247,10 +5127,7 @@ export class SubagentMcpServer {
       }
     }
 
-    const activeProjects = (this.listProjects?.(callerSession.spaceKey) ?? []).filter(
-      (p): p is Project & { folderPath: string } =>
-        !p.archived && typeof p.folderPath === 'string' && p.folderPath.trim().length > 0
-    )
+    const mountedProjects = this.listMountedProjects(callerSession)
     const candidateRoots: string[] = []
     const gitProbeRoots: string[] = []
     const addRoot = (dir: string | null | undefined, probeGit = false) => {
@@ -3271,7 +5148,7 @@ export class SubagentMcpServer {
       addRoot(mount.workspacePath, true)
       addRoot(mount.worktreePath, true)
     }
-    for (const proj of activeProjects) {
+    for (const proj of mountedProjects) {
       addRoot(proj.folderPath)
     }
 
@@ -3300,7 +5177,7 @@ export class SubagentMcpServer {
       target === root || target.startsWith(root + path.sep)
 
     const canonicalProjects: Array<{ project: Project; canonicalPath: string }> = []
-    for (const proj of activeProjects) {
+    for (const proj of mountedProjects) {
       const canonicalPath = await realpath(proj.folderPath).catch(() => null)
       if (canonicalPath && canonicalPath !== path.parse(canonicalPath).root) {
         canonicalProjects.push({ project: proj, canonicalPath })
@@ -3593,6 +5470,7 @@ export class SubagentMcpServer {
     const baseBranch = optionalString(args, 'base_branch')
     const copyChanges = optionalBoolean(args, 'copy_changes') ?? true
     const keepOpen = optionalBoolean(args, 'keep_open') ?? false
+    const needsBrowser = optionalBoolean(args, 'needs_browser') === true
 
     if (!rawEngine || !isAgentKind(rawEngine)) {
       return {
@@ -3870,16 +5748,145 @@ export class SubagentMcpServer {
         resolvedWorktreeBranch = target.worktreeBranch
         resolvedProjectId = target.projectId ?? targetProject?.id ?? callerSession.projectId
       }
-      const primaryAccess = projectMounts(callerSession).find(m => m.projectId === resolvedProjectId)?.access
-      const preferIsolation = callerSession.employeeChatBotId && !explicitWorkspace &&
-        primaryAccess !== 'read' && resolvedWorkspacePath
+      const callerMounts = projectMounts(callerSession)
+      const matchedMount = resolvedProjectId
+        ? callerMounts.find((m) => m.projectId === resolvedProjectId)
+        : undefined
+      // Fail closed: never allow spawning against a project not explicitly mounted on callerSession.
+      if (resolvedProjectId && !matchedMount) {
+        return {
+          isError: true,
+          data: {
+            ok: false,
+            code: 'project_not_mounted',
+            error: `Project "${resolvedProjectId}" is not mounted on the caller session.`
+          }
+        }
+      }
+      // Fail closed on read-only callers: preserve 'read' access whenever mount or caller is read-only
+      // and downgrade stored session permissionMode to 'ask' (engine clamps runtime turns to 'plan' + 'read-only').
+      const primaryAccess = matchedMount?.access ?? callerSession.primaryAccess
+      const effectivePermissionMode =
+        primaryAccess === 'read' ? 'ask' : callerSession.permissionMode
+      if (primaryAccess === 'read' && rawWorkspace === 'worktree') {
+        return {
+          isError: true,
+          data: {
+            ok: false,
+            code: 'read_only_workspace',
+            error: 'Read-only project mounts cannot spawn writable worktree subagents. Retry with workspace: "shared".'
+          }
+        }
+      }
+      // Default Bot spawns on writable Git repos to isolated 'worktree' (matching Orca & SKILL.md),
+      // ONLY when the source checkout is the registered project's primary root folder (so sessionRoots
+      // never rejects sourcePath !== primary for subdirectories or existing worktrees).
+      const spaceProjects = this.listProjects?.(callerSession.spaceKey) ?? []
+      const resolvedProject = resolvedProjectId
+        ? spaceProjects.find((p) => p.id === resolvedProjectId && !p.archived)
+        : undefined
       const worktreeSourcePath = hasExplicitTarget ? resolvedWorkspacePath : callerSession.workspacePath
       const worktreeSourceBranch = resolvedWorktreePath === worktreeSourcePath ? resolvedWorktreeBranch : null
-      const hasCommit = (preferIsolation || rawWorkspace === 'worktree') && worktreeSourcePath &&
-        await runGit(worktreeSourcePath, ['rev-parse', '--verify', 'HEAD^{commit}'], 10_000)
+      const isPrimaryProjectRoot = Boolean(
+        resolvedProjectId &&
+          worktreeSourcePath &&
+          (!resolvedProject?.folderPath ||
+            normalizePhysicalPath(worktreeSourcePath) === normalizePhysicalPath(resolvedProject.folderPath))
+      )
+      const preferDefaultBotWorktree = Boolean(
+        callerSession.employeeChatBotId &&
+          !explicitWorkspace &&
+          primaryAccess !== 'read' &&
+          resolvedWorkspacePath &&
+          isPrimaryProjectRoot
+      )
+      const hasCommit =
+        (preferDefaultBotWorktree || rawWorkspace === 'worktree') &&
+        Boolean(worktreeSourcePath) &&
+        (await runGit(worktreeSourcePath!, ['rev-parse', '--verify', 'HEAD^{commit}'], 10_000)
           .then(() => true)
-          .catch(() => false)
-      if (preferIsolation && hasCommit) rawWorkspace = 'worktree'
+          .catch(() => false))
+      if (preferDefaultBotWorktree) {
+        if (hasCommit && this.personalWorktrees) {
+          rawWorkspace = 'worktree'
+        } else {
+          rawWorkspace = 'existing'
+        }
+      } else if (
+        callerSession.employeeChatBotId &&
+        !explicitWorkspace &&
+        primaryAccess !== 'read' &&
+        resolvedWorkspacePath &&
+        !isPrimaryProjectRoot
+      ) {
+        // Non-root subdirectory or worktree-hosted Bot chat: safely use 'existing' instead of failing sessionRoots.
+        rawWorkspace = 'existing'
+      }
+
+      // Compute inherited additional mounts BEFORE creating any worktree so mixed read/write
+      // isolation incompatibilities fail fast without creating worktrees or tripping the circuit breaker.
+      const shouldInheritAdditionalMounts =
+        !hasExplicitTarget &&
+        (rawWorkspace === 'shared' || rawWorkspace === 'existing' || rawWorkspace === 'worktree')
+      const inheritedAdditionalProjects =
+        shouldInheritAdditionalMounts && callerSession.additionalProjects?.length
+          ? callerSession.additionalProjects
+              .filter((m) => !resolvedProjectId || m.projectId !== resolvedProjectId)
+              .map((m) => ({
+                ...m,
+                ...(primaryAccess === 'read' && !m.access ? { access: 'read' as const } : {})
+              }))
+          : undefined
+      if (inheritedAdditionalProjects?.length) {
+        const primaryIsReadOnly = primaryAccess === 'read'
+        const projectFolderById = new Map(
+          spaceProjects.filter((p) => !p.archived).map((p) => [p.id, p.folderPath])
+        )
+        const extraMounts = inheritedAdditionalProjects.flatMap((m) => {
+          const folder = m.workspacePath ?? projectFolderById.get(m.projectId)
+          return folder ? [{ path: folder, access: m.access }] : []
+        })
+        const readOnlyExtraRoots = extraMounts.filter((m) => m.access === 'read').map((m) => m.path)
+        const readOnlyRoots = [
+          ...(primaryIsReadOnly && resolvedWorkspacePath ? [resolvedWorkspacePath] : []),
+          ...readOnlyExtraRoots
+        ]
+        const writableExtraRoots = extraMounts
+          .filter((m) => m.access !== 'read' && !readOnlyRoots.some((ro) => pathsOverlap(ro, m.path)))
+          .map((m) => m.path)
+        const writableCandidates = [
+          ...(!primaryIsReadOnly && resolvedWorkspacePath ? [resolvedWorkspacePath] : []),
+          ...writableExtraRoots
+        ]
+        if (readOnlyRoots.length > 0 && writableCandidates.length > 0) {
+          if (hasReadWriteOverlap(writableCandidates, readOnlyRoots)) {
+            return {
+              isError: true,
+              data: {
+                ok: false,
+                code: 'mount_overlap',
+                error:
+                  'Cannot spawn worker because read-only and writable project mounts overlap. Pass an explicit project_id to target a single project.'
+              }
+            }
+          }
+          if (
+            this.engine.supportsReadOnlyAdditionalDirectories &&
+            !this.engine.supportsReadOnlyAdditionalDirectories(engineKind)
+          ) {
+            return {
+              isError: true,
+              data: {
+                ok: false,
+                code: 'read_only_mount_isolation_unsupported',
+                engine: engineKind,
+                error: `Engine "${engineKind}" cannot isolate mixed read-only and writable project mounts. Pass an explicit project_id to target a single project, or spawn on an engine that supports read-only additional directories.`
+              }
+            }
+          }
+        }
+      }
+
       if (rawWorkspace === 'worktree') {
         if (!worktreeSourcePath || !this.personalWorktrees) {
           return {
@@ -3992,6 +5999,18 @@ export class SubagentMcpServer {
           ? callerSession.serviceTier
           : (settings.defaultServiceTier ?? 'default'))
 
+      const primaryDirSet = new Set(
+        [resolvedWorkspacePath, worktreeSourcePath]
+          .filter((p): p is string => Boolean(p && p.trim()))
+          .map((p) => normalizePhysicalPath(p))
+      )
+      const inheritedAdditionalDirectories =
+        shouldInheritAdditionalMounts && callerSession.additionalDirectories?.length
+          ? callerSession.additionalDirectories.filter(
+              (dir) => !primaryDirSet.has(normalizePhysicalPath(dir))
+            )
+          : undefined
+
       let child: LocalSession
       try {
         child = await this.engine.createSession(
@@ -4001,7 +6020,7 @@ export class SubagentMcpServer {
             modelId: resolvedModelId,
             reasoningEffort: resolvedEffort,
             serviceTier: resolvedServiceTier,
-            permissionMode: callerSession.permissionMode,
+            permissionMode: effectivePermissionMode,
             projectId: resolvedProjectId,
             workspacePath: resolvedWorkspacePath,
             worktreePath: resolvedWorktreePath,
@@ -4015,7 +6034,8 @@ export class SubagentMcpServer {
             enterpriseProjectId: callerSession.enterpriseProjectId,
             enterpriseDepartmentId: callerSession.enterpriseDepartmentId,
             title: clipText(title, 120),
-            titleSource: 'default',
+            titleSource: 'user',
+            ...(needsBrowser ? { needsBrowser: true } : {}),
             sessionRole: 'subagent',
             subagentMeta: {
               parentSessionId: binding.sessionId,
@@ -4023,17 +6043,21 @@ export class SubagentMcpServer {
               subagentId: '',
               depth: binding.depth + 1,
               role,
-              isolation: rawWorkspace === 'worktree' ? 'worktree' : 'shared'
+              isolation: rawWorkspace === 'worktree' ? 'worktree' : 'shared',
+              resourceState: keepOpen ? 'retained' : 'active',
+              ...(keepOpen ? { keepOpen: true } : {})
             }
           },
           createdWorktree,
           undefined,
           {
             primaryAccess,
-            ...(rawWorkspace === 'shared' && !hasExplicitTarget && {
-              additionalDirectories: callerSession.additionalDirectories,
-              additionalProjects: callerSession.additionalProjects
-            })
+            ...(inheritedAdditionalDirectories?.length
+              ? { additionalDirectories: inheritedAdditionalDirectories }
+              : {}),
+            ...(inheritedAdditionalProjects?.length
+              ? { additionalProjects: inheritedAdditionalProjects }
+              : {})
           }
         )
         createdChildId = child.id
@@ -4085,7 +6109,14 @@ export class SubagentMcpServer {
         engine: engineKind,
         hadProgress: false
       })
-      if (keepOpen) {
+      this.workerResourceStateById.set(child.id, {
+        resourceState: keepOpen ? 'retained' : 'active',
+        autoReleaseAt: null,
+        keepOpen
+      })
+      // Non-bot subagents with keep_open auto-promote on completion; Bot workers (at any depth) retain in place.
+      const isBotTree = Boolean(callerSession.employeeChatBotId) || (await this.isBotLineage(binding))
+      if (keepOpen && !isBotTree) {
         this.keepOpenSubagentIds.add(child.id)
       }
 
@@ -4120,6 +6151,8 @@ export class SubagentMcpServer {
       }
 
       spawnSucceeded = true
+      this.noteSessionSpaceKey(callerSession)
+      this.recordStickyWorker(binding.sessionId, child, 'running')
       if (callerSession.employeeChatBotId) this.trackBotWorker(callerSession.id, child.id)
       const payload: Record<string, unknown> = {
         ok: true,
@@ -4162,8 +6195,7 @@ export class SubagentMcpServer {
     }
   }
 
-  // Only discovery and follow-ups span chats. Approvals, questions and other
-  // controls still belong to the worker's actual parent session.
+  // Bot worker discovery and controls span chats of the same (spaceKey, employeeChatBotId).
   private botWorkers(caller: LocalSession) {
     const workers = new Map<string, { child: LocalSession; chat: LocalSession; item?: EmployeeWorkItem }>()
     if (!caller.employeeChatBotId || !caller.spaceKey) return workers
@@ -4193,7 +6225,38 @@ export class SubagentMcpServer {
     if (caller?.employeeChatBotId) {
       const subagents = []
       for (const { child, chat, item } of this.botWorkers(caller).values()) {
-        if (!includeFinished && !ACTIVE_WAIT_STATES.has(this.classifyWaitState(child))) continue
+        const status = this.classifyWaitState(child)
+        if (!includeFinished && !ACTIVE_WAIT_STATES.has(status)) continue
+        if (chat.id !== caller.id) {
+          const canRead = this.assertCrossChatWorkerAccess(caller, child, 'read') === null
+          if (!canRead) {
+            const resource = this.resolveWorkerResourceState(child)
+            subagents.push({
+              subagent_id: child.id,
+              chat_id: chat.id,
+              chat_title: chat.title,
+              status,
+              resource_state: resource.resourceState,
+              cross_chat_access: 'original_chat_only' as const,
+              access_note: 'Inspect or continue this worker from its original chat.'
+            })
+            continue
+          }
+          const canMutate = this.assertCrossChatWorkerAccess(caller, child, 'mutate') === null
+          const crossChatAccess = canMutate ? ('full' as const) : ('read_only' as const)
+          subagents.push({
+            ...this.buildChildSummary(child),
+            chat_id: chat.id,
+            chat_title: chat.title,
+            cross_chat_access: crossChatAccess,
+            ...(crossChatAccess === 'read_only' && {
+              access_note:
+                'Read-only from this chat due to narrower permissions or read-only mounts; continue mutating actions in its original chat.'
+            }),
+            ...(item && { item_id: item.id, item_title: item.title, item_status: item.status })
+          })
+          continue
+        }
         subagents.push({
           ...this.buildChildSummary(child),
           chat_id: chat.id,
@@ -4226,7 +6289,7 @@ export class SubagentMcpServer {
     args: Record<string, unknown>
   ): Promise<ToolOutcome> {
     const subagentId = optionalString(args, 'subagent_id') ?? ''
-    const owned = await this.requireOwnedChild(binding, subagentId)
+    const owned = await this.requireOwnedChild(binding, subagentId, 'read')
     if ('error' in owned) return owned.error
     const detail = await this.buildChildDetailedStatus(owned.child, { includeWorktreeDiff: true })
     return {
@@ -4273,9 +6336,9 @@ export class SubagentMcpServer {
       MAX_WAIT_TIMEOUT_MS
     )
 
-    // Verify ownership of every requested subagent upfront.
+    // Verify ownership (and cross-chat read isolation) of every requested subagent upfront.
     for (const id of uniqueIds) {
-      const owned = await this.requireOwnedChild(binding, id)
+      const owned = await this.requireOwnedChild(binding, id, 'read')
       if ('error' in owned) return owned.error
     }
 
@@ -4359,7 +6422,7 @@ export class SubagentMcpServer {
     args: Record<string, unknown>
   ): Promise<ToolOutcome> {
     const subagentId = optionalString(args, 'subagent_id') ?? ''
-    const owned = await this.requireOwnedChild(binding, subagentId)
+    const owned = await this.requireOwnedChild(binding, subagentId, 'read')
     if ('error' in owned) return owned.error
 
     const includeToolCalls = optionalBoolean(args, 'include_tool_calls') ?? true
@@ -4503,15 +6566,14 @@ export class SubagentMcpServer {
     }
     const busy = child.status === 'running' || child.status === 'waiting_approval'
     if (chat.id !== caller.id) {
-      const readOnly = new Set(projectMounts(caller).filter(m => m.access === 'read').map(m => m.projectId))
-      if (PERMISSION_MODES.indexOf(child.permissionMode) > PERMISSION_MODES.indexOf(caller.permissionMode) ||
-          projectMounts(child).some(m => readOnly.has(m.projectId) && m.access !== 'read')) {
-        throw new Error('The worker has broader permissions than this chat. Continue in its original chat.')
+      const denied = this.assertCrossChatWorkerAccess(caller, child, 'mutate')
+      if (denied) {
+        throw new Error(String(denied.data.error ?? 'The worker has broader permissions than this chat. Continue in its original chat.'))
       }
       if (this.isFrozen(chat.id) || (!busy && this.hasOpenWorker(child))) {
         throw new Error('The original chat is still handling this worker. Wait for it to finish.')
       }
-      if (interrupt && (child.status === 'waiting_approval' || this.pendingParentQuestionIdBySubagent.has(child.id))) {
+      if (interrupt && (child.status === 'waiting_approval' || this.hasPendingParentQuestion(child))) {
         throw new Error('Resolve the pending request in the original chat before interrupting the worker.')
       }
     }
@@ -4541,14 +6603,65 @@ export class SubagentMcpServer {
 
     let delivery: 'steered' | 'interrupted_and_sent' | 'queued' | 'sent' = 'sent'
 
+    // Snapshot previous resource state so failed deliveries never strand a settled worker in 'active'.
+    const prevResource = this.resolveWorkerResourceState(child)
+    const restoreResourceOnFailure = async () => {
+      if (prevResource.resourceState === 'released') {
+        this.bumpWorkerResourceEpoch(child.id)
+        this.cancelAutoReleaseTimer(child.id)
+        this.workerResourceStateById.set(child.id, {
+          resourceState: 'released',
+          autoReleaseAt: null,
+          keepOpen: prevResource.keepOpen
+        })
+        await this.engine
+          .updateSubagentResourceMeta?.(child.id, {
+            resourceState: 'released',
+            autoReleaseAt: null,
+            keepOpen: prevResource.keepOpen
+          })
+          .catch(() => undefined)
+      } else if (prevResource.resourceState === 'retained' || prevResource.keepOpen) {
+        this.bumpWorkerResourceEpoch(child.id)
+        this.cancelAutoReleaseTimer(child.id)
+        this.workerResourceStateById.set(child.id, {
+          resourceState: 'retained',
+          autoReleaseAt: null,
+          keepOpen: true
+        })
+        await this.engine
+          .updateSubagentResourceMeta?.(child.id, {
+            resourceState: 'retained',
+            autoReleaseAt: null,
+            keepOpen: true
+          })
+          .catch(() => undefined)
+      } else if (prevResource.resourceState === 'reclaimable') {
+        await this.maybeArmWorkerAutoRelease(child.id)
+      }
+    }
+
+    const openQuestionId = this.pendingParentQuestionIdBySubagent.get(child.id)
+    const openPendingQuestion = openQuestionId
+      ? this.pendingParentQuestionsById.get(openQuestionId)
+      : undefined
+    const clearSupersededPendingQuestion = (reason: string) => {
+      if (this.hasPendingParentQuestion(child)) {
+        this.cancelPendingParentQuestion(child.id, reason)
+        this.engine.mirrorChildSessionToParent(child.id, 'parent_question_ended', {
+          messageOverride: null
+        })
+      }
+    }
+
+    // Cancel any pending auto-release timer and mark worker resource active before sending/resuming.
+    this.markWorkerActiveResource(child.id, child)
+
     if (child.status === 'running' || child.status === 'waiting_approval') {
       if (interrupt) {
-        // Always unblock any pending subagent_ask_parent question before steering or interrupting
-        if (this.pendingParentQuestionIdBySubagent.has(child.id)) {
-          this.cancelPendingParentQuestion(child.id, 'interrupted')
-          this.engine.mirrorChildSessionToParent(child.id, 'parent_question_ended', {
-            messageOverride: null
-          })
+        // Legacy blocking ask_parent holds an active tool RPC; unblock it before steering or interrupting.
+        if (openPendingQuestion?.mode === 'blocking') {
+          clearSupersededPendingQuestion('interrupted')
         }
         const steered =
           child.status === 'running'
@@ -4559,6 +6672,7 @@ export class SubagentMcpServer {
         } else if (this.engine.interruptAndSend) {
           const res = await this.engine.interruptAndSend(child.id, followUp)
           if (!res.ok) {
+            await restoreResourceOnFailure()
             return {
               isError: true,
               data: {
@@ -4578,6 +6692,7 @@ export class SubagentMcpServer {
           } else {
             const queued = await this.engine.enqueueMessage(child.id, followUp)
             if (!queued.ok) {
+              await restoreResourceOnFailure()
               return {
                 isError: true,
                 data: {
@@ -4590,9 +6705,11 @@ export class SubagentMcpServer {
             delivery = 'queued'
           }
         }
+        clearSupersededPendingQuestion('interrupted')
       } else {
         const queued = await this.engine.enqueueMessage(child.id, followUp)
         if (!queued.ok) {
+          await restoreResourceOnFailure()
           return {
             isError: true,
             data: {
@@ -4602,11 +6719,14 @@ export class SubagentMcpServer {
             }
           }
         }
+        // Clear any open pendingParentQuestion only after enqueue succeeds so Turn 2 doesn't stay stuck in waiting_parent.
+        clearSupersededPendingQuestion('superseded_by_send')
         delivery = 'queued'
       }
     } else {
       const sent = await this.engine.sendMessage(child.id, followUp)
       if (!sent.ok) {
+        await restoreResourceOnFailure()
         return {
           isError: true,
           data: {
@@ -4616,6 +6736,7 @@ export class SubagentMcpServer {
           }
         }
       }
+      clearSupersededPendingQuestion('superseded_by_send')
       delivery = 'sent'
     }
 
@@ -4635,10 +6756,18 @@ export class SubagentMcpServer {
     this.stateVersion += 1
 
     const updated = await this.engine.getSession(child.id)
+    if (caller) this.noteSessionSpaceKey(caller)
+    const stickyTarget = updated ?? child
+    const stickyParentId = stickyTarget.subagentMeta?.parentSessionId
+    if (stickyParentId) {
+      this.removeStickyWorker(stickyTarget.id)
+      this.recordStickyWorker(stickyParentId, stickyTarget)
+    }
     const payload: Record<string, unknown> = {
       ok: true,
       subagent_id: child.id,
       delivery,
+      resource_state: 'active',
       ...(chatId && { chat_id: chatId }),
       ...(itemId && { item_id: itemId }),
       status: updated ? this.classifyWaitState(updated) : 'running'
@@ -4665,6 +6794,8 @@ export class SubagentMcpServer {
     this.notifyChildStopped(subagentId)
     await this.engine.updateSession?.(subagentId, { subagentStopped: true }).catch(() => undefined)
     await this.engine.abortTurn(subagentId).catch(() => undefined)
+    const releaseEpoch = this.getWorkerResourceEpoch(subagentId)
+    await this.releaseStoppedWorker(subagentId, releaseEpoch)
     this.engine.mirrorChildSessionToParent(subagentId, 'turn_aborted', {
       statusOverride: 'cancelled'
     })
@@ -4687,7 +6818,7 @@ export class SubagentMcpServer {
     }
 
     const subagentId = optionalString(args, 'subagent_id') ?? ''
-    const owned = await this.requireOwnedChild(binding, subagentId)
+    const owned = await this.requireOwnedChild(binding, subagentId, 'mutate')
     if ('error' in owned) return owned.error
 
     const stoppedDescendants = await this.stopSubagentTree(owned.child.id)
@@ -4731,8 +6862,13 @@ export class SubagentMcpServer {
       }
     }
 
-    const pending = this.pendingParentQuestionsById.get(questionId)
-    if (!pending) {
+    const caller = await this.engine.getSession(binding.sessionId).catch(() => null)
+    this.noteSessionSpaceKey(caller)
+    const found = await this.findPendingParentQuestion(questionId, {
+      callerSessionId: binding.sessionId,
+      callerSpaceKey: caller?.spaceKey
+    })
+    if (!found) {
       return {
         isError: true,
         data: {
@@ -4742,7 +6878,26 @@ export class SubagentMcpServer {
         }
       }
     }
-    if (pending.parentSessionId !== binding.sessionId) {
+    const { pending, fromPersistence } = found
+
+    let authorized = pending.parentSessionId === binding.sessionId
+    if (!authorized) {
+      const child = await this.engine.getSession(pending.subagentId).catch(() => null)
+      const ownership = await this.isOwnedByCaller(binding, child)
+      authorized = ownership.owned
+      if (authorized && child) {
+        const effectiveCaller = caller ?? ownership.caller
+        if (!effectiveCaller) {
+          return {
+            isError: true,
+            data: { ok: false, code: 'forbidden', error: 'Unable to verify cross-chat permissions.' }
+          }
+        }
+        const denied = this.assertCrossChatWorkerAccess(effectiveCaller, child, 'mutate')
+        if (denied) return denied
+      }
+    }
+    if (!authorized) {
       return {
         isError: true,
         data: {
@@ -4753,14 +6908,26 @@ export class SubagentMcpServer {
       }
     }
 
-    this.resolvePendingParentQuestion(pending, answer)
+    const resolved = await this.resolvePendingParentQuestion(pending, answer, fromPersistence)
+    if (!resolved.ok) {
+      return {
+        isError: true,
+        data: {
+          ok: false,
+          code: 'question_not_found',
+          error: resolved.error ?? `No pending parent question found for question_id "${questionId}".`
+        }
+      }
+    }
 
     return {
       data: {
         ok: true,
         question_id: questionId,
         subagent_id: pending.subagentId,
-        delivered: true
+        delivered: true,
+        mode: resolved.mode ?? pending.mode,
+        ...(resolved.delivery ? { delivery: resolved.delivery } : {})
       }
     }
   }
@@ -4781,26 +6948,11 @@ export class SubagentMcpServer {
       }
     }
 
-    const caller = await this.engine.getSession(binding.sessionId)
-    if (!caller || caller.sessionRole !== 'subagent' || !caller.subagentMeta?.parentSessionId) {
-      return {
-        isError: true,
-        data: {
-          ok: false,
-          code: 'child_only_tool',
-          error: 'subagent_ask_parent may only be called by an IIPark child subagent session.'
-        }
-      }
-    }
-
-    const question = optionalString(args, 'question')
-    if (!question) {
-      return {
-        isError: true,
-        data: { ok: false, code: 'invalid_argument', error: 'question must be a non-empty string.' }
-      }
-    }
-    if (this.pendingParentQuestionIdBySubagent.has(caller.id)) {
+    // Synchronous per-subagent reservation eliminates parallel subagent_ask_parent TOCTOU orphans.
+    if (
+      this.askingParentInFlightBySubagent.has(binding.sessionId) ||
+      this.pendingParentQuestionIdBySubagent.has(binding.sessionId)
+    ) {
       return {
         isError: true,
         data: {
@@ -4810,50 +6962,61 @@ export class SubagentMcpServer {
         }
       }
     }
-
-    const options = optionalStringArray(args, 'options').slice(0, 12)
-    const timeoutMs = clamp(
-      optionalNumber(args, 'timeout_ms') ?? DEFAULT_ASK_PARENT_TIMEOUT_MS,
-      MIN_ASK_PARENT_TIMEOUT_MS,
-      MAX_ASK_PARENT_TIMEOUT_MS
-    )
-    const questionId = randomUUID()
-    const parentSessionId = caller.subagentMeta.parentSessionId
-    const createdAt = new Date().toISOString()
-    this.notifyChildProgress(caller.id)
-    const parentSession = await this.engine.getSession(parentSessionId).catch(() => null)
-    const parentHasWaiter = Array.from(this.waiters).some(
-      (w) => w.callerSessionId === parentSessionId && w.subagentIds.has(caller.id)
-    )
-    const parentWasIdleWithoutWaiter =
-      !parentHasWaiter &&
-      (!parentSession || (parentSession.status !== 'running' && parentSession.status !== 'waiting_approval'))
-
-    const outcome = await new Promise<{ answered: boolean; answer?: string; reason?: string }>(
-      (resolve) => {
-        let settled = false
-        const finish = (res: { answered: boolean; answer?: string; reason?: string }) => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          signal.removeEventListener('abort', onAbort)
-          this.pendingParentQuestionsById.delete(questionId)
-          this.wokenQuestionIds.delete(questionId)
-          if (this.pendingParentQuestionIdBySubagent.get(caller.id) === questionId) {
-            this.pendingParentQuestionIdBySubagent.delete(caller.id)
+    this.askingParentInFlightBySubagent.add(binding.sessionId)
+    try {
+      const caller = await this.engine.getSession(binding.sessionId)
+      if (!caller || caller.sessionRole !== 'subagent' || !caller.subagentMeta?.parentSessionId) {
+        return {
+          isError: true,
+          data: {
+            ok: false,
+            code: 'child_only_tool',
+            error: 'subagent_ask_parent may only be called by an IIPark child subagent session.'
           }
-          resolve(res)
         }
-        const onAbort = () => finish({ answered: false, reason: 'client_aborted' })
-        const timer = setTimeout(() => finish({ answered: false, reason: 'timeout' }), timeoutMs)
-        timer.unref?.()
+      }
 
-        if (signal.aborted) {
-          finish({ answered: false, reason: 'client_aborted' })
-          return
+      const question = optionalString(args, 'question')
+      if (!question) {
+        return {
+          isError: true,
+          data: { ok: false, code: 'invalid_argument', error: 'question must be a non-empty string.' }
         }
-        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      if (this.hasPendingParentQuestion(caller)) {
+        return {
+          isError: true,
+          data: {
+            ok: false,
+            code: 'question_already_pending',
+            error: 'This subagent already has a pending parent question.'
+          }
+        }
+      }
 
+      const options = optionalStringArray(args, 'options').slice(0, 12)
+      const wait = optionalBoolean(args, 'wait') ?? false
+      const questionId = randomUUID()
+      const parentSessionId = caller.subagentMeta.parentSessionId
+      const createdAt = new Date().toISOString()
+      this.noteSessionSpaceKey(caller)
+      this.notifyChildProgress(caller.id)
+      this.cancelAutoReleaseTimer(caller.id)
+      this.reportsBySubagentId.delete(caller.id)
+
+      const persistedQuestion: PersistedParentQuestion = {
+        questionId,
+        subagentId: caller.id,
+        parentSessionId,
+        question,
+        options,
+        createdAt
+      }
+      await this.engine.setPendingParentQuestion?.(caller.id, persistedQuestion).catch(() => undefined)
+
+      // Default non-blocking async mode (Orca ask-returns-at-once.v1):
+      // Persist, wake parent, and return immediately so the worker ends its turn cleanly.
+      if (!wait) {
         const pending: PendingParentQuestion = {
           questionId,
           subagentId: caller.id,
@@ -4861,50 +7024,131 @@ export class SubagentMcpServer {
           question,
           options,
           createdAt,
-          resolve: finish,
-          timer
+          mode: 'async'
         }
         this.pendingParentQuestionsById.set(questionId, pending)
         this.pendingParentQuestionIdBySubagent.set(caller.id, questionId)
         this.stateVersion += 1
-
+        this.updateStickyWorkerStatus(parentSessionId, caller.id, 'waiting_parent')
         this.engine.mirrorChildSessionToParent(caller.id, 'waiting_parent', {
           statusOverride: 'waiting_parent',
           messageOverride: clipText(question, 300)
         })
         void this.evaluateWaiters(parentSessionId, caller.id, 'waiting_parent')
         void this.maybeWakeParentForQuestion(parentSessionId, pending)
-      }
-    )
 
-    if (outcome.answered) {
-      return {
-        data: {
-          ok: true,
-          question_id: questionId,
-          answered: true,
-          answer: outcome.answer ?? ''
+        return {
+          data: {
+            ok: true,
+            question_id: questionId,
+            status: 'pending',
+            mode: 'async',
+            message:
+              'Question sent to your coordinator. End your turn now; you will be woken automatically when answered.'
+          }
         }
       }
-    }
 
-    this.stateVersion += 1
-    this.engine.mirrorChildSessionToParent(caller.id, 'parent_question_ended', {
-      messageOverride: null
-    })
+      // Legacy blocking mode (only when caller explicitly passes wait: true).
+      const timeoutMs = clamp(
+        optionalNumber(args, 'timeout_ms') ?? DEFAULT_ASK_PARENT_TIMEOUT_MS,
+        MIN_ASK_PARENT_TIMEOUT_MS,
+        MAX_ASK_PARENT_TIMEOUT_MS
+      )
+      const parentSession = await this.engine.getSession(parentSessionId).catch(() => null)
+      const parentHasWaiter = Array.from(this.waiters).some(
+        (w) => w.callerSessionId === parentSessionId && w.subagentIds.has(caller.id)
+      )
+      const parentWasIdleWithoutWaiter =
+        !parentHasWaiter &&
+        (!parentSession || (parentSession.status !== 'running' && parentSession.status !== 'waiting_approval'))
 
-    return {
-      isError: outcome.reason !== 'timeout',
-      data: {
-        ok: false,
-        question_id: questionId,
-        answered: false,
-        timed_out: outcome.reason === 'timeout',
-        reason: outcome.reason ?? 'cancelled',
-        ...(outcome.reason === 'timeout' && parentWasIdleWithoutWaiter
-          ? { parent_not_waiting: true }
-          : {})
+      const outcome = await new Promise<{ answered: boolean; answer?: string; reason?: string }>(
+        (resolve) => {
+          let settled = false
+          const finish = (res: { answered: boolean; answer?: string; reason?: string }) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            signal.removeEventListener('abort', onAbort)
+            this.pendingParentQuestionsById.delete(questionId)
+            this.wokenQuestionIds.delete(questionId)
+            if (this.pendingParentQuestionIdBySubagent.get(caller.id) === questionId) {
+              this.pendingParentQuestionIdBySubagent.delete(caller.id)
+            }
+            if (!res.answered) {
+              void this.engine.setPendingParentQuestion?.(caller.id, null).catch(() => undefined)
+            }
+            resolve(res)
+          }
+          const onAbort = () => finish({ answered: false, reason: 'client_aborted' })
+          const timer = setTimeout(() => finish({ answered: false, reason: 'timeout' }), timeoutMs)
+          timer.unref?.()
+
+          if (signal.aborted) {
+            finish({ answered: false, reason: 'client_aborted' })
+            return
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+
+          const pending: PendingParentQuestion = {
+            questionId,
+            subagentId: caller.id,
+            parentSessionId,
+            question,
+            options,
+            createdAt,
+            mode: 'blocking',
+            resolve: finish,
+            timer
+          }
+          this.pendingParentQuestionsById.set(questionId, pending)
+          this.pendingParentQuestionIdBySubagent.set(caller.id, questionId)
+          this.askingParentInFlightBySubagent.delete(binding.sessionId)
+          this.stateVersion += 1
+
+          this.engine.mirrorChildSessionToParent(caller.id, 'waiting_parent', {
+            statusOverride: 'waiting_parent',
+            messageOverride: clipText(question, 300)
+          })
+          void this.evaluateWaiters(parentSessionId, caller.id, 'waiting_parent')
+          void this.maybeWakeParentForQuestion(parentSessionId, pending)
+        }
+      )
+
+      if (outcome.answered) {
+        return {
+          data: {
+            ok: true,
+            question_id: questionId,
+            answered: true,
+            mode: 'blocking',
+            answer: outcome.answer ?? ''
+          }
+        }
       }
+
+      this.stateVersion += 1
+      this.engine.mirrorChildSessionToParent(caller.id, 'parent_question_ended', {
+        messageOverride: null
+      })
+
+      return {
+        isError: outcome.reason !== 'timeout',
+        data: {
+          ok: false,
+          question_id: questionId,
+          answered: false,
+          mode: 'blocking',
+          timed_out: outcome.reason === 'timeout',
+          reason: outcome.reason ?? 'cancelled',
+          ...(outcome.reason === 'timeout' && parentWasIdleWithoutWaiter
+            ? { parent_not_waiting: true }
+            : {})
+        }
+      }
+    } finally {
+      this.askingParentInFlightBySubagent.delete(binding.sessionId)
     }
   }
 
@@ -4955,6 +7199,13 @@ export class SubagentMcpServer {
     }
 
     const filesModified = optionalStringArray(args, 'files_modified').slice(0, 200)
+    // Clear any open pendingParentQuestion so the worker never enters split-brain waiting_parent + report_done.
+    if (this.hasPendingParentQuestion(caller)) {
+      this.cancelPendingParentQuestion(caller.id, 'report_done')
+      this.engine.mirrorChildSessionToParent(caller.id, 'parent_question_ended', {
+        messageOverride: null
+      })
+    }
     const report: SubagentReportDone = {
       outcome: rawOutcome,
       summary: clipText(summary, 4_000),
@@ -4976,6 +7227,7 @@ export class SubagentMcpServer {
     this.stateVersion += 1
 
     const parentSessionId = caller.subagentMeta.parentSessionId
+    this.recordStickyWorker(parentSessionId, caller)
     this.engine.mirrorChildSessionToParent(caller.id, 'report_done', {
       ...(!this.closureTrackersByParent.get(parentSessionId)?.bot && {
         statusOverride: rawOutcome === 'failed' ? 'errored' : 'completed'
@@ -5023,7 +7275,7 @@ export class SubagentMcpServer {
       }
     }
 
-    const owned = await this.requireOwnedChild(binding, subagentId)
+    const owned = await this.requireOwnedChild(binding, subagentId, 'mutate')
     if ('error' in owned) return owned.error
 
     if (collectPendingQuestions(owned.child).some((q) => q.question_id === approvalId)) {
@@ -5037,7 +7289,8 @@ export class SubagentMcpServer {
         }
       }
     }
-    if (!collectPendingApprovals(owned.child).some((a) => a.approval_id === approvalId)) {
+    const pendingBlock = findPendingApprovalBlock(owned.child, approvalId)
+    if (!pendingBlock) {
       return {
         isError: true,
         data: {
@@ -5137,7 +7390,7 @@ export class SubagentMcpServer {
       }
     }
 
-    const owned = await this.requireOwnedChild(binding, subagentId)
+    const owned = await this.requireOwnedChild(binding, subagentId, 'mutate')
     if ('error' in owned) return owned.error
 
     if (collectPendingQuestions(owned.child).some((q) => q.question_id === approvalId)) {
@@ -5151,7 +7404,8 @@ export class SubagentMcpServer {
         }
       }
     }
-    if (!collectPendingApprovals(owned.child).some((a) => a.approval_id === approvalId)) {
+    const pendingBlock = findPendingApprovalBlock(owned.child, approvalId)
+    if (!pendingBlock) {
       return {
         isError: true,
         data: {
@@ -5159,6 +7413,19 @@ export class SubagentMcpServer {
           code: 'approval_not_pending',
           error: 'approval_not_pending',
           message: `Approval "${approvalId}" is not pending (it may have already been resolved).`
+        }
+      }
+    }
+    const humanOnlyReason = classifyHumanOnlyApproval(pendingBlock)
+    if (humanOnlyReason) {
+      return {
+        isError: true,
+        data: {
+          ok: false,
+          code: 'human_approval_only',
+          error: 'human_approval_only',
+          reason: humanOnlyReason,
+          message: `Approval "${approvalId}" (${humanOnlyReason}) requires explicit human confirmation and cannot be approved by a coordinator.`
         }
       }
     }
@@ -5208,15 +7475,51 @@ export class SubagentMcpServer {
         data: {
           ok: false,
           code: 'read_only_frozen',
-          error: 'Promoting subagents is disabled during read-only extraction or forked turns.'
+          error: 'Retaining or promoting subagents is disabled during read-only extraction or forked turns.'
         }
       }
     }
 
     const subagentId = optionalString(args, 'subagent_id') ?? ''
-    const owned = await this.requireOwnedChild(binding, subagentId)
+    const owned = await this.requireOwnedChild(binding, subagentId, 'mutate')
     if ('error' in owned) return owned.error
 
+    const isBotCaller = await this.isBotLineage(binding)
+
+    // Bump epoch, cancel any pending auto-release timer, and mark retained in memory + persisted metadata.
+    this.bumpWorkerResourceEpoch(owned.child.id)
+    this.cancelAutoReleaseTimer(owned.child.id)
+    this.workerResourceStateById.set(owned.child.id, {
+      resourceState: 'retained',
+      autoReleaseAt: null,
+      keepOpen: true
+    })
+    await this.engine
+      .updateSubagentResourceMeta?.(owned.child.id, {
+        keepOpen: true,
+        resourceState: 'retained',
+        autoReleaseAt: null
+      })
+      .catch(() => undefined)
+    this.stateVersion += 1
+
+    // Bot workers (including depth-1 -> depth-2 subagents under a Bot tree) retain in place
+    // without detaching from Bot ownership (matches Orca worker-keep-open).
+    if (isBotCaller) {
+      return {
+        data: {
+          ok: true,
+          subagent_id: owned.child.id,
+          session_id: owned.child.id,
+          keep_open: true,
+          resource_state: 'retained',
+          auto_release_at: null,
+          title: owned.child.subagentMeta?.assignmentTitle || owned.child.title
+        }
+      }
+    }
+
+    // Non-bot root subagents preserve existing standalone promotion behavior.
     if (!this.engine.promoteSubagentSession) {
       return {
         isError: true,
@@ -5244,9 +7547,103 @@ export class SubagentMcpServer {
       data: {
         ok: true,
         promoted: true,
+        keep_open: true,
+        resource_state: 'retained',
+        auto_release_at: null,
         subagent_id: owned.child.id,
         session_id: promoted.id,
         title: promoted.title
+      }
+    }
+  }
+
+  private async handleRelease(
+    binding: SubagentTokenBinding,
+    args: Record<string, unknown>
+  ): Promise<ToolOutcome> {
+    if (this.isFrozen(binding.sessionId)) {
+      return {
+        isError: true,
+        data: {
+          ok: false,
+          code: 'read_only_frozen',
+          error: 'Releasing subagents is disabled during read-only extraction or forked turns.'
+        }
+      }
+    }
+
+    const subagentId = optionalString(args, 'subagent_id') ?? ''
+    const owned = await this.requireOwnedChild(binding, subagentId, 'mutate')
+    if ('error' in owned) return owned.error
+
+    const state = this.classifyWaitState(owned.child)
+    if (
+      ACTIVE_WAIT_STATES.has(state) ||
+      owned.child.status === 'running' ||
+      owned.child.status === 'waiting_approval'
+    ) {
+      return {
+        isError: true,
+        data: {
+          ok: false,
+          code: 'worker_active',
+          status: state,
+          error: `Cannot release subagent "${owned.child.id}" while it is active (status: ${state}). Stop it first or wait for it to finish.`
+        }
+      }
+    }
+
+    const epoch = this.bumpWorkerResourceEpoch(owned.child.id)
+    this.cancelAutoReleaseTimer(owned.child.id)
+    this.keepOpenSubagentIds.delete(owned.child.id)
+    const currentResource = this.resolveWorkerResourceState(owned.child)
+    if (currentResource.resourceState === 'released' && !currentResource.keepOpen) {
+      return {
+        data: {
+          ok: true,
+          subagent_id: owned.child.id,
+          released: true,
+          already_released: true,
+          keep_open: false,
+          resource_state: 'released',
+          auto_release_at: null
+        }
+      }
+    }
+
+    const released = await this.engine.releaseWorkerRuntime?.(owned.child.id, { force: true })
+    if (released === false || this.isWorkerResourceEpochStale(owned.child.id, epoch)) {
+      return {
+        isError: true,
+        data: {
+          ok: false,
+          code: 'worker_active',
+          error: `Subagent "${owned.child.id}" changed state while releasing.`
+        }
+      }
+    }
+    this.workerResourceStateById.set(owned.child.id, {
+      resourceState: 'released',
+      autoReleaseAt: null,
+      keepOpen: false
+    })
+    await this.engine
+      .updateSubagentResourceMeta?.(owned.child.id, {
+        resourceState: 'released',
+        autoReleaseAt: null,
+        keepOpen: false
+      })
+      .catch(() => undefined)
+    this.stateVersion += 1
+
+    return {
+      data: {
+        ok: true,
+        subagent_id: owned.child.id,
+        released: true,
+        keep_open: false,
+        resource_state: 'released',
+        auto_release_at: null
       }
     }
   }

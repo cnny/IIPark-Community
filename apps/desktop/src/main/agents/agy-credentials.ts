@@ -1,8 +1,10 @@
 import { uiError } from '../ui-error.js'
 import { spawn } from 'node:child_process'
-import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { writeAtomicFile } from '../company/store-base.js'
+import { privateFile } from './orca-accounts/private-path.js'
 
 export const AGY_KEYCHAIN_SERVICE = 'gemini'
 export const AGY_KEYCHAIN_ACCOUNT = 'antigravity'
@@ -328,11 +330,11 @@ function createTokenFileBackend(tokenFilePath: string): AgyNativeCredentialBacke
           'The native Antigravity credential changed during selection; refresh before retrying.'
         )
       }
-      await mkdir(path.dirname(tokenFilePath), { recursive: true, mode: 0o700 })
-      const tmp = `${tokenFilePath}.iipark-tmp.${process.pid}.${Date.now()}`
-      await writeFile(tmp, nextContents, { encoding: 'utf8', mode: 0o600 })
-      await chmod(tmp, 0o600).catch(() => undefined)
-      await rename(tmp, tokenFilePath)
+      await writeAtomicFile(tokenFilePath, nextContents, {
+        beforeRename: async () => {
+          privateFile(tokenFilePath)
+        }
+      })
       const verified = await this.read()
       if (verified?.contents !== nextContents) {
         throw new Error('The Antigravity credential file update could not be verified.')
@@ -564,13 +566,5 @@ export function createAgyNativeCredentialBackend(options?: {
     async write(nextContents: string, expectedPreviousContents: string | null): Promise<void> {
       await fileBackend.write(nextContents, expectedPreviousContents)
     }
-  }
-}
-
-export function createPlaintextFallbackSealer(): SecretSealer {
-  return {
-    isAvailable: () => true,
-    encrypt: (plaintext: string) => Buffer.from(plaintext, 'utf8').toString('base64'),
-    decrypt: (ciphertext: string) => Buffer.from(ciphertext, 'base64').toString('utf8')
   }
 }

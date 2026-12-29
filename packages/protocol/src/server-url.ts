@@ -100,6 +100,9 @@ export function normalizeServerBaseUrl(raw: string): NormalizedServerUrl {
   if (!trimmed) {
     throw new Error('Server URL must not be empty');
   }
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new Error('Server URL must not contain control characters');
+  }
 
   let candidate = trimmed;
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
@@ -170,7 +173,18 @@ function isSafeSameHostServerUrl(base: URL, candidate: URL): boolean {
   const samePort = base.port === candidate.port;
   const defaultPortUpgrade =
     isHttpToHttpsUpgrade && base.port === '' && candidate.port === '';
-  return samePort || defaultPortUpgrade;
+  if (!samePort && !defaultPortUpgrade) {
+    return false;
+  }
+  // Enforce subpath prefix containment on multi-tenant subpath deployments
+  const basePath = base.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+  if (basePath && basePath !== '/') {
+    const candidatePath = candidate.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+    if (candidatePath !== basePath && !candidatePath.startsWith(`${basePath}/`)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -211,7 +225,7 @@ export function resolveSafeServerEndpoint(
   const normalizedBase = normalizeServerBaseUrl(connectedBaseUrl).baseUrl;
   const fallback = buildServerEndpoint(normalizedBase, fallbackSubPath);
   const candidate = reportedEndpoint?.trim();
-  if (!candidate) return fallback;
+  if (!candidate || /[\x00-\x1f\x7f]/.test(candidate)) return fallback;
   try {
     const connected = new URL(normalizedBase);
     const reported = new URL(candidate);
@@ -224,21 +238,75 @@ export function resolveSafeServerEndpoint(
   return fallback;
 }
 
-export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const parse = (v: string): [number, number, number] => {
-    const core = v.trim().replace(/^v/i, '').split('-', 1)[0] ?? '0.0.0';
-    const [maj = '0', min = '0', pat = '0'] = core.split('.');
-    return [
-      Number.parseInt(maj, 10) || 0,
-      Number.parseInt(min, 10) || 0,
-      Number.parseInt(pat, 10) || 0,
-    ];
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+const NUMERIC_IDENT_RE = /^\d+$/;
+
+function parseSemver(raw: string): ParsedSemver {
+  // Strip optional leading 'v'/'V' and ignore SemVer 2.0 build metadata (+...)
+  const withoutBuild = raw.trim().replace(/^v/i, '').split('+', 1)[0] ?? '';
+  const dashIdx = withoutBuild.indexOf('-');
+  const core = dashIdx === -1 ? withoutBuild : withoutBuild.slice(0, dashIdx);
+  const prereleaseRaw = dashIdx === -1 ? '' : withoutBuild.slice(dashIdx + 1);
+  const [maj = '0', min = '0', pat = '0'] = core.split('.');
+  const prerelease = prereleaseRaw ? prereleaseRaw.split('.').filter((s) => s.length > 0) : [];
+  return {
+    major: Number.parseInt(maj, 10) || 0,
+    minor: Number.parseInt(min, 10) || 0,
+    patch: Number.parseInt(pat, 10) || 0,
+    prerelease,
   };
-  const pa = parse(a);
-  const pb = parse(b);
-  for (let i = 0; i < 3; i += 1) {
-    if (pa[i] < pb[i]) return -1;
-    if (pa[i] > pb[i]) return 1;
+}
+
+/**
+ * SemVer 2.0.0 §11 precedence comparison.
+ * - Ignores build metadata (`+...`)
+ * - Orders pre-release versions strictly before their normal release (`1.0.0-alpha < 1.0.0`)
+ * - Compares dot-separated pre-release identifiers numerically when both are digits
+ *   (with numeric identifiers always lower precedence than non-numeric identifiers)
+ *   and lexically in ASCII sort order otherwise.
+ */
+export function compareSemver(a: string, b: string): -1 | 0 | 1 {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length > 0 && bPre.length === 0) return -1;
+  if (aPre.length === 0 && bPre.length > 0) return 1;
+
+  const minLen = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < minLen; i += 1) {
+    const ia = aPre[i]!;
+    const ib = bPre[i]!;
+    if (ia === ib) continue;
+
+    const aNum = NUMERIC_IDENT_RE.test(ia);
+    const bNum = NUMERIC_IDENT_RE.test(ib);
+    if (aNum && bNum) {
+      const na = BigInt(ia);
+      const nb = BigInt(ib);
+      if (na !== nb) return na < nb ? -1 : 1;
+      continue;
+    }
+    if (aNum !== bNum) {
+      return aNum ? -1 : 1;
+    }
+    return ia < ib ? -1 : 1;
+  }
+
+  if (aPre.length !== bPre.length) {
+    return aPre.length < bPre.length ? -1 : 1;
   }
   return 0;
 }

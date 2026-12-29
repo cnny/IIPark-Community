@@ -1,8 +1,9 @@
 import { uiError } from '../ui-error.js'
 import { isAgentKind } from '@iipark/protocol'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { z } from 'zod'
 import { EFFORT_ORDER } from '../../shared/agents.js'
 import { PERMISSION_MODES, resolvePermissionMode, type AgentKind, type AgentStreamEvent, type LocalSession, type Project } from '../../shared/types.js'
 import {
@@ -10,11 +11,75 @@ import {
   type LocalSchedule, type ScheduleChange, type ScheduleContext, type ScheduleDraft, type ScheduleQuery,
   type ScheduleRun, type ScheduleSnapshot, type ScheduleTarget, type StandaloneTarget
 } from '../../shared/local-schedules.js'
+import { writeAtomicFile } from '../company/store-base.js'
 import { getMainLocale } from '../i18n.js'
 import { PERSONAL_SPACE_KEY } from '../spaces/manager.js'
 import { localBranches, type PersonalWorktrees } from '../worktrees/personal.js'
+import { privateFile, readPrivate } from './orca-accounts/private-path.js'
 import type { LocalAgentEngine } from './engine.js'
 import { suggestSchedule } from './schedule-draft.js'
+
+const ScheduleCalendarSchema = z.object({
+  days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+  hour: z.number().int().min(0).max(23),
+  minute: z.number().int().min(0).max(59)
+})
+
+const ScheduleAgentSchema = z.string().refine((value): value is AgentKind => isAgentKind(value))
+const ScheduleEffortSchema = z.enum(EFFORT_ORDER as [typeof EFFORT_ORDER[number], ...typeof EFFORT_ORDER[number][]]).nullable()
+const ScheduleTierSchema = z.enum(['default', 'priority'])
+
+const StandaloneTargetSchema = z.object({
+  kind: z.literal('standalone'),
+  projectId: z.string().nullable(),
+  worktree: z.boolean().optional(),
+  agent: ScheduleAgentSchema,
+  model: z.string().nullable(),
+  effort: ScheduleEffortSchema,
+  tier: ScheduleTierSchema,
+  permission: z.string().min(1)
+})
+
+const ScheduleContextSchema = z.object({
+  agent: ScheduleAgentSchema,
+  effort: ScheduleEffortSchema.optional(),
+  tier: ScheduleTierSchema.optional(),
+  account: z.string().nullable(),
+  workspace: z.string().min(1),
+  additionalDirectories: z.array(z.string()).optional(),
+  permission: z.string().min(1),
+  model: z.string().nullable(),
+  binding: z.string().nullable()
+})
+
+const ScheduleRunSchema = z.object({
+  id: z.string().optional(),
+  unread: z.boolean().optional(),
+  due: z.number(),
+  sessionId: z.string().optional(),
+  worktreeBranch: z.string().optional(),
+  manual: z.boolean().optional(),
+  error: z.string().optional(),
+  state: z.enum(['running', 'finished', 'failed', 'interrupted', 'offline', 'busy', 'space', 'changed', 'missing']),
+  messageId: z.string().optional()
+})
+
+const LocalScheduleSchema = z.object({
+  id: z.string().min(1),
+  sessionId: z.string().nullable(),
+  standalone: StandaloneTargetSchema.optional(),
+  calendar: ScheduleCalendarSchema.optional(),
+  title: z.string(),
+  prompt: z.string(),
+  context: ScheduleContextSchema,
+  next: z.number().nullable(),
+  intervalMinutes: z.number().int().min(0),
+  paused: z.boolean(),
+  cancelled: z.boolean(),
+  runs: z.array(ScheduleRunSchema)
+})
+
+const LocalSchedulesFileSchema = z.array(LocalScheduleSchema)
 
 interface ScheduleOptions {
   root: string
@@ -50,6 +115,31 @@ function firstRun(draft: ScheduleDraft, now: number): number {
   return start
 }
 
+const MAX_SCHEDULE_RUNS_PER_TASK = 60
+
+/**
+ * Caps historical runs per scheduled task while unconditionally preserving
+ * all active (`running`) and `unread` entries.
+ */
+function pruneTaskRuns(runs: ScheduleRun[]): ScheduleRun[] {
+  if (runs.length <= MAX_SCHEDULE_RUNS_PER_TASK) return runs
+  let preservedCount = 0
+  for (const run of runs) {
+    if (run.state === 'running' || run.unread) preservedCount++
+  }
+  let remainingHistorical = Math.max(0, MAX_SCHEDULE_RUNS_PER_TASK - preservedCount)
+  const kept: ScheduleRun[] = []
+  for (const run of runs) {
+    if (run.state === 'running' || run.unread) {
+      kept.push(run)
+    } else if (remainingHistorical > 0) {
+      kept.push(run)
+      remainingHistorical--
+    }
+  }
+  return kept
+}
+
 // Only the running desktop owns these timers. Never reconstruct or replay a missed turn.
 export class LocalSchedules {
   private readonly file: string
@@ -76,18 +166,30 @@ export class LocalSchedules {
   }
 
   private async load() {
-    try {
-      this.tasks = JSON.parse(await readFile(this.file, 'utf8'))
-      if (!Array.isArray(this.tasks)) throw invalid()
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    const raw = readPrivate(this.file)
+    if (raw !== null) {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        throw invalid()
+      }
+      const validated = LocalSchedulesFileSchema.safeParse(parsed)
+      if (!validated.success) throw invalid()
+      this.tasks = validated.data as LocalSchedule[]
     }
-    // Keep the old binding so a permission change requires confirmation before execution.
-    for (const { context, standalone } of this.tasks) {
+    let prunedOnLoad = false
+    for (const task of this.tasks) {
+      const { context, standalone } = task
       context.permission = resolvePermissionMode(context.permission) ?? context.permission
       if (standalone) standalone.permission = resolvePermissionMode(standalone.permission) ?? standalone.permission
+      const pruned = pruneTaskRuns(task.runs)
+      if (pruned.length !== task.runs.length) {
+        task.runs = pruned
+        prunedOnLoad = true
+      }
     }
-    await this.markInterrupted()
+    await this.markInterrupted(prunedOnLoad)
     this.onlineSince = Date.now()
     this.ready = true
     this.arm()
@@ -98,7 +200,7 @@ export class LocalSchedules {
     return this.serialize(() => this.markInterrupted())
   }
 
-  private async markInterrupted() {
+  private async markInterrupted(forceSave = false) {
     let interrupted = false
     for (const task of this.tasks) {
       for (const run of task.runs) {
@@ -111,7 +213,7 @@ export class LocalSchedules {
         }
       }
     }
-    if (interrupted) await this.save()
+    if (interrupted || forceSave) await this.save()
   }
 
   public resumed() {
@@ -181,9 +283,11 @@ export class LocalSchedules {
   }
 
   private async save() {
-    const tmp = this.file + '.' + process.pid + '.tmp'
-    await writeFile(tmp, JSON.stringify(this.tasks), { encoding: 'utf8', mode: 0o600 })
-    await rename(tmp, this.file)
+    await writeAtomicFile(this.file, JSON.stringify(this.tasks), {
+      beforeRename: async () => {
+        privateFile(this.file)
+      }
+    })
   }
 
   private summary() {
@@ -234,6 +338,7 @@ export class LocalSchedules {
         const ids = new Set(input.runIds)
         for (const row of this.tasks) {
           for (const run of row.runs) if (run.id && run.unread && ids.has(run.id)) delete run.unread
+          row.runs = pruneTaskRuns(row.runs)
         }
       } else if (input.action === 'create' || input.action === 'update') {
         const { target, title, prompt, binding, calendar, intervalMinutes } = input.draft
@@ -347,12 +452,13 @@ export class LocalSchedules {
     }
     if (!manual && run.state === 'missing') task.next = null
     if (run.state !== 'running') run.unread = true
-    task.runs.unshift(run)
+    const prevRuns = task.runs
+    task.runs = pruneTaskRuns([run, ...prevRuns])
     // Persist the consumed slot before creating a chat or submitting any work.
     try {
       await this.save()
     } catch (error) {
-      task.runs.shift()
+      task.runs = prevRuns
       throw error
     }
     if (run.state === 'running') {
@@ -385,6 +491,7 @@ export class LocalSchedules {
         run.error = error instanceof Error ? error.message : String(error)
       }
       if (run.state !== 'running') run.unread = true
+      task.runs = pruneTaskRuns(task.runs)
       await this.save()
     }
     this.notifyRun(run)
@@ -405,6 +512,7 @@ export class LocalSchedules {
         run.state = event.type === 'turn_failed' ? 'failed' : event.stopped ? 'interrupted' : 'finished'
         run.unread = true
         if (event.type === 'turn_failed') run.error = event.error
+        task.runs = pruneTaskRuns(task.runs)
         await this.save()
         this.notifyRun(run)
         break

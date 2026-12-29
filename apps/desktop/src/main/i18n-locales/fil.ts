@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const fil: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · Nakakonekta sa enterprise ({{nodeName}})",
@@ -110,7 +111,7 @@ export const fil: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "Hindi maipadala ang {{method}} dahil sarado ang proseso ng ahente",
   "rpc.timeout": "Naubos ang oras ng kahilingang JSON-RPC: {{method}} ({{timeoutMs}} ms)",
   "rpc.sessionClosed": "Sarado na ang sesyon ng ahente",
-  "engine.newChat": "Bagong chat",
+  "engine.newChat": NEW_CHAT_TITLES.fil,
   "engine.roleUser": "Gumagamit",
   "engine.roleAssistant": "Katulong",
   "engine.handoffHeader": "[Buod ng paglilipat ng usapan — magpatuloy batay sa kontekstong ito]",

@@ -1,13 +1,14 @@
-import { uiError, promptLabel, promptHeading, subagentTitleParts, toolHeading, type ToolHeading, uiFailure, uiException, turnFailure } from '../ui-error.js'
+import { uiError, promptLabel, promptHeading, subagentTitleParts, officeToolTitleParts, toolHeading, type ToolHeading, uiFailure, uiException, turnFailure } from '../ui-error.js'
 import type { ToolTitlePart } from '../../shared/main-display.js'
 import { isolatedSession, prepareSessionOverlay, providerSession, threadContinuation, type SessionOptions } from './edition-session.js'
 import { textDelta } from '../workspace/checkpoints.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { clearHumanOnlyApproval, markHumanOnlyApproval } from './approval-policy.js'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { agentName, isCustomAgentKind, readTokenUsage, redactSecretsInText, type AgentKind, type TokenUsage } from '@iipark/protocol'
+import { agentName, computeCacheHitRate, isCustomAgentKind, readTokenUsage, redactSecretsInText, type AgentKind, type TokenUsage } from '@iipark/protocol'
 import type {
   AgentCapabilitiesSnapshot,
   AgentModelCatalog,
@@ -45,13 +46,19 @@ import {
 import {
   BOT_MCP_TOOL_NAMES,
   SUBAGENT_MCP_TOOL_NAMES,
+  SUBAGENT_SERVER_KEYS,
+  extractTrustedAcpToolMeta,
+  hasDisallowedSubagentInputKey,
   isComputerMcpToolCall,
   isDestructiveIIParkKnowledgeToolCall,
   isMutatingComputerMcpToolCall,
   isSafeAutoApproveComputerMcpToolCall,
   isSafeAutoApproveSubagentMcpToolCall,
   isSafeAutoApproveIIParkKnowledgeToolCall,
-  isSubagentMcpToolName
+  isSubagentMcpToolName,
+  parseStrictMcpWrapperInput,
+  parseToolCallInputObject,
+  readConsistentNonEmptyString
 } from '../../shared/knowledge-extraction.js'
 import { t, promptText, tMain, type MainTranslationKey } from '../i18n.js'
 import { AGENT_BINARIES, defaultModelEffort, EFFORT_ORDER } from '../../shared/agents.js'
@@ -64,13 +71,14 @@ import {
   kiroMcpTitle, nativeMediaLink, workBuddyGoal, workBuddyMember, workBuddyResult, workBuddyRoster
 } from './acp-response.js'
 import { resolveContextWindow3Tier } from './context-window.js'
-import { AcpRpcError } from './orca-acp/acp-errors.js'
+import { AcpRequestTimeoutError, AcpRpcError } from './orca-acp/acp-errors.js'
 import { AcpAgentConnection } from './orca-acp/acp-agent-connection.js'
 import { acpProcessEnvironment } from './orca-acp/acp-launch.js'
 import { accountWorkingHome, isLocalAccount } from './agent-environment.js'
 import { acpCommandName, acpSessionSlashCommand, escapeAgyContextCommands, isAcpWithheldCommand } from './orca-acp/acp-session-slash-command.js'
 import { fileInside } from './orca-acp/acp-file-mention-links.js'
-import { checkAgyAccount, checkAgyDirectory, checkAgyFile, createAgyOverlay } from './agy-session-storage.js'
+import { checkAgyAccount, checkAgyDirectoryAsync, checkAgyFileAsync, createAgyOverlay } from './agy-session-storage.js'
+import { IncrementalTextRedactor, buildFastMediaDedupeKey } from './incremental-redactor.js'
 import { antigravitySkillFiles } from './orca-acp/antigravity-chat-user-skills.js'
 import { automaticSkills, libraryGuide, nativeSkillProvider, prepareSkillLinks, selectedSkillGuide } from './library-skills.js'
 import { isOrchestrationSkill, ORCHESTRATION_REQUEST } from './orchestration.js'
@@ -93,8 +101,10 @@ import {
 const AGY_VARIANT = new RegExp(`^(.+)-(${EFFORT_ORDER.join('|')}|off)$`)
 
 const DEFAULT_IDLE_TTL_MS = 30 * 60 * 1000
+const DEFAULT_IN_MEMORY_IDLE_TTL_MS = 10 * 60 * 1000
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 5 * 60 * 1000
-const DEFAULT_MAX_RUNTIMES = 8
+const DEFAULT_MAX_RUNTIMES = 16
+const DEFAULT_MAX_IN_MEMORY_RUNTIMES = 24
 const DEFAULT_CATALOG_CACHE_TTL_MS = 5 * 60 * 1000
 
 const RESOURCE_LINK_ERROR_RE =
@@ -108,8 +118,10 @@ export interface AgyAdapterOptions {
   kind?: AcpKind
   onQuotaUpdate?: (kind: AcpKind, payload: unknown) => void
   idleTtlMs?: number
+  inMemoryIdleTtlMs?: number
   idleSweepIntervalMs?: number
   maxRuntimes?: number
+  maxInMemoryRuntimes?: number
   catalogCacheTtlMs?: number
   resolveAgyAccountKey?: () => string
 }
@@ -295,7 +307,7 @@ function isAskQuestionToolName(nameOrTitle: string | undefined): boolean {
 }
 
 function isPlanExitToolName(nameOrTitle: string | undefined, kind?: string): boolean {
-  if (kind === 'switch_mode') return true
+  if (typeof kind === 'string' && kind.trim().toLowerCase() === 'switch_mode') return true
   const key = normalizeAcpToolKey(nameOrTitle)
   return key === 'exitplanmode' || key === 'switchmode'
 }
@@ -388,9 +400,13 @@ interface AcpToolState {
   name: string
   title: string
   output: string
+  redactor?: IncrementalTextRedactor
   kind?: string
+  mcpServer?: string
+  toolName?: string
   input?: Record<string, unknown>
   mediaIds?: Set<string>
+  mediaFastKeys?: Set<string>
   resources?: ResponseResource[]
   structuredOutput?: string
   status?: 'completed' | 'failed'
@@ -435,6 +451,107 @@ const TERMINAL_ACP_SUBAGENT_STATUSES = new Set<string>([
 interface AcpPromptResult {
   usage?: Record<string, unknown>
   stopReason?: string
+  compacted?: boolean
+}
+
+function readAcpUsageNumber(raw: Record<string, unknown>, keys: readonly string[]): number | undefined {
+  for (const key of keys) {
+    const val = raw[key]
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) return val
+  }
+  return undefined
+}
+
+function readAcpRawUsageFields(raw: Record<string, unknown>) {
+  const inputDetails =
+    raw.input_tokens_details && typeof raw.input_tokens_details === 'object' && !Array.isArray(raw.input_tokens_details)
+      ? (raw.input_tokens_details as Record<string, unknown>)
+      : raw.prompt_tokens_details && typeof raw.prompt_tokens_details === 'object' && !Array.isArray(raw.prompt_tokens_details)
+        ? (raw.prompt_tokens_details as Record<string, unknown>)
+        : raw.inputTokensDetails && typeof raw.inputTokensDetails === 'object' && !Array.isArray(raw.inputTokensDetails)
+          ? (raw.inputTokensDetails as Record<string, unknown>)
+          : raw.promptTokensDetails && typeof raw.promptTokensDetails === 'object' && !Array.isArray(raw.promptTokensDetails)
+            ? (raw.promptTokensDetails as Record<string, unknown>)
+            : undefined
+  const inputTokens = readAcpUsageNumber(raw, ['inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens'])
+  const outputTokens = readAcpUsageNumber(raw, ['outputTokens', 'output_tokens', 'completionTokens', 'completion_tokens'])
+  const cachedTokens =
+    readAcpUsageNumber(raw, [
+      'cachedReadTokens',
+      'cachedInputTokens',
+      'cached_input_tokens',
+      'cache_read_tokens',
+      'cache_read_input_tokens',
+      'cacheReadInputTokens',
+      'cached_tokens',
+      'cachedTokens'
+    ]) ?? (inputDetails ? readAcpUsageNumber(inputDetails, ['cached_tokens', 'cachedTokens']) : undefined)
+  const cacheWriteTokens = readAcpUsageNumber(raw, [
+    'cacheWriteTokens',
+    'cachedWriteTokens',
+    'cache_write_tokens',
+    'cache_creation_input_tokens',
+    'cacheCreationInputTokens'
+  ])
+  return { inputTokens, outputTokens, cachedTokens, cacheWriteTokens }
+}
+
+/**
+ * Antigravity and Claude report uncached-only `inputTokens` separately from cached tokens.
+ * OpenAI-style ACP backends (Cursor/OpenCode/Copilot/Kimi/etc.) include cached tokens inside
+ * `inputTokens` unless Anthropic-style uncached keys or `cachedTokens > inputTokens` indicate otherwise.
+ */
+function acpInputIncludesCached(
+  kind: AcpKind,
+  raw: Record<string, unknown> | null | undefined,
+  inputTokens?: number,
+  cachedTokens?: number,
+  cacheWriteTokens?: number
+): boolean {
+  if (kind === 'antigravity' || kind === 'claude') return false
+  if (
+    raw &&
+    (raw.cache_read_input_tokens !== undefined ||
+      raw.cacheReadInputTokens !== undefined ||
+      raw.cache_creation_input_tokens !== undefined ||
+      raw.cacheCreationInputTokens !== undefined)
+  ) {
+    return false
+  }
+  if ((cacheWriteTokens ?? 0) > 0) return false
+  if (cachedTokens !== undefined && inputTokens !== undefined && cachedTokens > inputTokens) return false
+  return true
+}
+
+const ACP_COMPACTION_UPDATE_KINDS = new Set([
+  'context_compaction',
+  'context_compacted',
+  'compaction',
+  'compacted',
+  'session_compacted',
+  'compact_boundary',
+  'checkpoint',
+  'context_checkpoint'
+])
+
+function isAcpCompactionUpdate(
+  kind: string,
+  update: Record<string, unknown>,
+  updateMeta?: Record<string, unknown>
+): boolean {
+  if (ACP_COMPACTION_UPDATE_KINDS.has(kind.toLowerCase())) return true
+  if (update.compacted === true || update.type === 'compact_boundary' || update.subtype === 'compact_boundary') {
+    return true
+  }
+  if (updateMeta?.compacted === true) return true
+  const claudeMeta =
+    updateMeta?.claudeCode && typeof updateMeta.claudeCode === 'object' && !Array.isArray(updateMeta.claudeCode)
+      ? (updateMeta.claudeCode as Record<string, unknown>)
+      : undefined
+  if (claudeMeta?.type === 'compact_boundary' || claudeMeta?.subtype === 'compact_boundary' || claudeMeta?.compacted === true) {
+    return true
+  }
+  return false
 }
 
 interface AcpPromptEntry {
@@ -467,10 +584,12 @@ function mergeTokenUsage(acc: TokenUsage | null, next: TokenUsage | null): Token
   if (!acc) return { ...next }
   const sumNullable = (a: number | null, b: number | null): number | null =>
     a === null && b === null ? null : (a ?? 0) + (b ?? 0)
+  const mergedCacheWrite = sumNullable(acc.cacheWriteTokens ?? null, next.cacheWriteTokens ?? null)
   return {
     inputTokens: sumNullable(acc.inputTokens, next.inputTokens),
     outputTokens: sumNullable(acc.outputTokens, next.outputTokens),
     cachedTokens: sumNullable(acc.cachedTokens, next.cachedTokens),
+    ...(mergedCacheWrite !== null ? { cacheWriteTokens: mergedCacheWrite } : {}),
     reasoningTokens: sumNullable(acc.reasoningTokens, next.reasoningTokens),
     totalTokens: acc.totalTokens + next.totalTokens
   }
@@ -518,6 +637,7 @@ function trackAcpPrompt(
   options?: {
     predecessor?: AcpPromptEntry | null
     onAccepted?: () => void
+    agentKind?: AcpKind
   }
 ): AcpPromptEntry {
   let resolveSettled!: (
@@ -561,9 +681,19 @@ function trackAcpPrompt(
       }
       if (resolved?.usage) {
         tracker.lastUsage = resolved.usage
+        const rawFields = readAcpRawUsageFields(resolved.usage)
+        const includesCached = options?.agentKind
+          ? acpInputIncludesCached(
+              options.agentKind,
+              resolved.usage,
+              rawFields.inputTokens,
+              rawFields.cachedTokens,
+              rawFields.cacheWriteTokens
+            )
+          : undefined
         tracker.accumulatedUsage = mergeTokenUsage(
           tracker.accumulatedUsage,
-          readTokenUsage(resolved.usage)
+          readTokenUsage(resolved.usage, includesCached !== undefined ? { inputIncludesCached: includesCached } : undefined)
         )
       }
       // Baton-handoff ACP servers (including Antigravity `agy acp`) immediately resolve the
@@ -628,10 +758,13 @@ interface ActiveAcpTurn {
   requestCredits?: number
   creditRequestId?: string
   lastUsagePercentage?: number
+  /** True when the ACP server emitted a compaction or checkpoint event during this turn. */
+  compacted?: boolean
   /** Tracks the initial `session/prompt` and any concurrent mid-turn steer `session/prompt` calls. */
   promptTracker?: ActiveAcpPromptTracker
-  /** Number of accepted mid-turn steers (used to split post-steer thinking into a fresh block). */
-  steerCount?: number
+  /** These tools update the plan without appending a visible tool block. */
+  quietToolIds?: Set<string>
+  quietToolAfterText?: boolean
   /** Expected plain-Markdown question copies emitted by `agy acp` after structured `ask_question` tool calls. */
   pendingAskQuestionFallbackTexts?: string[]
   activeThinkingId: string | null
@@ -640,9 +773,36 @@ interface ActiveAcpTurn {
   cursorSteps?: PlanStep[]
 }
 
+interface AcpInitCapabilities {
+  supportsQuota: boolean
+  supportsKiroUsage: boolean
+  supportsSessionClose: boolean
+  supportsResume: boolean
+  supportsFork: boolean
+  supportsAdditionalDirectories: boolean
+}
+
+interface AcpProcessLease {
+  key: string
+  client: AcpAgentConnection
+  initPromise: Promise<AcpInitCapabilities>
+  capabilities: AcpInitCapabilities | null
+  accountKey: string
+  envFingerprint: string
+  overlay: PreparedAgySessionOverlay | null
+  skillLinks?: ReturnType<typeof prepareSkillLinks>
+  skillFiles?: ReadonlyMap<string, string>
+  sessions: Set<AcpSessionRuntime>
+  everMultiplexed: boolean
+  sessionCreateChain: Promise<void>
+  pendingSessionCreateRt: AcpSessionRuntime | null
+}
+
 interface AcpSessionRuntime {
   sessionId: string
+  processLease?: AcpProcessLease
   libraryCatalog?: string
+  inMemoryThread?: boolean
   skillLinks?: ReturnType<typeof prepareSkillLinks>
   employeeLocalOnly: boolean
   client: AcpAgentConnection
@@ -657,9 +817,11 @@ interface AcpSessionRuntime {
   options: AcpSessionOptions
   cwd: string
   permissionMode: AgentPermissionMode
+  appliedPermissionMode?: AgentPermissionMode | null
   appliedModeId: string | null
   appliedModelId: string | null
   appliedModelKey: string | null
+  appliedEffort?: ReasoningEffort | null
   hasKnowledgeMcp: boolean
   hasIIParkMcp: boolean
   hasComputerMcp: boolean
@@ -667,14 +829,23 @@ interface AcpSessionRuntime {
   hasSubagentMcp: boolean
   officeChat: boolean
   usesEagerConfigFile: boolean
-  usesEagerSubagentConfigFile: boolean
   agyGeminiDir?: string | null
   overlay?: PreparedAgySessionOverlay | null
   skillsBaseDir?: string | null
   lastContextWindow?: number
+  cumulativeUsage?: {
+    inputTokens: number
+    cachedTokens: number
+    cacheWriteTokens: number
+    outputTokens: number
+    hasCachedTelemetry: boolean
+    inputIncludesCached: boolean
+  }
   needsPostCompactContextRefresh?: boolean
+  sessionDeliveredSystemPrompt?: boolean
   continuationReady?: boolean
   officeTurnToken?: string
+  meetingContext?: string
   runtimeFingerprint: string
   envFingerprint: string
   accountKey: string
@@ -737,7 +908,9 @@ const AGY_MANAGED_MCP_SERVER_KEYS = [
   'iipark-subagent',
   'iipark_subagent',
   'iipark-office',
-  'iipark_office'
+  'iipark_office',
+  'iipark-turn',
+  'iipark_turn'
 ] as const
 
 const OFFICE_TURN_SERVER = 'iipark-turn'
@@ -761,7 +934,7 @@ function buildEagerSubagentMcpEntry(subagentMcp: SubagentMcpConfig): Record<stri
 async function readSafeAgyMcpConfig(
   configPath: string
 ): Promise<{ raw: string | null; obj: Record<string, unknown> }> {
-  if (!checkAgyFile(configPath)) return { raw: null, obj: {} }
+  if (!(await checkAgyFileAsync(configPath))) return { raw: null, obj: {} }
   const raw = await readFile(configPath, 'utf8')
   const parsed = raw.trim() ? JSON.parse(raw) : {}
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid Antigravity MCP config')
@@ -778,8 +951,13 @@ export function getAgySessionOverlayDir(baseGeminiDir: string, sessionId: string
  * from base `<geminiDir>/config/mcp_config.json` so base config remains 100% pure user config
  * and probes never hit dead ephemeral ports from prior runs.
  */
-export async function stripManagedAgyMcpConfig(agyGeminiDir: string): Promise<boolean> {
-  checkAgyAccount(agyGeminiDir)
+export async function stripManagedAgyMcpConfig(
+  agyGeminiDir: string,
+  options?: { accountVerified?: boolean }
+): Promise<boolean> {
+  if (!options?.accountVerified) {
+    await checkAgyAccount(agyGeminiDir)
+  }
   const configPath = path.join(path.resolve(agyGeminiDir), 'config', 'mcp_config.json')
   const { raw, obj } = await readSafeAgyMcpConfig(configPath)
   if (raw === null) return false
@@ -819,10 +997,17 @@ export async function cleanupStaleAgySessionOverlays(
 export interface PreparedAgySessionOverlay {
   agentName?: string
   verify(): void
+  verifyAsync?(): Promise<void>
   cleanup(): void
   overlayDir: string
   skillsBaseDir: string | null
   baseGeminiDir: string
+}
+
+async function verifyPreparedOverlay(overlay: PreparedAgySessionOverlay | null | undefined): Promise<void> {
+  if (!overlay) return
+  if (overlay.verifyAsync) await overlay.verifyAsync()
+  else overlay.verify()
 }
 
 // Reconnect native history via account app data. Use a separate overlay if a
@@ -835,19 +1020,22 @@ export async function prepareAgySessionOverlayDir(params: SessionOptions & {
   agyAppDataDirName: string
   knowledgeMcp?: LocalKnowledgeMcpConfig | null
   subagentMcp?: SubagentMcpConfig | null
+  accountVerified?: boolean
 }): Promise<PreparedAgySessionOverlay> {
   const { baseGeminiDir, agyAppDataDirName } = params
   const shared = params.sharedAgyGeminiDir || path.join(path.dirname(baseGeminiDir), 'shared-gemini')
   const knowledgeMcp = params.knowledgeMcp ?? null
   const skillsBaseDir = knowledgeMcp?.allowPersonal === false ? shared : baseGeminiDir
-  checkAgyAccount(baseGeminiDir, agyAppDataDirName, skillsBaseDir)
+  if (!params.accountVerified) {
+    await checkAgyAccount(baseGeminiDir, agyAppDataDirName, skillsBaseDir)
+  }
   const preferred = getAgySessionOverlayDir(baseGeminiDir, params.sessionId)
   await mkdir(path.join(baseGeminiDir, agyAppDataDirName), { recursive: true, mode: 0o700 })
   const isolated = prepareSessionOverlay(params, preferred, OFFICE_TURN_SERVER, buildEagerSubagentMcpEntry)
   if (isolated) return isolated
   const baseConfigDir = path.join(baseGeminiDir, 'config')
   await mkdir(path.join(skillsBaseDir, 'config', 'skills'), { recursive: true, mode: 0o700 })
-  await stripManagedAgyMcpConfig(baseGeminiDir)
+  await stripManagedAgyMcpConfig(baseGeminiDir, { accountVerified: true })
 
   // Build `<overlay>/config/mcp_config.json`
   const inheritUserMcp = Boolean(knowledgeMcp && knowledgeMcp.allowPersonal !== false)
@@ -887,20 +1075,23 @@ export async function prepareAgySessionOverlayDir(params: SessionOptions & {
       }
     }
   }
-  if (params.subagentMcp) {
-    nextServers[subagentServerName(params.subagentMcp)] = buildEagerSubagentMcpEntry(params.subagentMcp)
-  }
 
   const nextObj: Record<string, unknown> = inheritUserMcp
     ? { ...baseObj, mcpServers: nextServers }
     : { mcpServers: nextServers }
   const nextRaw = `${JSON.stringify(nextObj, null, 2)}\n`
 
-  checkAgyAccount(baseGeminiDir, agyAppDataDirName, skillsBaseDir)
   const overlay = createAgyOverlay(baseGeminiDir, preferred, skillsBaseDir)
   try {
     overlay.write('config/mcp_config.json', nextRaw)
-    return { overlayDir: overlay.dir, skillsBaseDir, baseGeminiDir, verify: overlay.verify, cleanup: overlay.cleanup }
+    return {
+      overlayDir: overlay.dir,
+      skillsBaseDir,
+      baseGeminiDir,
+      verify: overlay.verify,
+      verifyAsync: overlay.verifyAsync,
+      cleanup: overlay.cleanup
+    }
   } catch (error) {
     overlay.cleanup()
     throw error
@@ -921,7 +1112,7 @@ export async function syncAgyEagerMcpConfig(
   knowledgeMcp: LocalKnowledgeMcpConfig | null | undefined,
   subagentMcp?: SubagentMcpConfig | null
 ): Promise<boolean> {
-  checkAgyAccount(agyGeminiDir)
+  await checkAgyAccount(agyGeminiDir)
   const configDir = path.join(agyGeminiDir, 'config')
   const configPath = path.join(configDir, 'mcp_config.json')
   const { raw: existingRaw, obj: existingObj } = await readSafeAgyMcpConfig(configPath)
@@ -962,10 +1153,11 @@ export async function syncAgyEagerMcpConfig(
   }
 
   delete prevServers['iipark-subagent']
+  delete prevServers['iipark_subagent']
   delete prevServers['iipark-office']
-  if (subagentMcp) {
-    prevServers[subagentMcp.officeChat ? 'iipark-office' : 'iipark-subagent'] = buildEagerSubagentMcpEntry(subagentMcp)
-  }
+  delete prevServers['iipark_office']
+  delete prevServers['iipark-turn']
+  delete prevServers['iipark_turn']
 
   const nextObj: Record<string, unknown> = {
     ...existingObj,
@@ -974,11 +1166,19 @@ export async function syncAgyEagerMcpConfig(
   const nextRaw = `${JSON.stringify(nextObj, null, 2)}\n`
   if (existingRaw === nextRaw) return false
 
-  await mkdir(configDir, { recursive: true })
+  await mkdir(configDir, { recursive: true, mode: 0o700 })
+  await chmod(configDir, 0o700).catch(() => undefined)
   const tmpPath = `${configPath}.${randomBytes(6).toString('hex')}.tmp`
   await writeFile(tmpPath, nextRaw, { flag: 'wx', mode: 0o600 })
   await rename(tmpPath, configPath)
   return true
+}
+
+export function shouldInjectAcpComputerToken(
+  permissionMode: AgentPermissionMode | undefined,
+  sandboxOverride?: 'read-only' | 'workspace-write' | 'danger-full-access'
+): boolean {
+  return permissionMode !== 'plan' && sandboxOverride !== 'read-only'
 }
 
 interface AgyHttpMcpServerConfig {
@@ -986,6 +1186,20 @@ interface AgyHttpMcpServerConfig {
   name: string
   url: string
   headers: Array<{ name: string; value: string }>
+}
+
+export function buildAgyEagerMcpMeta(
+  kind: AcpKind,
+  subagentMcp: SubagentMcpConfig | null | undefined
+): { antigravity: { eagerMcpServers: string[] } } | undefined {
+  if (kind !== 'antigravity' || !subagentMcp) return undefined
+  if (subagentMcp.officeTurnTools?.length) {
+    return { antigravity: { eagerMcpServers: [OFFICE_TURN_SERVER] } }
+  }
+  if (subagentMcp.officeChat) {
+    return { antigravity: { eagerMcpServers: [subagentServerName(subagentMcp)] } }
+  }
+  return undefined
 }
 
 function buildAcpMcpServers(
@@ -1212,34 +1426,77 @@ const DISALLOWED_AUTO_APPROVE_RAW_INPUT_KEYS = [
 const DISALLOWED_AUTO_APPROVE_KINDS = new Set<string>(['execute', 'edit', 'delete', 'move'])
 
 // The grant belongs to this prompt only. Never infer an approval from prose in a tool title.
-function isOfficeTurnCall(
+export function isOfficeTurnCall(
   tools: string[], call: Record<string, unknown>, meta?: Record<string, unknown>,
-  notification = false
+  notification = false, fallbackMeta?: Record<string, unknown>, agentKind?: string
 ): boolean {
-  const input = parseNestedArgsObject(call.rawInput ?? call.args ?? call.input)
-  if (String(call.toolCallId ?? '').startsWith('interaction_') ||
-      DISALLOWED_AUTO_APPROVE_RAW_INPUT_KEYS.some(key => input?.[key] != null)) return false
-  const name = readFirstString(parseNestedArgsObject(meta?.claudeCode), ['toolName', 'tool_name']) ??
-    readFirstString(meta, ['codebuddy.ai/toolName']) ?? readFirstString(call, ['name'])
+  const toolCallId = typeof call.toolCallId === 'string' ? call.toolCallId.trim() : ''
+  if (toolCallId.startsWith('interaction_')) return false
+
+  const parsedInput = parseToolCallInputObject(call, ['rawInput', 'arguments', 'args', 'input'])
+  if (!parsedInput.ok) return false
+  const input = parsedInput.args
+  if (hasDisallowedSubagentInputKey(input)) return false
+
+  const trustedMeta = extractTrustedAcpToolMeta(call, { meta, fallbackMeta, agentKind })
+  if (trustedMeta.invalid) return false
+  if (trustedMeta.serverName && trustedMeta.serverName !== OFFICE_TURN_SERVER) return false
+
+  const explicitNameRes = readConsistentNonEmptyString(
+    call,
+    ['name', 'toolName', 'tool'],
+    (val) => val.replace(/^Run\s+/i, '').trim()
+  )
+  if (!explicitNameRes.ok) return false
+  const explicitName = explicitNameRes.value ?? undefined
+  if (explicitName && trustedMeta.toolName && explicitName.toLowerCase() !== trustedMeta.toolName.toLowerCase()) {
+    return false
+  }
+
+  const name = trustedMeta.toolName ?? explicitName
   // ACP v1 can supply only the wrapper title and structured ServerName/ToolName.
-  const title = readFirstString(call, ['title'])?.replace(/^Run /, '')
-  const wrapper = (name ?? title) === 'call_mcp_tool'
-  const kind = readFirstString(call, ['kind'])
-  if (kind && DISALLOWED_AUTO_APPROVE_KINDS.has(kind) && !(wrapper && kind === 'execute')) return false
-  const kiro = parseNestedArgsObject(parseNestedArgsObject(meta?.kiro)?.mcpTool)
-  const identity = kiro?.version === 1 ? parseNestedArgsObject(kiro.identity) : undefined
-  const server = readFirstString(identity ?? call, ['serverName', 'server', 'mcpServer']) ??
-    readFirstString(input, ['ServerName', 'serverName', 'server', 'mcpServer'])
-  if (server && server !== OFFICE_TURN_SERVER) return false
-  if (identity || wrapper) {
-    const tool = readFirstString(identity ?? input, ['ToolName', 'toolName', 'tool'])
-    return server === OFFICE_TURN_SERVER && !!tool && tools.includes(tool)
+  const title = readFirstString(call, ['title'])?.replace(/^Run\s+/i, '').trim() || undefined
+  const titleIsWrapper = title?.toLowerCase() === 'call_mcp_tool'
+  const titleAllowsWrapper = !title || titleIsWrapper
+  const wrapper =
+    titleAllowsWrapper &&
+    (name?.toLowerCase() === 'call_mcp_tool' || (!name && titleIsWrapper))
+
+  const kind = typeof call.kind === 'string' ? call.kind.trim().toLowerCase() : ''
+  const isDisallowedKind =
+    DISALLOWED_AUTO_APPROVE_KINDS.has(kind) ||
+    kind === 'write' ||
+    kind === 'bash' ||
+    kind === 'shell'
+  if (kind && isDisallowedKind && !(wrapper && kind === 'execute')) return false
+
+  const callServerRes = readConsistentNonEmptyString(call, SUBAGENT_SERVER_KEYS)
+  if (!callServerRes.ok) return false
+  if (callServerRes.value && callServerRes.value !== OFFICE_TURN_SERVER) return false
+
+  const inputServerRes = readConsistentNonEmptyString(input, SUBAGENT_SERVER_KEYS)
+  if (!inputServerRes.ok) return false
+  if (inputServerRes.value && inputServerRes.value !== OFFICE_TURN_SERVER) return false
+
+  if (trustedMeta.hasKiroIdentity) {
+    return (
+      trustedMeta.serverName === OFFICE_TURN_SERVER &&
+      Boolean(trustedMeta.toolName) &&
+      tools.includes(trustedMeta.toolName!)
+    )
+  }
+  if (wrapper) {
+    const strictWrapper = parseStrictMcpWrapperInput(input, { requireArgs: false })
+    if (!strictWrapper || strictWrapper.serverName !== OFFICE_TURN_SERVER) return false
+    if (hasDisallowedSubagentInputKey(strictWrapper.args)) return false
+    return tools.includes(strictWrapper.toolName)
   }
   const key = name ?? (notification ? title : undefined)
   if (!key) return false
-  if (server === OFFICE_TURN_SERVER && tools.includes(key)) return true
-  const qualified = /^(?:mcp(?:__|_))?iipark[-_]turn(?:__|_)([a-zA-Z0-9_-]+)$/.exec(key)
-  return !!qualified && tools.includes(qualified[1])
+  const directServer = trustedMeta.serverName ?? callServerRes.value
+  if (directServer === OFFICE_TURN_SERVER && tools.includes(key)) return true
+  const qualified = /^(?:mcp(?:__|_))?iipark[-_]turn(?:__|[_:/.])([a-zA-Z0-9_-]+)$/.exec(key)
+  return Boolean(qualified && tools.includes(qualified[1]))
 }
 
 function extractWorkbenchMcpToolName(candidate: string): string | null {
@@ -1379,16 +1636,21 @@ interface AgyMcpToolIdentity {
   args?: Record<string, unknown>
 }
 
+const BOT_MCP_TOOL_NAME_SET = new Set<string>(BOT_MCP_TOOL_NAMES)
 const AGY_MEMORY_TOOL_NAME_RE =
   /^(?:mcp(?:__|_|:|\/))?(?:iipark[-_]memory)(?:__|_|:|\/|\.)(search_memory|list_memory_summaries|get_memories|save_memory|update_memory)$/i
 const AGY_SKILL_TOOL_NAME_RE =
   /^(?:mcp(?:__|_|:|\/))?(?:iipark[-_]skill)(?:__|_|:|\/|\.)(search_skill|read_skill|save_skill|update_skill)$/i
 const AGY_BOARD_OR_WORKBENCH_TOOL_RE =
-  /^(?:mcp(?:__|_|:|\/))?(iipark[-_](?:board|workbench|subagent))(?:__|_|:|\/|\.)([a-z0-9_-]+)$/i
+  /^(?:mcp(?:__|_|:|\/))?(iipark[-_](?:board|workbench|subagent|office|turn))(?:__|_|:|\/|\.)([a-z0-9_-]+)$/i
 const AGY_SUBAGENT_SPACED_TOOL_RE =
-  /^(?:mcp(?:\s+tool)?\s*[:\-]?\s*)?iipark[-_]subagent(?:\s*(?:__|_|:|\/|\.|—|-)\s*|\s+)(subagent_[a-z0-9_]+)$/i
+  /^(?:mcp(?:\s+tool)?\s*[:\-]?\s*)?iipark[-_]subagent(?:\s*(?:__|_|:|\/|\.|—|-|·)\s*|\s+)(subagent_[a-z0-9_]+)$/i
 const AGY_SUBAGENT_SUFFIXED_TOOL_RE =
   /^(subagent_[a-z0-9_]+)\s*\(\s*iipark[-_]subagent\s*\)$/i
+const AGY_OFFICE_SPACED_TOOL_RE =
+  /^(?:mcp(?:\s+tool)?\s*[:\-]?\s*)?iipark[-_]office(?:\s*(?:__|_|:|\/|\.|—|-|·)\s*|\s+)([a-z0-9_]+)$/i
+const AGY_OFFICE_SUFFIXED_TOOL_RE =
+  /^([a-z0-9_]+)\s*\(\s*iipark[-_]office\s*\)$/i
 
 function parseNestedArgsObject(raw: unknown): Record<string, unknown> | undefined {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -1430,10 +1692,15 @@ export function extractAgyMcpToolIdentity(
       )
       const normalizedServer = serverName.toLowerCase().replace(/_/g, '-')
       let normalizedTool = toolName.replace(/^Run\s+/i, '').trim().toLowerCase()
-      if (normalizedServer === 'iipark-subagent') {
+      if (
+        normalizedServer === 'iipark-subagent' ||
+        normalizedServer === 'iipark-office' ||
+        normalizedServer === 'iipark-turn'
+      ) {
         const prefixed =
           AGY_BOARD_OR_WORKBENCH_TOOL_RE.exec(normalizedTool) ??
-          AGY_SUBAGENT_SPACED_TOOL_RE.exec(normalizedTool)
+          AGY_SUBAGENT_SPACED_TOOL_RE.exec(normalizedTool) ??
+          AGY_OFFICE_SPACED_TOOL_RE.exec(normalizedTool)
         if (prefixed) {
           normalizedTool = (prefixed[2] ?? prefixed[1]).toLowerCase()
         }
@@ -1501,6 +1768,26 @@ export function extractAgyMcpToolIdentity(
       serverName: 'iipark-subagent',
       toolName,
       canonicalName: `mcp_iipark-subagent_${toolName}`,
+      args: rawInput
+    }
+  }
+  const spacedOfficeMatch = AGY_OFFICE_SPACED_TOOL_RE.exec(normalized)
+  if (spacedOfficeMatch?.[1] && BOT_MCP_TOOL_NAME_SET.has(spacedOfficeMatch[1].toLowerCase())) {
+    const toolName = spacedOfficeMatch[1].toLowerCase()
+    return {
+      serverName: 'iipark-office',
+      toolName,
+      canonicalName: `mcp_iipark-office_${toolName}`,
+      args: rawInput
+    }
+  }
+  const suffixedOfficeMatch = AGY_OFFICE_SUFFIXED_TOOL_RE.exec(normalized)
+  if (suffixedOfficeMatch?.[1] && BOT_MCP_TOOL_NAME_SET.has(suffixedOfficeMatch[1].toLowerCase())) {
+    const toolName = suffixedOfficeMatch[1].toLowerCase()
+    return {
+      serverName: 'iipark-office',
+      toolName,
+      canonicalName: `mcp_iipark-office_${toolName}`,
       args: rawInput
     }
   }
@@ -1613,8 +1900,15 @@ function formatAgyKnowledgeMcpTitle(
     if (identity.toolName === 'save_skill') return formatLabel({ label: 'saveSkill' })
     if (identity.toolName === 'update_skill') return formatLabel({ label: 'updateSkill' })
   }
-  if (identity.serverName === 'iipark-subagent' && isSubagentMcpToolName(identity.toolName)) {
+  if (
+    (identity.serverName === 'iipark-subagent' || identity.serverName === 'iipark-office') &&
+    isSubagentMcpToolName(identity.toolName)
+  ) {
     return formatLabel(...subagentTitleParts(identity.toolName) ?? [identity.toolName])
+  }
+  if (identity.serverName === 'iipark-office' || identity.serverName === 'iipark-turn') {
+    const officeParts = officeToolTitleParts(identity.toolName)
+    if (officeParts) return formatLabel(...officeParts)
   }
   return null
 }
@@ -1636,6 +1930,30 @@ export function friendlyAgyToolTitle(
   return agyToolHeading(rawTitle, kind, rawInput).title
 }
 
+function formatAgyMcpIdentityHeading(
+  mcpIdentity: AgyMcpToolIdentity,
+  rawInput?: Record<string, unknown>
+): ToolHeading {
+  const shorten = (s?: string) => (s ? (s.length > 68 ? `${s.slice(0, 68)}…` : s) : '')
+  if (mcpIdentity.serverName === 'iipark-browser') {
+    const browserTitle = formatAgyBrowserToolTitle(
+      `${mcpIdentity.serverName}:${mcpIdentity.toolName}`,
+      undefined,
+      mcpIdentity.args ?? rawInput
+    )
+    if (browserTitle) return browserTitle
+  }
+  if (isComputerServerName(mcpIdentity.serverName)) {
+    return formatAgyComputerToolTitleFromIdentity(mcpIdentity, rawInput)
+  }
+  const knowledgeTitle = formatAgyKnowledgeMcpTitle(mcpIdentity)
+  if (knowledgeTitle) return knowledgeTitle
+  return toolHeading({
+    template: 'adapter.tool.teamSkill',
+    detail: shorten(`${mcpIdentity.serverName}:${mcpIdentity.toolName}`)
+  })
+}
+
 function agyToolHeading(
   rawTitle: string | undefined,
   kind: string | undefined,
@@ -1651,12 +1969,7 @@ function agyToolHeading(
   // `read_skill`, and `call_mcp_tool` (kind='execute') are never misclassified as shell/file/generic tools.
   const mcpIdentity = extractAgyMcpToolIdentity(rawTitle, rawInput)
   if (mcpIdentity) {
-    if (isComputerServerName(mcpIdentity.serverName)) {
-      return formatAgyComputerToolTitleFromIdentity(mcpIdentity, rawInput)
-    }
-    const knowledgeTitle = formatAgyKnowledgeMcpTitle(mcpIdentity)
-    if (knowledgeTitle) return knowledgeTitle
-    return toolHeading({ template: 'adapter.tool.teamSkill', detail: shorten(`${mcpIdentity.serverName}:${mcpIdentity.toolName}`) })
+    return formatAgyMcpIdentityHeading(mcpIdentity, rawInput)
   }
 
   const command = readFirstString(rawInput, ['CommandLine', 'command_line', 'command', 'cmd'])
@@ -2061,9 +2374,13 @@ export async function buildAcpPromptBlocks(options: {
 export class AcpAgentAdapter implements AgentAdapter {
   public readonly kind: AcpKind
   private readonly runtimes = new Map<string, AcpSessionRuntime>()
+  private readonly processLeases = new Map<string, AcpProcessLease>()
+  private readonly pendingLeaseCreations = new Map<string, Promise<AcpProcessLease | null>>()
   private readonly idleTtlMs: number
+  private readonly inMemoryIdleTtlMs: number
   private readonly idleSweepIntervalMs: number
   private readonly maxRuntimes: number
+  private readonly maxInMemoryRuntimes: number
   private readonly catalogCacheTtlMs: number
   private idleSweepTimer: NodeJS.Timeout | null = null
   private cachedCatalog: AgentModelCatalog | null = null
@@ -2090,11 +2407,16 @@ export class AcpAgentAdapter implements AgentAdapter {
     this.kind = options?.kind ?? 'antigravity'
     this.onQuotaUpdate = options?.onQuotaUpdate
     this.idleTtlMs = Math.max(1_000, options?.idleTtlMs ?? DEFAULT_IDLE_TTL_MS)
+    this.inMemoryIdleTtlMs = Math.max(
+      1_000,
+      Math.min(this.idleTtlMs, options?.inMemoryIdleTtlMs ?? DEFAULT_IN_MEMORY_IDLE_TTL_MS)
+    )
     this.idleSweepIntervalMs = Math.max(
       250,
-      options?.idleSweepIntervalMs ?? Math.min(this.idleTtlMs, DEFAULT_IDLE_SWEEP_INTERVAL_MS)
+      options?.idleSweepIntervalMs ?? Math.min(this.inMemoryIdleTtlMs, DEFAULT_IDLE_SWEEP_INTERVAL_MS)
     )
     this.maxRuntimes = Math.max(1, options?.maxRuntimes ?? DEFAULT_MAX_RUNTIMES)
+    this.maxInMemoryRuntimes = Math.max(1, options?.maxInMemoryRuntimes ?? DEFAULT_MAX_IN_MEMORY_RUNTIMES)
     this.catalogCacheTtlMs = Math.max(0, options?.catalogCacheTtlMs ?? DEFAULT_CATALOG_CACHE_TTL_MS)
     this.resolveAgyAccountKey = options?.resolveAgyAccountKey
     this.resolveVersion = options?.resolveVersion
@@ -2137,7 +2459,8 @@ export class AcpAgentAdapter implements AgentAdapter {
     const evicted: string[] = []
     for (const [sessionId, rt] of Array.from(this.runtimes.entries())) {
       if (!this.isRuntimeIdle(rt)) continue
-      if (!rt.client.isAlive || nowMs - rt.lastUsedAt >= this.idleTtlMs) {
+      const ttlMs = rt.inMemoryThread ? this.inMemoryIdleTtlMs : this.idleTtlMs
+      if (!rt.client.isAlive || nowMs - rt.lastUsedAt >= ttlMs) {
         evicted.push(sessionId)
       }
     }
@@ -2150,15 +2473,35 @@ export class AcpAgentAdapter implements AgentAdapter {
     return evicted
   }
 
-  private async evictOverflowIdleRuntimes(excludeSessionId: string): Promise<void> {
-    const excess = this.runtimes.size - (this.maxRuntimes - 1)
-    if (excess <= 0) return
-    const candidates = Array.from(this.runtimes.values())
-      .filter((rt) => rt.sessionId !== excludeSessionId && this.isRuntimeIdle(rt))
-      .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
-      .slice(0, excess)
-    if (candidates.length > 0) {
-      await Promise.allSettled(candidates.map((rt) => this.closeSession(rt.sessionId)))
+  private async evictOverflowIdleRuntimes(excludeSessionId: string, incomingInMemory = false): Promise<void> {
+    const toClose: AcpSessionRuntime[] = []
+    if (!incomingInMemory) {
+      // In-memory / non-persisted isolated threads are exempt from ordinary runtime pressure.
+      const ordinary = Array.from(this.runtimes.values()).filter((rt) => !rt.inMemoryThread)
+      const excess = ordinary.length - (this.maxRuntimes - 1)
+      if (excess > 0) {
+        toClose.push(
+          ...ordinary
+            .filter((rt) => rt.sessionId !== excludeSessionId && this.isRuntimeIdle(rt))
+            .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+            .slice(0, excess)
+        )
+      }
+    }
+    // Separate hard cap on inMemoryThread runtimes so orphaned isolated threads cannot leak unboundedly.
+    const inMemory = Array.from(this.runtimes.values()).filter((rt) => rt.inMemoryThread)
+    const inMemoryLimit = incomingInMemory ? this.maxInMemoryRuntimes - 1 : this.maxInMemoryRuntimes
+    const inMemoryExcess = inMemory.length - inMemoryLimit
+    if (inMemoryExcess > 0) {
+      toClose.push(
+        ...inMemory
+          .filter((rt) => rt.sessionId !== excludeSessionId && this.isRuntimeIdle(rt))
+          .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+          .slice(0, inMemoryExcess)
+      )
+    }
+    if (toClose.length > 0) {
+      await Promise.allSettled(toClose.map((rt) => this.closeSession(rt.sessionId)))
     }
   }
 
@@ -2361,39 +2704,59 @@ export class AcpAgentAdapter implements AgentAdapter {
     const live = [...this.runtimes.values()].find(rt =>
       rt.client.isAlive && rt.acpSessionId && rt.envFingerprint === fingerprint
     )
+    const warmLease = !live
+      ? [...this.processLeases.values()].find(
+          (lease) => lease.client.isAlive && lease.capabilities && lease.envFingerprint === fingerprint
+        )
+      : undefined
     const isolation = this.resolveAgyIsolation()
-    if (isolation) checkAgyAccount(isolation.baseGeminiDir, isolation.agyAppDataDirName)
-    live?.overlay?.verify()
+    if (isolation && !live && !warmLease) {
+      await checkAgyAccount(isolation.baseGeminiDir, isolation.agyAppDataDirName)
+    }
+    await verifyPreparedOverlay(live?.overlay ?? warmLease?.overlay)
     const env = await acpProcessEnvironment(this.resolveExtraEnv())
     if (fingerprint !== this.currentEnvFingerprint()) throw new Error('ACP account changed before quota')
     const cwd = env.TMPDIR
     if (!cwd || cwd !== path.join(accountWorkingHome(env)!, '.tmp')) throw new Error('Invalid ACP temporary directory')
-    checkAgyDirectory(cwd)
+    await checkAgyDirectoryAsync(cwd)
     const args = acpArguments(this.kind, this.getSettings?.())
     if (isolation) args.push('--gemini-dir', isolation.baseGeminiDir, '--app-data-dir', isolation.agyAppDataDirName)
-    const client = live?.client ?? new AcpAgentConnection({
+    const reusedClient = live?.client ?? warmLease?.client
+    const client = reusedClient ?? new AcpAgentConnection({
       command: this.resolveBinary(), args,
       env, cwd, onNotification: () => {}
     })
     try {
-      const capabilities = live ? undefined : (await client.request<{
+      const capabilities = reusedClient ? undefined : (await client.request<{
         agentCapabilities?: { quota?: object; _meta?: { kiro?: { extensionMethods?: string[] } } }
       }>('initialize', this.initializeParams(), 15_000)).agentCapabilities
-      const supportsQuota = live ? live.supportsQuota : Boolean(capabilities?.quota)
+      const supportsQuota = live
+        ? live.supportsQuota
+        : warmLease?.capabilities
+          ? warmLease.capabilities.supportsQuota
+          : Boolean(capabilities?.quota)
       if (!supportsQuota) {
         // IIPark starts Kiro v3. Its account endpoint is optional per server.
         const methods = capabilities?._meta?.kiro?.extensionMethods
-        const available = live ? live.supportsKiroUsage : Array.isArray(methods) && methods.includes('_kiro/account/getUsage')
+        const available = live
+          ? live.supportsKiroUsage
+          : warmLease?.capabilities
+            ? warmLease.capabilities.supportsKiroUsage
+            : Array.isArray(methods) && methods.includes('_kiro/account/getUsage')
         if (this.kind !== 'kiro' || !available) return null
         return await client.request('_kiro/account/getUsage', {}, 10_000)
       }
       // claude-agent-acp performs its usage read through a live query. Never send a prompt.
-      if (!live?.acpSessionId && this.kind === 'claude') {
+      const hasWarmClaudeSession = Boolean(
+        live?.acpSessionId ||
+          (warmLease && Array.from(warmLease.sessions).some((s) => Boolean(s.acpSessionId)))
+      )
+      if (!hasWarmClaudeSession && this.kind === 'claude') {
         await client.request('session/new', { cwd, mcpServers: [] }, 20_000)
       }
       return await client.request('quota/status', {}, 10_000)
     } finally {
-      if (!live) await client.dispose()
+      if (!reusedClient) await client.dispose()
     }
   }
 
@@ -2417,7 +2780,7 @@ export class AcpAgentAdapter implements AgentAdapter {
 
     try {
       const agyIso = this.resolveAgyIsolation()
-      if (agyIso) checkAgyAccount(agyIso.baseGeminiDir, agyIso.agyAppDataDirName)
+      if (agyIso) await checkAgyAccount(agyIso.baseGeminiDir, agyIso.agyAppDataDirName)
       const settings = this.getSettings?.()
       const command = this.resolveBinary()
       const env = await acpProcessEnvironment(this.resolveExtraEnv())
@@ -2425,7 +2788,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       if (agyIso) {
         if (env.GEMINI_HOME !== agyIso.baseGeminiDir) throw uiException('accountInvalid')
         await mkdir(path.join(agyIso.baseGeminiDir, 'config', 'skills'), { recursive: true, mode: 0o700 })
-        await stripManagedAgyMcpConfig(agyIso.baseGeminiDir)
+        await stripManagedAgyMcpConfig(agyIso.baseGeminiDir, { accountVerified: true })
         acpArgs.push(
           '--gemini-dir',
           agyIso.baseGeminiDir,
@@ -2672,8 +3035,8 @@ export class AcpAgentAdapter implements AgentAdapter {
       await this.syncAcpModeAndModel(
         rt,
         rt.permissionMode,
-        patch.modelId ?? null,
-        patch.reasoningEffort ?? null
+        patch.modelId !== undefined ? patch.modelId : rt.appliedModelId,
+        patch.reasoningEffort !== undefined ? patch.reasoningEffort : (rt.appliedEffort ?? null)
       )
     }
   }
@@ -2699,7 +3062,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       knowledgeMcp,
       {
         includeKnowledgeInAcp: !rt.usesEagerConfigFile,
-        includeSubagentInAcp: !rt.usesEagerSubagentConfigFile
+        includeSubagentInAcp: true
       },
       subagentMcp,
       computerMcp
@@ -2755,7 +3118,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       params.knowledgeMcp,
       {
         includeKnowledgeInAcp: !rt.usesEagerConfigFile,
-        includeSubagentInAcp: !rt.usesEagerSubagentConfigFile
+        includeSubagentInAcp: true
       },
       params.subagentMcp,
       params.computerMcp
@@ -2893,7 +3256,25 @@ export class AcpAgentAdapter implements AgentAdapter {
       }
     } finally {
       if (onAbort) params.signal?.removeEventListener('abort', onAbort)
-      params.onUsage?.(this.kind, params.modelId ?? null, readTokenUsage(promptResult?.usage))
+      const rawForkUsage =
+        promptResult?.usage && typeof promptResult.usage === 'object' && !Array.isArray(promptResult.usage)
+          ? (promptResult.usage as Record<string, unknown>)
+          : null
+      const forkFields = rawForkUsage ? readAcpRawUsageFields(rawForkUsage) : null
+      const forkIncludesCached = acpInputIncludesCached(
+        this.kind,
+        rawForkUsage,
+        forkFields?.inputTokens,
+        forkFields?.cachedTokens,
+        forkFields?.cacheWriteTokens
+      )
+      const resolvedForkModelId =
+        params.modelId ?? rt.appliedModelId ?? this.cachedCatalog?.defaultModelId ?? null
+      params.onUsage?.(
+        this.kind,
+        resolvedForkModelId,
+        readTokenUsage(promptResult?.usage, { inputIncludesCached: forkIncludesCached })
+      )
       if (timer) clearTimeout(timer)
       if (rt.activeTurn === ephemeralTurn) {
         rt.activeTurn = null
@@ -2912,8 +3293,12 @@ export class AcpAgentAdapter implements AgentAdapter {
       params.permissionMode === 'plan' && params.requirePlanMode && params.declineAllApprovals &&
       config.officeTurnTools.every(name => /^[a-zA-Z0-9_-]+$/.test(name))
     if (config?.officeTurnTools && !officeTurn) throw uiException('officePermission')
-    if (params.reuseOfficeTurnToken && (!officeTurn || !isolatedSession(params) || !threadContinuation(params) ||
-        params.resetThread || params.externalThreadId)) throw uiException('sessionChanged')
+    if (params.reuseOfficeTurnToken) {
+      const validSession = isolatedSession(params)
+        ? threadContinuation(params) && !params.resetThread && !params.externalThreadId
+        : params.officeToolSignature && Boolean(params.resetThread) !== Boolean(params.externalThreadId)
+      if (!officeTurn || !validSession) throw uiException('sessionChanged')
+    }
     if (params.browserCli) {
       const validScope = params.browserCli.bossChat ? !config || config.currentDepth === 0 : config && config.currentDepth > 0
       if (!validScope || params.employeeLocalOnly || params.declineAllApprovals || isolatedSession(params) ||
@@ -2933,6 +3318,9 @@ export class AcpAgentAdapter implements AgentAdapter {
     }
     if (params.employeeLocalOnly && params.serviceTier === 'priority') {
       throw uiException('standard')
+    }
+    if (isolatedSession(params) && this.kind !== 'antigravity' && this.kind !== 'claude') {
+      throw uiException('isolation')
     }
     const rt = await this.ensureRuntime(params)
 
@@ -2989,7 +3377,7 @@ export class AcpAgentAdapter implements AgentAdapter {
     }
 
     if (params.signal?.aborted) {
-      params.callbacks.onEvent({ type: 'turn_completed', sessionId: params.sessionId, messageId: params.messageId })
+      params.callbacks.onEvent({ type: 'turn_completed', stopped: true, sessionId: params.sessionId, messageId: params.messageId })
       return
     }
     const turnId = randomUUID()
@@ -3006,7 +3394,6 @@ export class AcpAgentAdapter implements AgentAdapter {
       declineAllApprovals: Boolean(params.declineAllApprovals),
       knowledgeExtractionOnly: Boolean(params.knowledgeExtractionOnly),
       promptTracker,
-      steerCount: 0,
       callbacks: params.callbacks,
       activeThinkingId: null,
       activeTextId: null,
@@ -3046,8 +3433,10 @@ export class AcpAgentAdapter implements AgentAdapter {
           knownCmds.add(requested)
         }
       }
-      const shouldInjectInitialContext =
-        createdFresh || Boolean(rt.needsPostCompactContextRefresh) || Boolean(params.reinjectSystemContext)
+      const context = params.systemContext ?? params.fallbackSystemContext
+      const meetingContext = params.meetingImages && context ? createHash('sha256').update(context).digest('hex') : undefined
+      const shouldInjectInitialContext = createdFresh || Boolean(rt.needsPostCompactContextRefresh) ||
+        Boolean(params.reinjectSystemContext && (!meetingContext || rt.meetingContext !== meetingContext))
       const continuation = threadContinuation(params)
       const content = !shouldInjectInitialContext && rt.continuationReady && continuation
         ? continuation.update : params.text
@@ -3055,12 +3444,16 @@ export class AcpAgentAdapter implements AgentAdapter {
         ? `${content}\n\nInclude turnKey="${params.messageId}" in every tool call this turn. Never say it aloud.`
         : content
       rt.continuationReady = false
-      const initialContext = shouldInjectInitialContext
-        ? (params.systemContext ?? params.fallbackSystemContext)
-        : undefined
+      // Isolated Claude ACP sessions already receive `systemPrompt` via `_meta.claudeCode.options.systemPrompt`
+      // on `session/new`; skip duplicating it into Block 0 of the Turn-1 user prompt.
+      const claudeSessionDeliveredSystemPrompt =
+        createdFresh && (Boolean(rt.sessionDeliveredSystemPrompt) || (isolatedSession(params) && this.kind === 'claude'))
+      rt.sessionDeliveredSystemPrompt = false
+      const initialContext = shouldInjectInitialContext && !claudeSessionDeliveredSystemPrompt ? context : undefined
       // Keep the catalog scoped to this ACP session. Changing a Bot's links should also reach a warm thread.
+      // Only emit the cleared-list notice when this session previously delivered a non-empty skill catalog.
       const library = params.librarySkills ?? []
-      const catalog = params.librarySkills && (library.length || rt.libraryCatalog || !createdFresh)
+      const catalog = params.librarySkills && (library.length || rt.libraryCatalog)
         ? libraryGuide(library, rt.skillLinks?.paths) : undefined
       const libraryUpdate = shouldInjectInitialContext || rt.libraryCatalog !== catalog ? catalog : undefined
       const turnSystemContext = [initialContext, params.knowledgeContext, libraryUpdate].filter(Boolean).join('\n\n') || undefined
@@ -3081,7 +3474,7 @@ export class AcpAgentAdapter implements AgentAdapter {
 
       if (params.signal?.aborted) {
         rt.activeTurn = null
-        params.callbacks.onEvent({ type: 'turn_completed', sessionId: params.sessionId, messageId: params.messageId })
+        params.callbacks.onEvent({ type: 'turn_completed', stopped: true, sessionId: params.sessionId, messageId: params.messageId })
         return
       }
 
@@ -3122,27 +3515,75 @@ export class AcpAgentAdapter implements AgentAdapter {
         }
       }
 
-      trackAcpPrompt(promptTracker, sendInitialPrompt(), true)
+      trackAcpPrompt(promptTracker, sendInitialPrompt(), true, { agentKind: this.kind })
       await promptTracker.drained
 
       if (promptTracker.lastAcceptedError) {
         throw promptTracker.lastAcceptedError.error
       }
 
-      rt.libraryCatalog = catalog
+      if (params.librarySkills) rt.libraryCatalog = library.length ? catalog : undefined
       const promptRes = promptTracker.lastResult
+      if (rt.activeTurn && (promptRes?.compacted === true || promptRes?.stopReason === 'compacted')) {
+        rt.activeTurn.compacted = true
+        rt.needsPostCompactContextRefresh = true
+      }
       const finalUsage = promptRes?.usage ?? promptTracker.lastUsage
       if (finalUsage && rt.activeTurn) {
-        const inputTokens =
-          typeof finalUsage.inputTokens === 'number' ? finalUsage.inputTokens : undefined
-        const cachedTokens =
-          typeof finalUsage.cachedReadTokens === 'number'
-            ? finalUsage.cachedReadTokens
-            : undefined
+        const rawFields = readAcpRawUsageFields(finalUsage)
+        const inputTokens = rawFields.inputTokens
+        const cachedTokens = rawFields.cachedTokens
+        const cacheWriteTokens = rawFields.cacheWriteTokens
+        const outputTokens = rawFields.outputTokens
+        const inputIncludesCached = acpInputIncludesCached(
+          this.kind,
+          finalUsage,
+          inputTokens,
+          cachedTokens,
+          cacheWriteTokens
+        )
         const rawPromptOccupied =
-          inputTokens !== undefined || cachedTokens !== undefined
-            ? (inputTokens ?? 0) + (cachedTokens ?? 0)
+          inputTokens !== undefined || cachedTokens !== undefined || cacheWriteTokens !== undefined
+            ? (inputIncludesCached
+                ? Math.max(inputTokens ?? 0, cachedTokens ?? 0) + (cacheWriteTokens ?? 0)
+                : (inputTokens ?? 0) + (cachedTokens ?? 0) + (cacheWriteTokens ?? 0))
             : Number(finalUsage.totalTokens ?? finalUsage.used ?? 0)
+        // Accumulate per-session cumulative usage across turns on this ACP session.
+        const turnAccum = promptTracker.accumulatedUsage
+        const addInput = turnAccum?.inputTokens ?? inputTokens ?? 0
+        const addCached = turnAccum?.cachedTokens ?? cachedTokens
+        const addCacheWrite = turnAccum?.cacheWriteTokens ?? cacheWriteTokens ?? 0
+        const addOutput = turnAccum?.outputTokens ?? outputTokens ?? 0
+        const hasNewCacheTelemetry = addCached !== null && addCached !== undefined || addCacheWrite > 0
+        if (addInput > 0 || (addCached ?? 0) > 0 || addCacheWrite > 0 || addOutput > 0) {
+          const prev = rt.cumulativeUsage
+          rt.cumulativeUsage = {
+            inputTokens: (prev?.inputTokens ?? 0) + addInput,
+            cachedTokens: (prev?.cachedTokens ?? 0) + (addCached ?? 0),
+            cacheWriteTokens: (prev?.cacheWriteTokens ?? 0) + addCacheWrite,
+            outputTokens: (prev?.outputTokens ?? 0) + addOutput,
+            hasCachedTelemetry: Boolean(prev?.hasCachedTelemetry || hasNewCacheTelemetry),
+            inputIncludesCached
+          }
+        }
+        const cum = rt.cumulativeUsage
+        const cacheHitRate =
+          computeCacheHitRate(
+            cum
+              ? {
+                  inputTokens: cum.inputTokens,
+                  cachedTokens: cum.hasCachedTelemetry ? cum.cachedTokens : null,
+                  cacheWriteTokens: cum.cacheWriteTokens,
+                  inputIncludesCached: cum.inputIncludesCached
+                }
+              : {
+                  inputTokens,
+                  cachedTokens,
+                  cacheWriteTokens,
+                  inputIncludesCached
+                },
+            { inputIncludesCached: cum?.inputIncludesCached ?? inputIncludesCached }
+          ) ?? undefined
         // Prefer single-invocation usage_update snapshot when present; otherwise prevent
         // multi-step tool loops from inflating summed promptRes.usage into false auto-compact triggers.
         const stepCount = Math.max(1, rt.activeTurn.startedTools.size + 1)
@@ -3177,11 +3618,19 @@ export class AcpAgentAdapter implements AgentAdapter {
               usedTokens: singleInvocationOccupied,
               contextWindow: effectiveWindow,
               inputTokens,
-              outputTokens:
-                typeof finalUsage.outputTokens === 'number'
-                  ? finalUsage.outputTokens
-                  : undefined,
+              outputTokens,
               cachedTokens,
+              ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+              inputIncludesCached,
+              ...(cum
+                ? {
+                    cumulativeInputTokens: cum.inputTokens,
+                    ...(cum.hasCachedTelemetry ? { cumulativeCachedTokens: cum.cachedTokens } : {}),
+                    ...(cum.cacheWriteTokens > 0 ? { cumulativeCacheWriteTokens: cum.cacheWriteTokens } : {}),
+                    cumulativeOutputTokens: cum.outputTokens
+                  }
+                : {}),
+              ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
               percent:
                 effectiveWindow > 0
                   ? Math.min(100, Math.max(0, Math.round((singleInvocationOccupied / effectiveWindow) * 100)))
@@ -3192,10 +3641,12 @@ export class AcpAgentAdapter implements AgentAdapter {
       }
 
       this.closeActiveThinking(rt)
-      if (shouldInjectInitialContext && initialContext) {
+      if (shouldInjectInitialContext && (initialContext || (claudeSessionDeliveredSystemPrompt && context))) {
         rt.needsPostCompactContextRefresh = false
       }
       const finished = rt.activeTurn
+      rt.meetingContext = finished && !promptTracker.isAborted() && promptRes?.stopReason !== 'cancelled'
+        ? meetingContext : undefined
       if (finished) this.cancelPendingPrompts(rt, id => !id)
       rt.activeTurn = null
       rt.continuationReady = !!continuation && !!finished && !promptTracker.isAborted() &&
@@ -3209,7 +3660,9 @@ export class AcpAgentAdapter implements AgentAdapter {
           sessionId: params.sessionId,
           turnId: finished.turnId,
           messageId: finished.messageId,
-          stopped: promptRes?.stopReason === 'cancelled',
+          stopped: promptRes?.stopReason === 'cancelled' || Boolean(params.signal?.aborted) || promptTracker.isAborted(),
+          ...(finished.compacted && { compacted: true }),
+          ...(finished.quietToolAfterText && { acpQuietToolAfterText: true }),
           ...(promptRes?.stopReason === 'max_tokens' || promptRes?.stopReason === 'max_turn_requests'
             ? { acpLimitReached: true } : {}),
           durationMs: Math.max(0, completedNow - finished.startedAtMs)
@@ -3230,11 +3683,14 @@ export class AcpAgentAdapter implements AgentAdapter {
           sessionId: params.sessionId,
           turnId: failedTurn.turnId,
           messageId: failedTurn.messageId,
+          ...(failedTurn.compacted ? { compacted: true } : {}),
           ...failure
         })
       }
     } finally {
-      params.onUsage?.(this.kind, params.modelId, promptTracker.accumulatedUsage)
+      const resolvedModelId =
+        params.modelId ?? rt.appliedModelId ?? this.cachedCatalog?.defaultModelId ?? null
+      params.onUsage?.(this.kind, resolvedModelId, promptTracker.accumulatedUsage)
       rt.lastUsedAt = Date.now()
     }
   }
@@ -3320,12 +3776,12 @@ export class AcpAgentAdapter implements AgentAdapter {
     const onSteerAccepted = () => {
       if (rt.activeTurn !== turn) return
       this.closeActiveThinking(rt)
-      turn.steerCount = (turn.steerCount ?? 0) + 1
     }
 
     const entry = trackAcpPrompt(tracker, sendSteerPrompt(), false, {
       predecessor,
-      onAccepted: onSteerAccepted
+      onAccepted: onSteerAccepted,
+      agentKind: this.kind
     })
 
     let abortListener: (() => void) | null = null
@@ -3632,6 +4088,134 @@ export class AcpAgentAdapter implements AgentAdapter {
     return { ok: true }
   }
 
+  private supportsProcessPooling(): boolean {
+    return !isCustomAgentKind(this.kind)
+  }
+
+  private routeLeaseNotification(lease: AcpProcessLease, notif: AcpMessage): void {
+    if (notif.method === 'quota/status_update') {
+      if (
+        lease.capabilities?.supportsQuota &&
+        lease.accountKey === this.resolveAccountKey() &&
+        lease.envFingerprint === this.currentEnvFingerprint()
+      ) {
+        this.onQuotaUpdate?.(this.kind, notif.params)
+      }
+      return
+    }
+    const sessions = Array.from(lease.sessions)
+    if (sessions.length === 0) return
+    if (sessions.length === 1 && !lease.everMultiplexed) {
+      this.handleNotification(sessions[0]!, notif)
+      return
+    }
+    const p = (notif.params ?? {}) as Record<string, unknown>
+    const sid =
+      this.kind === 'opencode' && notif.method === 'opencode/session/child_update'
+        ? readFirstString(p, ['rootSessionId'])
+        : typeof p.sessionId === 'string' && p.sessionId.trim()
+          ? p.sessionId.trim()
+          : null
+    if (sid) {
+      for (const rt of sessions) {
+        if (
+          rt.activeTurn?.acpSessionId === sid ||
+          rt.acpSessionId === sid ||
+          this.resolveSubagent(rt, sid)
+        ) {
+          this.handleNotification(rt, notif)
+          return
+        }
+        if (rt.abandonedForkIds.has(sid)) return
+      }
+      if (notif.method === 'session/update') {
+        const update = (p.update ?? {}) as Record<string, unknown>
+        if (update.sessionUpdate === 'available_commands_update' && lease.pendingSessionCreateRt) {
+          this.handleNotification(lease.pendingSessionCreateRt, notif)
+        }
+      }
+      return
+    }
+    if (sessions.length === 1 && lease.pendingSessionCreateRt === sessions[0]) {
+      this.handleNotification(sessions[0]!, notif)
+    }
+  }
+
+  private async routeLeaseServerRequest(
+    lease: AcpProcessLease,
+    req: AcpMessage
+  ): Promise<unknown> {
+    const cancelled =
+      req.method === 'elicitation/create'
+        ? { action: 'cancel' }
+        : this.kind === 'workbuddy' && req.method === '_codebuddy.ai/question'
+          ? { outcome: 'cancelled' }
+          : { outcome: { outcome: 'cancelled' } }
+    const sessions = Array.from(lease.sessions)
+    if (sessions.length === 0) return cancelled
+    if (sessions.length === 1 && !lease.everMultiplexed) {
+      return this.handleServerRequest(sessions[0]!, req)
+    }
+    const p = (req.params ?? {}) as Record<string, unknown>
+    const reqSessionId =
+      typeof p.sessionId === 'string' && p.sessionId.trim() ? p.sessionId.trim() : null
+    if (reqSessionId) {
+      const owner = sessions.find(
+        (rt) =>
+          rt.activeTurn?.acpSessionId === reqSessionId ||
+          rt.acpSessionId === reqSessionId ||
+          Boolean(this.resolveSubagent(rt, reqSessionId))
+      )
+      if (owner) return this.handleServerRequest(owner, req)
+    }
+    return cancelled
+  }
+
+  private handleRuntimeProcessExit(rt: AcpSessionRuntime): void {
+    if (this.runtimes.get(rt.sessionId) === rt) {
+      this.runtimes.delete(rt.sessionId)
+      if (this.runtimes.size === 0) {
+        this.stopIdleSweepTimer()
+      }
+    }
+    const emit = rt.activeTurn?.callbacks.onEvent ?? rt.onEvent
+    for (const [approvalId, pending] of Array.from(rt.pendingApprovals.entries())) {
+      rt.pendingApprovals.delete(approvalId)
+      try {
+        emit({
+          type: 'approval_resolved',
+          sessionId: rt.sessionId,
+          ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
+          approvalId,
+          status: 'denied',
+          chosenOption: 'cancelled'
+        })
+      } catch {
+        // Best-effort cleanup event emission during process exit
+      }
+      pending.resolve({ outcome: { outcome: 'cancelled' } })
+    }
+    rt.pendingApprovals.clear()
+    for (const [questionId, pending] of Array.from(rt.pendingQuestions.entries())) {
+      rt.pendingQuestions.delete(questionId)
+      try {
+        emit({
+          type: 'ask_question_resolved',
+          sessionId: rt.sessionId,
+          ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
+          questionId,
+          status: 'cancelled'
+        })
+      } catch {
+        // Best-effort cleanup event emission during process exit
+      }
+      pending.resolve({ outcome: { outcome: 'cancelled' } })
+    }
+    rt.pendingQuestions.clear()
+    rt.subagents.clear()
+    rt.subagentAliases.clear()
+  }
+
   public async closeSession(sessionId: string): Promise<void> {
     const rt = this.runtimes.get(sessionId)
     if (!rt) return
@@ -3642,9 +4226,34 @@ export class AcpAgentAdapter implements AgentAdapter {
     this.cancelPendingPrompts(rt)
     rt.subagents.clear()
     rt.subagentAliases.clear()
+    const lease = rt.processLease
+    if (lease) {
+      lease.sessions.delete(rt)
+      if (lease.pendingSessionCreateRt === rt) {
+        lease.pendingSessionCreateRt = null
+      }
+      if (lease.sessions.size > 0) {
+        const cancelTargetId = rt.activeTurn?.acpSessionId ?? rt.acpSessionId
+        if (rt.activeTurn && cancelTargetId && lease.client.isAlive) {
+          lease.client.notify('session/cancel', { sessionId: cancelTargetId })
+        }
+        if (rt.supportsSessionClose && rt.acpSessionId && lease.client.isAlive) {
+          void lease.client.request('session/close', { sessionId: rt.acpSessionId }, 5_000).catch(() => undefined)
+        }
+        return
+      }
+      if (this.processLeases.get(lease.key) === lease) {
+        this.processLeases.delete(lease.key)
+      }
+    }
     try { await rt.client.dispose() } finally {
-      rt.skillLinks?.cleanup()
-      rt.overlay?.cleanup()
+      if (lease) {
+        lease.skillLinks?.cleanup()
+        lease.overlay?.cleanup()
+      } else {
+        rt.skillLinks?.cleanup()
+        rt.overlay?.cleanup()
+      }
     }
   }
 
@@ -3666,6 +4275,20 @@ export class AcpAgentAdapter implements AgentAdapter {
     this.stopIdleSweepTimer()
     const ids = Array.from(this.runtimes.keys())
     await Promise.allSettled(ids.map((id) => this.closeSession(id)))
+    const leftoverLeases = Array.from(this.processLeases.values())
+    this.processLeases.clear()
+    await Promise.allSettled(
+      leftoverLeases.map(async (lease) => {
+        try {
+          await lease.client.dispose()
+        } catch {
+          // ignore
+        } finally {
+          lease.skillLinks?.cleanup()
+          lease.overlay?.cleanup()
+        }
+      })
+    )
   }
 
   private modelSelection(rt: AcpSessionRuntime, requested: string | null, effort: ReasoningEffort | null) {
@@ -3689,12 +4312,35 @@ export class AcpAgentAdapter implements AgentAdapter {
     const selection = this.modelSelection(rt, modelId, reasoningEffort)
     modelId = selection.modelId
     const { concreteModelId } = selection
+    const targetModelKey = concreteModelId ?? null
     if (rt.employeeLocalOnly) {
+      const modelAlreadyApplied =
+        rt.appliedPermissionMode !== undefined &&
+        rt.appliedPermissionMode !== null &&
+        rt.appliedModelId === modelId &&
+        rt.appliedModelKey === targetModelKey &&
+        (concreteModelId !== undefined || (rt.appliedEffort ?? null) === reasoningEffort)
+      if (rt.appliedModeId !== null && rt.appliedPermissionMode === permissionMode && modelAlreadyApplied) {
+        return
+      }
       rt.appliedModeId = await applyAcpOptions(
-        this.kind, rt.client, rt.acpSessionId, rt.options, permissionMode, modelId, reasoningEffort, { concreteModelId }
+        this.kind,
+        rt.client,
+        rt.acpSessionId,
+        rt.options,
+        permissionMode,
+        modelAlreadyApplied ? null : modelId,
+        modelAlreadyApplied && concreteModelId !== undefined ? null : reasoningEffort,
+        {
+          concreteModelId: modelAlreadyApplied ? undefined : concreteModelId,
+          ...(modelAlreadyApplied ? { skipModel: true } : {})
+        }
       )
       if (modelId !== rt.appliedModelId) rt.lastContextWindow = undefined
+      rt.appliedPermissionMode = permissionMode
       rt.appliedModelId = modelId
+      rt.appliedModelKey = targetModelKey
+      rt.appliedEffort = reasoningEffort
       return
     }
 
@@ -3717,7 +4363,9 @@ export class AcpAgentAdapter implements AgentAdapter {
       }
       rt.appliedModeId = await applyAcpOptions(this.kind, rt.client, rt.acpSessionId, rt.options, permissionMode, modelId, reasoningEffort)
       if (modelId && modelId !== rt.appliedModelId) rt.lastContextWindow = undefined
+      rt.appliedPermissionMode = permissionMode
       if (modelId) rt.appliedModelId = modelId
+      rt.appliedEffort = reasoningEffort
       return
     }
     const modeId = mapPermissionToAgyModeId(permissionMode)
@@ -3732,7 +4380,11 @@ export class AcpAgentAdapter implements AgentAdapter {
 
     if (rt.appliedModelId !== modelId) rt.lastContextWindow = undefined
     if (concreteModelId) {
-      if (rt.appliedModelKey === concreteModelId) return
+      if (rt.appliedModelKey === concreteModelId) {
+        rt.appliedPermissionMode = permissionMode
+        rt.appliedEffort = reasoningEffort
+        return
+      }
       try {
         await rt.client.request('session/set_model', { sessionId: rt.acpSessionId, modelId: concreteModelId }, 10_000)
       } catch (err) {
@@ -3743,8 +4395,10 @@ export class AcpAgentAdapter implements AgentAdapter {
     } else {
       await applyAcpModel(rt.client, rt.acpSessionId, rt.options, modelId, reasoningEffort)
     }
+    rt.appliedPermissionMode = permissionMode
     rt.appliedModelId = modelId
-    rt.appliedModelKey = concreteModelId ?? null
+    rt.appliedModelKey = targetModelKey
+    rt.appliedEffort = reasoningEffort
   }
 
   private async ensureRuntime(params: AgentSendTurnParams): Promise<AcpSessionRuntime> {
@@ -3765,14 +4419,47 @@ export class AcpAgentAdapter implements AgentAdapter {
     // Only a turn-key-protected grant can be reattached to a live session. All other
     // grants still require an exact token match, including ordinary worker tools.
     const mcp = params.reuseOfficeTurnToken ? { ...params.subagentMcp, token: undefined } : params.subagentMcp
+    // Permission mode changes are applied live via syncAcpModeAndModel / applyLiveConfig;
+    // only computer-control token injection across plan/read-only boundaries affects process env.
+    const allowComputerToken = Boolean(params.computerMcp) &&
+      shouldInjectAcpComputerToken(params.permissionMode, params.sandboxOverride)
+    // BrowserTransport keeps tokens session-stable; token only changes on revocation/reissue,
+    // which MUST trigger a respawn so the warm process refreshes IIPARK_BROWSER_TOKEN.
+    const browserCliFp = params.browserCli
+      ? {
+          bossChat: Boolean(params.browserCli.bossChat),
+          binDir: params.browserCli.binDir,
+          socketPath: params.browserCli.socketPath,
+          token: params.browserCli.token
+        }
+      : null
     const desiredFp = createHash('sha256').update(JSON.stringify([
       desiredEnvFp, agyIso, params.cwd, params.additionalDirectories, params.writableAdditionalDirectories,
-      params.permissionMode, params.requirePlanMode, isolatedSession(params), params.meetingImages,
-      params.mcpEnv, params.browserMcp, params.browserCli, params.workbenchMcp, params.knowledgeMcp, mcp, params.computerMcp,
-      continuation?.signature,
+      allowComputerToken, isolatedSession(params), Boolean(params.isolatedToolOnly), params.meetingImages,
+      params.mcpEnv, params.browserMcp, browserCliFp, params.workbenchMcp, params.knowledgeMcp, mcp, params.computerMcp,
+      continuation?.signature, params.officeToolSignature,
       nativeSkills.map(skill => [skill.path, skill.revision, skill.name, skill.description])
     ])).digest('hex')
-    if (agyIso) checkAgyAccount(agyIso.baseGeminiDir, agyIso.agyAppDataDirName, agyIso.sharedAgyGeminiDir)
+    const processLeaseKey = createHash('sha256').update(JSON.stringify([
+      desiredEnvFp,
+      agyIso,
+      params.cwd,
+      params.additionalDirectories,
+      params.writableAdditionalDirectories,
+      Boolean(params.employeeLocalOnly),
+      allowComputerToken,
+      isolatedSession(params),
+      Boolean(params.isolatedToolOnly),
+      Boolean(params.meetingImages),
+      isolatedSession(params) ? (params.subagentMcp?.officeTurnTools ?? null) : null,
+      params.mcpEnv,
+      params.browserMcp,
+      browserCliFp,
+      params.workbenchMcp,
+      params.knowledgeMcp,
+      allowComputerToken ? params.computerMcp : null,
+      nativeSkills.map(skill => [skill.path, skill.revision, skill.name, skill.description])
+    ])).digest('hex')
     const existing = this.runtimes.get(params.sessionId)
     // Warm prompts require the same account, mounts and MCP grants as ordinary turns.
     if (
@@ -3781,9 +4468,13 @@ export class AcpAgentAdapter implements AgentAdapter {
       !existing.initializing && existing.client.isAlive &&
       existing.cwd === params.cwd &&
       (!continuation || (existing.acpSessionId && existing.continuationReady && this.isRuntimeIdle(existing))) &&
+      // The old bearer has no binding between turns. Only reattach on the
+      // same idle native session, with the same account, tool schemas and scope.
+      (!params.officeToolSignature || (params.externalThreadId && existing.acpSessionId === params.externalThreadId &&
+        !params.resetThread && this.isRuntimeIdle(existing))) &&
       existing.runtimeFingerprint === desiredFp
     ) {
-      existing.overlay?.verify()
+      await verifyPreparedOverlay(existing.overlay)
       if (params.reuseOfficeTurnToken) {
         params.signal?.throwIfAborted()
         if (!existing.officeTurnToken) throw uiException('officePermission')
@@ -3806,242 +4497,392 @@ export class AcpAgentAdapter implements AgentAdapter {
       await this.closeSession(params.sessionId)
     }
 
-    await this.evictOverflowIdleRuntimes(params.sessionId)
+    const inMemoryThread = Boolean(continuation || (isolatedSession(params) && this.kind === 'claude'))
+    if (inMemoryThread) params.signal?.throwIfAborted()
+    await this.evictOverflowIdleRuntimes(params.sessionId, inMemoryThread)
 
-    const acpArgs = acpArguments(this.kind, this.getSettings?.())
-    if (this.kind === 'antigravity' || this.kind === 'copilot') {
-      for (const dir of params.additionalDirectories ?? []) acpArgs.push('--add-dir', dir)
-    }
     const usesEagerConfigFile = Boolean(agyIso && params.knowledgeMcp)
-    const usesEagerSubagentConfigFile = Boolean(agyIso && params.subagentMcp && !isolatedSession(params))
-    const browserEnv: Record<string, string> = params.browserCli ? {
-      IIPARK_BROWSER_SOCKET: params.browserCli.socketPath,
-      IIPARK_BROWSER_TOKEN: params.browserCli.token
-    } : {}
-    // Keep IIPARK_MCP_*, IIPARK_BROWSER_*, and AGY_CLI_DISABLE_AUTO_UPDATE authoritative over user extra env
-    const env = await acpProcessEnvironment({
-      ...extraEnv,
-      ...browserEnv,
-      ...(params.mcpEnv
-        ? {
-            IIPARK_MCP_URL: params.mcpEnv.IIPARK_MCP_URL,
-            IIPARK_MCP_TOKEN: params.mcpEnv.IIPARK_MCP_TOKEN
-          }
-        : {}),
-      ...(params.browserMcp
-        ? {
-            IIPARK_BROWSER_URL: params.browserMcp.baseUrl,
-            IIPARK_BROWSER_TOKEN: params.browserMcp.token
-          }
-        : {}),
-      ...(params.computerMcp
-        ? {
-            IIPARK_COMPUTER_URL: params.computerMcp.baseUrl,
-            IIPARK_COMPUTER_TOKEN: params.computerMcp.token,
-            ...(params.computerMcp.sessionId
-              ? { IIPARK_COMPUTER_SESSION_ID: params.computerMcp.sessionId }
-              : {})
-          }
-        : {}),
-      ...(params.workbenchMcp
-        ? {
-            IIPARK_WORKBENCH_URL: params.workbenchMcp.baseUrl,
-            IIPARK_WORKBENCH_TOKEN: params.workbenchMcp.token
-          }
-        : {})
-    })
-    if (agyIso && env.GEMINI_HOME !== agyIso.baseGeminiDir) throw uiException('accountInvalid')
-    if (params.employeeLocalOnly) {
-      for (const key of Object.keys(env)) {
-        if (key.startsWith('IIPARK_') && !Object.hasOwn(browserEnv, key)) delete env[key]
-      }
-    }
-    for (const rawBinDir of [params.browserCli?.binDir, params.browserMcp?.binDir, params.computerMcp?.binDir]) {
-      const binDir = rawBinDir?.trim()
-      if (!binDir) continue
-      const currentPath = env.PATH ?? ''
-      const segments = currentPath
-        .split(path.delimiter)
-        .filter((s) => s.length > 0 && s !== binDir)
-      env.PATH = [binDir, ...segments].join(path.delimiter)
-    }
 
-    params.signal?.throwIfAborted()
-    let rtRef: AcpSessionRuntime | null = null
-    const skillFiles = agyIso && !isolatedSession(params)
-      ? await antigravitySkillFiles(agyIso.agyGeminiDir, agyIso.agyAppDataDirName)
-      : undefined
-    if (desiredEnvFp !== this.currentEnvFingerprint()) throw uiException('accountSelect')
-    let preparedOverlay: PreparedAgySessionOverlay | null = null
-    if (agyIso) {
-      preparedOverlay = await prepareAgySessionOverlayDir({
-        // An in-memory lane can outlive its process. The CLI may leave files
-        // that we cannot claim or delete, so each new process owns a new path.
-        sessionId: continuation ? randomUUID() : params.sessionId,
-        ...providerSession(isolatedSession(params)),
-        meetingImages: params.meetingImages,
-        baseGeminiDir: agyIso.baseGeminiDir,
-        sharedAgyGeminiDir: agyIso.sharedAgyGeminiDir,
-        agyAppDataDirName: agyIso.agyAppDataDirName,
-        knowledgeMcp: params.knowledgeMcp,
-        subagentMcp: params.subagentMcp
-      })
-      acpArgs.push(
-        '--gemini-dir',
-        preparedOverlay.overlayDir,
-        '--app-data-dir',
-        agyIso.agyAppDataDirName
-      )
-      if (preparedOverlay.agentName) acpArgs.push('--agent', preparedOverlay.agentName, '--include-default-customizations=false')
-    }
-
-    if (preparedOverlay) env.GEMINI_HOME = preparedOverlay.overlayDir
-    const skillLinks = provider && env.TMPDIR ? prepareSkillLinks(provider, env.TMPDIR, nativeSkills) : undefined
-    let client: AcpAgentConnection
-    try {
+    // Multiplex compatible ACP sessions onto a shared process lease keyed by exact
+    // launch environment, isolation, CWD, capabilities, skill links, and overlay spec.
+    // Also coalesce concurrent cold starts for the same lease key so parallel employee
+    // launches share ONE OS process instead of racing to spawn N processes.
+    const tryAttachToLease = async (
+      lease: AcpProcessLease
+    ): Promise<AcpSessionRuntime> => {
       params.signal?.throwIfAborted()
       if (desiredEnvFp !== this.currentEnvFingerprint()) throw uiException('accountSelect')
-      preparedOverlay?.verify()
-      client = new AcpAgentConnection({
-        command: bin,
-        args: acpArgs,
+      await verifyPreparedOverlay(lease.overlay)
+      const rt: AcpSessionRuntime = {
+        skillFiles: lease.skillFiles,
+        skillLinks: lease.skillLinks,
+        sessionId: params.sessionId,
+        processLease: lease,
+        inMemoryThread,
+        client: lease.client,
+        acpSessionId: null,
+        supportsQuota: lease.capabilities?.supportsQuota,
+        supportsKiroUsage: lease.capabilities?.supportsKiroUsage,
+        supportsSessionClose: lease.capabilities?.supportsSessionClose ?? false,
+        supportsResume: lease.capabilities?.supportsResume ?? false,
+        supportsFork: lease.capabilities?.supportsFork ?? false,
+        supportsAdditionalDirectories: lease.capabilities?.supportsAdditionalDirectories ?? false,
+        options: {},
         cwd: params.cwd,
-        env,
-        skillLinks,
-        onNotification: (method, params) => {
-          if (rtRef) this.handleNotification(rtRef, { method, params })
-        },
-        onRequest: async (method, params, context) => {
-          if (!rtRef || context.signal.aborted) return { outcome: { outcome: 'cancelled' } }
-          return this.handleServerRequest(rtRef, { method, params })
-        },
-        onExit: () => {
-          skillLinks?.cleanup()
-          if (!rtRef) return
-          rtRef.overlay?.cleanup()
-          if (this.runtimes.get(params.sessionId) === rtRef) {
-            this.runtimes.delete(params.sessionId)
-            if (this.runtimes.size === 0) {
-              this.stopIdleSweepTimer()
-            }
-          }
-          const emit = rtRef.activeTurn?.callbacks.onEvent ?? rtRef.onEvent
-          for (const [approvalId, pending] of Array.from(rtRef.pendingApprovals.entries())) {
-            rtRef.pendingApprovals.delete(approvalId)
-            try {
-              emit({
-                type: 'approval_resolved',
-                sessionId: rtRef.sessionId,
-                ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
-                approvalId,
-                status: 'denied',
-                chosenOption: 'cancelled'
-              })
-            } catch {
-              // Best-effort cleanup event emission during process exit
-            }
-            pending.resolve({ outcome: { outcome: 'cancelled' } })
-          }
-          rtRef.pendingApprovals.clear()
-          for (const [questionId, pending] of Array.from(rtRef.pendingQuestions.entries())) {
-            rtRef.pendingQuestions.delete(questionId)
-            try {
-              emit({
-                type: 'ask_question_resolved',
-                sessionId: rtRef.sessionId,
-                ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
-                questionId,
-                status: 'cancelled'
-              })
-            } catch {
-              // Best-effort cleanup event emission during process exit
-            }
-            pending.resolve({ outcome: { outcome: 'cancelled' } })
-          }
-          rtRef.pendingQuestions.clear()
-          rtRef.subagents.clear()
-          rtRef.subagentAliases.clear()
-        }
-      })
-    } catch (error) {
-      skillLinks?.cleanup()
-      preparedOverlay?.cleanup()
-      throw error
+        employeeLocalOnly: Boolean(params.employeeLocalOnly),
+        permissionMode: params.permissionMode,
+        appliedPermissionMode: null,
+        appliedModeId: null,
+        appliedModelId: null,
+        appliedModelKey: null,
+        appliedEffort: null,
+        hasKnowledgeMcp: Boolean(params.knowledgeMcp || params.mcpEnv),
+        hasIIParkMcp: Boolean(params.mcpEnv),
+        hasComputerMcp: Boolean(params.computerMcp),
+        hasWorkbenchMcp: Boolean(params.workbenchMcp),
+        hasSubagentMcp: Boolean(params.subagentMcp),
+        officeChat: Boolean(params.subagentMcp?.officeChat),
+        usesEagerConfigFile,
+        agyGeminiDir: lease.overlay?.overlayDir ?? agyIso?.agyGeminiDir ?? null,
+        overlay: lease.overlay,
+        skillsBaseDir: lease.overlay ? lease.overlay.skillsBaseDir : (agyIso?.agyGeminiDir ?? null),
+        runtimeFingerprint: desiredFp,
+        officeTurnToken: params.reuseOfficeTurnToken ? params.subagentMcp?.token : undefined,
+        accountKey,
+        envFingerprint: desiredEnvFp,
+        lastUsedAt: Date.now(),
+        lastTurnCompletedAt: Date.now(),
+        initializing: true,
+        suppressUpdates: false,
+        availableCommands: [],
+        onEvent: params.callbacks.onEvent,
+        activeTurn: null,
+        abandonedForkIds: new Set(),
+        handledAskQuestionToolIds: new Set(),
+        subagents: new Map(),
+        subagentAliases: new Map(),
+        pendingApprovals: new Map(),
+        pendingQuestions: new Map()
+      }
+      lease.sessions.add(rt)
+      if (lease.sessions.size > 1) {
+        lease.everMultiplexed = true
+      }
+      this.runtimes.set(params.sessionId, rt)
+      this.ensureIdleSweepTimer()
+      try {
+        const caps = await lease.initPromise
+        params.signal?.throwIfAborted()
+        rt.supportsQuota = caps.supportsQuota
+        rt.supportsKiroUsage = caps.supportsKiroUsage
+        rt.supportsSessionClose = caps.supportsSessionClose
+        rt.supportsResume = caps.supportsResume
+        rt.supportsFork = caps.supportsFork
+        rt.supportsAdditionalDirectories = caps.supportsAdditionalDirectories
+        rt.initializing = false
+        rt.lastUsedAt = Date.now()
+        return rt
+      } catch (err) {
+        if (this.runtimes.get(params.sessionId) === rt) await this.closeSession(params.sessionId)
+        throw err
+      }
     }
 
-    const rt: AcpSessionRuntime = {
-      skillFiles,
-      skillLinks,
-      sessionId: params.sessionId,
-      client,
-      acpSessionId: null,
-      supportsSessionClose: false,
-      supportsResume: false,
-      supportsFork: false,
-      supportsAdditionalDirectories: false,
-      options: {},
-      cwd: params.cwd,
-      employeeLocalOnly: Boolean(params.employeeLocalOnly),
-      permissionMode: params.permissionMode,
-      appliedModeId: null,
-      appliedModelId: null,
-      appliedModelKey: null,
-      hasKnowledgeMcp: Boolean(params.knowledgeMcp || params.mcpEnv),
-      hasIIParkMcp: Boolean(params.mcpEnv),
-      hasComputerMcp: Boolean(params.computerMcp),
-      hasWorkbenchMcp: Boolean(params.workbenchMcp),
-      hasSubagentMcp: Boolean(params.subagentMcp),
-      officeChat: Boolean(params.subagentMcp?.officeChat),
-      usesEagerConfigFile,
-      usesEagerSubagentConfigFile,
-      agyGeminiDir: preparedOverlay?.overlayDir ?? agyIso?.agyGeminiDir ?? null,
-      overlay: preparedOverlay,
-      skillsBaseDir: preparedOverlay ? preparedOverlay.skillsBaseDir : (agyIso?.agyGeminiDir ?? null),
-      runtimeFingerprint: desiredFp,
-      officeTurnToken: params.reuseOfficeTurnToken ? params.subagentMcp?.token : undefined,
-      accountKey,
-      envFingerprint: desiredEnvFp,
-      lastUsedAt: Date.now(),
-      lastTurnCompletedAt: Date.now(),
-      initializing: true,
-      suppressUpdates: false,
-      availableCommands: [],
-      onEvent: params.callbacks.onEvent,
-      activeTurn: null,
-      abandonedForkIds: new Set(),
-      handledAskQuestionToolIds: new Set(),
-      subagents: new Map(),
-      subagentAliases: new Map(),
-      pendingApprovals: new Map(),
-      pendingQuestions: new Map()
+    const canPool = this.supportsProcessPooling()
+    const maxLeaseSessions = Math.max(this.maxRuntimes, this.maxInMemoryRuntimes)
+    let resolvePendingLease: ((lease: AcpProcessLease | null) => void) | null = null
+    let pendingLeasePromise: Promise<AcpProcessLease | null> | null = null
+
+    if (canPool) {
+      while (true) {
+        const existingLease = this.processLeases.get(processLeaseKey)
+        if (
+          existingLease &&
+          existingLease.client.isAlive &&
+          existingLease.sessions.size < maxLeaseSessions
+        ) {
+          return tryAttachToLease(existingLease)
+        }
+        const inFlightCreate = this.pendingLeaseCreations.get(processLeaseKey)
+        if (!inFlightCreate) break
+        await inFlightCreate.catch(() => null)
+        params.signal?.throwIfAborted()
+      }
+      pendingLeasePromise = new Promise<AcpProcessLease | null>((resolve) => {
+        resolvePendingLease = resolve
+      })
+      this.pendingLeaseCreations.set(processLeaseKey, pendingLeasePromise)
     }
-    rtRef = rt
-    this.runtimes.set(params.sessionId, rt)
-    this.ensureIdleSweepTimer()
+
+    const releasePendingLease = (created: AcpProcessLease | null): void => {
+      if (!resolvePendingLease) return
+      const resolve = resolvePendingLease
+      resolvePendingLease = null
+      if (pendingLeasePromise && this.pendingLeaseCreations.get(processLeaseKey) === pendingLeasePromise) {
+        this.pendingLeaseCreations.delete(processLeaseKey)
+      }
+      resolve(created)
+    }
 
     try {
-      const initialized = await client.request<{
-        agentCapabilities?: { quota?: object; _meta?: { kiro?: { extensionMethods?: string[] } }
-          sessionCapabilities?: { close?: object; resume?: object; fork?: object; additionalDirectories?: object } }
-      }>(
-        'initialize',
-        this.initializeParams(rt.employeeLocalOnly),
-        20_000
-      )
-      const capabilities = initialized?.agentCapabilities?.sessionCapabilities
-      rt.supportsQuota = Boolean(initialized?.agentCapabilities?.quota)
-      const methods = initialized?.agentCapabilities?._meta?.kiro?.extensionMethods
-      rt.supportsKiroUsage = Array.isArray(methods) && methods.includes('_kiro/account/getUsage')
-      rt.supportsSessionClose = Boolean(capabilities?.close)
-      rt.supportsResume = Boolean(capabilities?.resume)
-      rt.supportsFork = this.kind === 'antigravity' || Boolean(capabilities?.fork)
-      rt.supportsAdditionalDirectories = Boolean(capabilities?.additionalDirectories)
-      rt.initializing = false
-      rt.lastUsedAt = Date.now()
-      return rt
-    } catch (err) {
-      if (this.runtimes.get(params.sessionId) === rt) await this.closeSession(params.sessionId)
-      throw err
+      if (agyIso) await checkAgyAccount(agyIso.baseGeminiDir, agyIso.agyAppDataDirName, agyIso.sharedAgyGeminiDir)
+
+      const acpArgs = acpArguments(this.kind, this.getSettings?.())
+      if (this.kind === 'antigravity' || this.kind === 'copilot') {
+        for (const dir of params.additionalDirectories ?? []) acpArgs.push('--add-dir', dir)
+      }
+      // Keep IIPARK_SUBAGENT_TOKEN out of disk-backed mcp_config.json; pass subagent/office/turn MCP
+      // over ACP session/new HTTP headers and promote via in-memory `_meta.antigravity.eagerMcpServers`.
+      const browserEnv: Record<string, string> = params.browserCli ? {
+        IIPARK_BROWSER_SOCKET: params.browserCli.socketPath,
+        IIPARK_BROWSER_TOKEN: params.browserCli.token
+      } : {}
+      // Keep IIPARK_MCP_*, IIPARK_BROWSER_*, and AGY_CLI_DISABLE_AUTO_UPDATE authoritative over user extra env
+      const env = await acpProcessEnvironment({
+        ...extraEnv,
+        ...browserEnv,
+        ...(params.mcpEnv
+          ? {
+              IIPARK_MCP_URL: params.mcpEnv.IIPARK_MCP_URL,
+              IIPARK_MCP_TOKEN: params.mcpEnv.IIPARK_MCP_TOKEN
+            }
+          : {}),
+        ...(params.browserMcp
+          ? {
+              IIPARK_BROWSER_URL: params.browserMcp.baseUrl,
+              IIPARK_BROWSER_TOKEN: params.browserMcp.token
+            }
+          : {}),
+        ...(params.computerMcp
+          ? {
+              IIPARK_COMPUTER_URL: params.computerMcp.baseUrl,
+              ...(allowComputerToken ? { IIPARK_COMPUTER_TOKEN: params.computerMcp.token } : {}),
+              ...(params.computerMcp.sessionId
+                ? { IIPARK_COMPUTER_SESSION_ID: params.computerMcp.sessionId }
+                : {})
+            }
+          : {}),
+        ...(params.workbenchMcp
+          ? {
+              IIPARK_WORKBENCH_URL: params.workbenchMcp.baseUrl,
+              IIPARK_WORKBENCH_TOKEN: params.workbenchMcp.token
+            }
+          : {})
+      })
+      if (agyIso && env.GEMINI_HOME !== agyIso.baseGeminiDir) throw uiException('accountInvalid')
+      if (params.employeeLocalOnly) {
+        for (const key of Object.keys(env)) {
+          if (key.startsWith('IIPARK_') && !Object.hasOwn(browserEnv, key)) delete env[key]
+        }
+      }
+      for (const rawBinDir of [
+        params.browserCli?.binDir,
+        params.browserMcp?.binDir,
+        allowComputerToken ? params.computerMcp?.binDir : undefined
+      ]) {
+        const binDir = rawBinDir?.trim()
+        if (!binDir) continue
+        const currentPath = env.PATH ?? ''
+        const segments = currentPath
+          .split(path.delimiter)
+          .filter((s) => s.length > 0 && s !== binDir)
+        env.PATH = [binDir, ...segments].join(path.delimiter)
+      }
+
+      params.signal?.throwIfAborted()
+      let leaseRef: AcpProcessLease | null = null
+      const skillFiles = agyIso && !isolatedSession(params)
+        ? await antigravitySkillFiles(agyIso.agyGeminiDir, agyIso.agyAppDataDirName)
+        : undefined
+      if (desiredEnvFp !== this.currentEnvFingerprint()) throw uiException('accountSelect')
+      let preparedOverlay: PreparedAgySessionOverlay | null = null
+      if (agyIso) {
+        preparedOverlay = await prepareAgySessionOverlayDir({
+          // An in-memory lane can outlive its process. The CLI may leave files
+          // that we cannot claim or delete, so each new process owns a new path.
+          sessionId: continuation || canPool ? randomUUID() : params.sessionId,
+          ...providerSession(isolatedSession(params), undefined, { toolOnly: Boolean(params.isolatedToolOnly) }),
+          meetingImages: params.meetingImages,
+          baseGeminiDir: agyIso.baseGeminiDir,
+          sharedAgyGeminiDir: agyIso.sharedAgyGeminiDir,
+          agyAppDataDirName: agyIso.agyAppDataDirName,
+          knowledgeMcp: params.knowledgeMcp,
+          subagentMcp: params.subagentMcp,
+          accountVerified: true
+        })
+        acpArgs.push(
+          '--gemini-dir',
+          preparedOverlay.overlayDir,
+          '--app-data-dir',
+          agyIso.agyAppDataDirName
+        )
+        if (preparedOverlay.agentName) acpArgs.push('--agent', preparedOverlay.agentName, '--include-default-customizations=false')
+      }
+
+      if (preparedOverlay) env.GEMINI_HOME = preparedOverlay.overlayDir
+      const skillLinks = provider && env.TMPDIR ? prepareSkillLinks(provider, env.TMPDIR, nativeSkills) : undefined
+      let client: AcpAgentConnection
+      try {
+        params.signal?.throwIfAborted()
+        if (desiredEnvFp !== this.currentEnvFingerprint()) throw uiException('accountSelect')
+        await verifyPreparedOverlay(preparedOverlay)
+        client = new AcpAgentConnection({
+          command: bin,
+          args: acpArgs,
+          cwd: params.cwd,
+          env,
+          skillLinks,
+          onNotification: (method, params) => {
+            if (leaseRef) this.routeLeaseNotification(leaseRef, { method, params })
+          },
+          onRequest: async (method, params, context) => {
+            if (!leaseRef || context.signal.aborted) return { outcome: { outcome: 'cancelled' } }
+            return this.routeLeaseServerRequest(leaseRef, { method, params })
+          },
+          onExit: () => {
+            skillLinks?.cleanup()
+            if (!leaseRef) {
+              preparedOverlay?.cleanup()
+              return
+            }
+            if (this.processLeases.get(leaseRef.key) === leaseRef) {
+              this.processLeases.delete(leaseRef.key)
+            }
+            leaseRef.overlay?.cleanup()
+            const attached = Array.from(leaseRef.sessions)
+            leaseRef.sessions.clear()
+            leaseRef.pendingSessionCreateRt = null
+            for (const member of attached) {
+              this.handleRuntimeProcessExit(member)
+            }
+          }
+        })
+      } catch (error) {
+        skillLinks?.cleanup()
+        preparedOverlay?.cleanup()
+        throw error
+      }
+
+      const employeeLocalOnly = Boolean(params.employeeLocalOnly)
+      const initPromise: Promise<AcpInitCapabilities> = client
+        .request<{
+          agentCapabilities?: {
+            quota?: object
+            _meta?: { kiro?: { extensionMethods?: string[] } }
+            sessionCapabilities?: { close?: object; resume?: object; fork?: object; additionalDirectories?: object }
+          }
+        }>('initialize', this.initializeParams(employeeLocalOnly), 20_000)
+        .then((initialized) => {
+          const capabilities = initialized?.agentCapabilities?.sessionCapabilities
+          const methods = initialized?.agentCapabilities?._meta?.kiro?.extensionMethods
+          const parsed: AcpInitCapabilities = {
+            supportsQuota: Boolean(initialized?.agentCapabilities?.quota),
+            supportsKiroUsage: Array.isArray(methods) && methods.includes('_kiro/account/getUsage'),
+            supportsSessionClose: Boolean(capabilities?.close),
+            supportsResume: Boolean(capabilities?.resume),
+            supportsFork: this.kind === 'antigravity' || Boolean(capabilities?.fork),
+            supportsAdditionalDirectories: Boolean(capabilities?.additionalDirectories)
+          }
+          if (leaseRef) leaseRef.capabilities = parsed
+          return parsed
+        })
+      initPromise.catch(() => undefined)
+
+      const lease: AcpProcessLease = {
+        key: processLeaseKey,
+        client,
+        initPromise,
+        capabilities: null,
+        accountKey,
+        envFingerprint: desiredEnvFp,
+        overlay: preparedOverlay,
+        skillLinks,
+        skillFiles,
+        sessions: new Set(),
+        everMultiplexed: false,
+        sessionCreateChain: Promise.resolve(),
+        pendingSessionCreateRt: null
+      }
+      leaseRef = lease
+      if (canPool) {
+        this.processLeases.set(processLeaseKey, lease)
+      }
+
+      const rt: AcpSessionRuntime = {
+        skillFiles,
+        skillLinks,
+        sessionId: params.sessionId,
+        processLease: lease,
+        inMemoryThread,
+        client,
+        acpSessionId: null,
+        supportsSessionClose: false,
+        supportsResume: false,
+        supportsFork: false,
+        supportsAdditionalDirectories: false,
+        options: {},
+        cwd: params.cwd,
+        employeeLocalOnly,
+        permissionMode: params.permissionMode,
+        appliedPermissionMode: null,
+        appliedModeId: null,
+        appliedModelId: null,
+        appliedModelKey: null,
+        appliedEffort: null,
+        hasKnowledgeMcp: Boolean(params.knowledgeMcp || params.mcpEnv),
+        hasIIParkMcp: Boolean(params.mcpEnv),
+        hasComputerMcp: Boolean(params.computerMcp),
+        hasWorkbenchMcp: Boolean(params.workbenchMcp),
+        hasSubagentMcp: Boolean(params.subagentMcp),
+        officeChat: Boolean(params.subagentMcp?.officeChat),
+        usesEagerConfigFile,
+        agyGeminiDir: preparedOverlay?.overlayDir ?? agyIso?.agyGeminiDir ?? null,
+        overlay: preparedOverlay,
+        skillsBaseDir: preparedOverlay ? preparedOverlay.skillsBaseDir : (agyIso?.agyGeminiDir ?? null),
+        runtimeFingerprint: desiredFp,
+        officeTurnToken: params.reuseOfficeTurnToken ? params.subagentMcp?.token : undefined,
+        accountKey,
+        envFingerprint: desiredEnvFp,
+        lastUsedAt: Date.now(),
+        lastTurnCompletedAt: Date.now(),
+        initializing: true,
+        suppressUpdates: false,
+        availableCommands: [],
+        onEvent: params.callbacks.onEvent,
+        activeTurn: null,
+        abandonedForkIds: new Set(),
+        handledAskQuestionToolIds: new Set(),
+        subagents: new Map(),
+        subagentAliases: new Map(),
+        pendingApprovals: new Map(),
+        pendingQuestions: new Map()
+      }
+      lease.sessions.add(rt)
+      this.runtimes.set(params.sessionId, rt)
+      this.ensureIdleSweepTimer()
+      // Unblock any concurrent cold-start waiters now that the shared lease is registered.
+      releasePendingLease(lease)
+
+      try {
+        const caps = await initPromise
+        rt.supportsQuota = caps.supportsQuota
+        rt.supportsKiroUsage = caps.supportsKiroUsage
+        rt.supportsSessionClose = caps.supportsSessionClose
+        rt.supportsResume = caps.supportsResume
+        rt.supportsFork = caps.supportsFork
+        rt.supportsAdditionalDirectories = caps.supportsAdditionalDirectories
+        rt.initializing = false
+        rt.lastUsedAt = Date.now()
+        return rt
+      } catch (err) {
+        if (this.processLeases.get(processLeaseKey) === lease) {
+          this.processLeases.delete(processLeaseKey)
+        }
+        if (this.runtimes.get(params.sessionId) === rt) await this.closeSession(params.sessionId)
+        throw err
+      }
+    } finally {
+      releasePendingLease(null)
     }
   }
 
@@ -4050,13 +4891,16 @@ export class AcpAgentAdapter implements AgentAdapter {
     params: AgentSendTurnParams
   ): Promise<{ sessionId: string; createdFresh: boolean }> {
     if (rt.envFingerprint !== this.currentEnvFingerprint()) throw uiException('accountSelect')
-    rt.overlay?.verify()
+    await verifyPreparedOverlay(rt.overlay)
     if (params.resetThread) {
       rt.acpSessionId = null
+      rt.appliedPermissionMode = null
       rt.appliedModeId = null
       rt.appliedModelId = null
       rt.appliedModelKey = null
+      rt.appliedEffort = null
       rt.lastContextWindow = undefined
+      rt.cumulativeUsage = undefined
       rt.needsPostCompactContextRefresh = false
       rt.subagents.clear()
       rt.subagentAliases.clear()
@@ -4067,16 +4911,20 @@ export class AcpAgentAdapter implements AgentAdapter {
     ) {
       // Switching to a different cached ACP session on the same warm runtime (e.g. utility LRU switch)
       rt.acpSessionId = null
+      rt.appliedPermissionMode = null
       rt.appliedModeId = null
       rt.appliedModelId = null
       rt.appliedModelKey = null
+      rt.appliedEffort = null
       rt.lastContextWindow = undefined
+      rt.cumulativeUsage = undefined
       rt.needsPostCompactContextRefresh = false
       rt.subagents.clear()
       rt.subagentAliases.clear()
     }
     if (rt.acpSessionId) return { sessionId: rt.acpSessionId, createdFresh: false }
     rt.libraryCatalog = undefined
+    rt.sessionDeliveredSystemPrompt = false
 
     const mcpServers = buildAcpMcpServers(
       params.mcpEnv,
@@ -4085,86 +4933,142 @@ export class AcpAgentAdapter implements AgentAdapter {
       params.knowledgeMcp,
       {
         includeKnowledgeInAcp: !rt.usesEagerConfigFile,
-        includeSubagentInAcp: !rt.usesEagerSubagentConfigFile
+        includeSubagentInAcp: true
       },
       params.subagentMcp,
       params.computerMcp
     )
 
-    const sessionParams = {
-      cwd: params.cwd,
-      mcpServers,
-      ...(rt.skillLinks?.provider === 'claude' ? {
-        _meta: { claudeCode: { options: { additionalDirectories: [rt.skillLinks.root] } } }
-      } : {}),
-      ...(isolatedSession(params) && this.kind === 'antigravity' && params.subagentMcp?.officeTurnTools?.length
-        ? { _meta: { antigravity: { eagerMcpServers: [OFFICE_TURN_SERVER] } } } : {}),
-      ...(isolatedSession(params) && this.kind === 'claude' ? {
-        // The Claude Agent ACP bridge forwards these options to the Claude Agent SDK.
-        _meta: { claudeCode: { options: {
+    const claudeSessionSystemPrompt = isolatedSession(params) && this.kind === 'claude'
+      ? (params.systemContext ?? params.fallbackSystemContext)
+      : undefined
+    const agyEagerMeta = buildAgyEagerMcpMeta(this.kind, params.subagentMcp)
+    const sessionMeta: Record<string, unknown> = {}
+    if (rt.skillLinks?.provider === 'claude') {
+      sessionMeta.claudeCode = { options: { additionalDirectories: [rt.skillLinks.root] } }
+    }
+    // Promote `iipark-office` and `iipark-turn` via ACP `_meta` in memory
+    // without writing `IIPARK_SUBAGENT_TOKEN` into disk-backed `mcp_config.json`.
+    if (agyEagerMeta) {
+      Object.assign(sessionMeta, agyEagerMeta)
+    }
+    if (isolatedSession(params) && this.kind === 'claude') {
+      const prevClaude =
+        sessionMeta.claudeCode && typeof sessionMeta.claudeCode === 'object'
+          ? (sessionMeta.claudeCode as Record<string, unknown>)
+          : {}
+      const prevOptions =
+        prevClaude.options && typeof prevClaude.options === 'object'
+          ? (prevClaude.options as Record<string, unknown>)
+          : {}
+      // The Claude Agent ACP bridge forwards these options to the Claude Agent SDK.
+      sessionMeta.claudeCode = {
+        ...prevClaude,
+        options: {
+          ...prevOptions,
           tools: [], strictMcpConfig: true,
           ...(params.subagentMcp?.officeTurnTools?.length
             ? { allowedTools: params.subagentMcp.officeTurnTools.map(name => `mcp__${OFFICE_TURN_SERVER}__${name}`) }
             : { disallowedTools: ['*'] }),
           settingSources: [], settings: { disableAllHooks: true, autoMemoryEnabled: false },
           persistSession: false, promptSuggestions: false, allowDangerouslySkipPermissions: false,
-          systemPrompt: params.systemContext ?? params.fallbackSystemContext
-        } } }
-      } : {}),
+          systemPrompt: claudeSessionSystemPrompt
+        }
+      }
+    }
+    const sessionParams = {
+      cwd: params.cwd,
+      mcpServers,
+      ...(Object.keys(sessionMeta).length > 0 ? { _meta: sessionMeta } : {}),
       ...(rt.supportsAdditionalDirectories && params.additionalDirectories?.length
         ? { additionalDirectories: params.additionalDirectories } : {})
     }
-    if (params.externalThreadId) {
-      rt.suppressUpdates = true
-      try {
-        const loaded = await rt.client.request<AcpSessionOptions | null>(
-          rt.supportsResume ? 'session/resume' : 'session/load',
-          { ...sessionParams, sessionId: params.externalThreadId }, 20_000
-        )
-        if (this.kind === 'hermes' && loaded === null) throw new ThreadResumeMissError(params.externalThreadId)
-        rt.options = loaded ?? {}
-        rt.acpSessionId = params.externalThreadId
-        params.callbacks.onExternalThreadId(params.externalThreadId)
-        return { sessionId: params.externalThreadId, createdFresh: false }
-      } catch (err) {
-        if (err instanceof AcpRpcError && err.code === -32000) throw err
-        if (params.failOnResumeMiss || rt.employeeLocalOnly) {
-          throw new ThreadResumeMissError(
-            params.externalThreadId,
-            `Failed to resume ${agentName(this.kind)} session ${params.externalThreadId}: ${err instanceof Error ? err.message : String(err)}`
+    const createOrResumeSession = async (): Promise<{ sessionId: string; createdFresh: boolean }> => {
+      if (params.externalThreadId) {
+        rt.suppressUpdates = true
+        try {
+          const loaded = await rt.client.request<AcpSessionOptions | null>(
+            rt.supportsResume ? 'session/resume' : 'session/load',
+            { ...sessionParams, sessionId: params.externalThreadId }, 20_000
           )
+          if (this.kind === 'hermes' && loaded === null) throw new ThreadResumeMissError(params.externalThreadId, undefined, true)
+          rt.options = loaded ?? {}
+          rt.acpSessionId = params.externalThreadId
+          params.callbacks.onExternalThreadId(params.externalThreadId)
+          return { sessionId: params.externalThreadId, createdFresh: false }
+        } catch (err) {
+          if (err instanceof AcpRpcError && err.code === -32000) throw err
+          if (params.failOnResumeMiss || rt.employeeLocalOnly) {
+            if (err instanceof ThreadResumeMissError) throw err
+            // ACP Resource not found. Other RPC errors (including permission denial),
+            // transport errors and timeouts do not establish that this session is gone.
+            const missing = err instanceof AcpRpcError && err.code === -32002
+            const reportedId = missing ? (err.data as { sessionId?: unknown } | null)?.sessionId : undefined
+            const miss = new ThreadResumeMissError(
+              params.externalThreadId,
+              `Failed to resume ${agentName(this.kind)} session ${params.externalThreadId}: ${err instanceof Error ? err.message : String(err)}`,
+              missing && (reportedId === undefined || reportedId === params.externalThreadId)
+            )
+            // Keep the resume guard intact while carrying a safe cause to the office caller.
+            if (params.employeeLocalOnly && params.subagentMcp?.officeTurnTools?.length) {
+              if (err instanceof AcpRequestTimeoutError) throw uiError('utilityTimeout', miss, err.timeoutMs + ' ms')
+              if (err instanceof AcpRpcError && err.code === 403) throw uiError('officeAccessDenied', miss)
+            }
+            throw miss
+          }
+          // Fallback transparently to session/new if expired
+        } finally {
+          rt.suppressUpdates = false
         }
-        // Fallback transparently to session/new if expired
-      } finally {
-        rt.suppressUpdates = false
       }
+
+      const created = await rt.client.request<AcpSessionOptions & { sessionId: string }>(
+        'session/new', sessionParams, 20_000
+      )
+      if (!created?.sessionId) {
+        if (this.kind === 'antigravity') throw uiException('agyNoSessionId')
+        const name = agentName(this.kind)
+        throw uiError('acpSession', new Error(`${name}: missing ACP sessionId`), name)
+      }
+      rt.options = created
+      // Session data omits Cursor's per-model effort and bypasses OpenCode/custom login checks.
+      const parsedCatalog = this.kind === 'cursor' || this.kind === 'opencode' || isCustomAgentKind(this.kind)
+        ? null : this.parseCatalog(created)
+      if (parsedCatalog?.models.length) {
+        if (this.cachedCatalogEnvFingerprint === rt.envFingerprint) {
+          parsedCatalog.authStatus = this.cachedCatalog?.authStatus
+        }
+        this.cachedCatalog = parsedCatalog
+        this.cachedCatalogEnvFingerprint = rt.envFingerprint
+        this.cachedCatalogFetchedAtMs = Date.now()
+      }
+
+      const id = created.sessionId
+      rt.acpSessionId = id
+      rt.sessionDeliveredSystemPrompt = Boolean(claudeSessionSystemPrompt)
+      params.callbacks.onExternalThreadId(id)
+      return { sessionId: id, createdFresh: true }
     }
 
-    const created = await rt.client.request<AcpSessionOptions & { sessionId: string }>(
-      'session/new', sessionParams, 20_000
-    )
-    if (!created?.sessionId) {
-      if (this.kind === 'antigravity') throw uiException('agyNoSessionId')
-      const name = agentName(this.kind)
-      throw uiError('acpSession', new Error(`${name}: missing ACP sessionId`), name)
-    }
-    rt.options = created
-    // Session data omits Cursor's per-model effort and bypasses OpenCode/custom login checks.
-    const parsedCatalog = this.kind === 'cursor' || this.kind === 'opencode' || isCustomAgentKind(this.kind)
-      ? null : this.parseCatalog(created)
-    if (parsedCatalog?.models.length) {
-      if (this.cachedCatalogEnvFingerprint === rt.envFingerprint) {
-        parsedCatalog.authStatus = this.cachedCatalog?.authStatus
-      }
-      this.cachedCatalog = parsedCatalog
-      this.cachedCatalogEnvFingerprint = rt.envFingerprint
-      this.cachedCatalogFetchedAtMs = Date.now()
-    }
+    const lease = rt.processLease
+    if (!lease) return createOrResumeSession()
 
-    const id = created.sessionId
-    rt.acpSessionId = id
-    params.callbacks.onExternalThreadId(id)
-    return { sessionId: id, createdFresh: true }
+    let release!: () => void
+    const prevChain = lease.sessionCreateChain
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    lease.sessionCreateChain = prevChain.then(() => gate, () => gate)
+    await prevChain
+    lease.pendingSessionCreateRt = rt
+    try {
+      return await createOrResumeSession()
+    } finally {
+      if (lease.pendingSessionCreateRt === rt) {
+        lease.pendingSessionCreateRt = null
+      }
+      release()
+    }
   }
 
   private closeActiveThinking(rt: AcpSessionRuntime): void {
@@ -4660,6 +5564,19 @@ export class AcpAgentAdapter implements AgentAdapter {
       }
       return
     }
+    if (
+      notif.method === 'session/compacted' ||
+      notif.method === 'context/compacted' ||
+      notif.method === 'thread/compacted'
+    ) {
+      const data = (notif.params ?? {}) as Record<string, unknown>
+      const sid = typeof data.sessionId === 'string' && data.sessionId.trim() ? data.sessionId.trim() : null
+      if (!sid || sid === (rt.activeTurn?.acpSessionId ?? rt.acpSessionId)) {
+        if (rt.activeTurn) rt.activeTurn.compacted = true
+        rt.needsPostCompactContextRefresh = true
+      }
+      return
+    }
     if (notif.method !== 'session/update') return
 
     const params = (notif.params ?? {}) as Record<string, unknown>
@@ -4693,12 +5610,36 @@ export class AcpAgentAdapter implements AgentAdapter {
     }
 
     if (rt.suppressUpdates) return
-    if (this.kind !== 'antigravity' && params.sessionId === rt.acpSessionId) {
-      if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
+    if (!notifSessionId || notifSessionId === rt.acpSessionId) {
+      if (this.kind !== 'antigravity' && kind === 'config_option_update' && Array.isArray(update.configOptions)) {
+        const prevModeVal = rt.options.configOptions?.find(item => (item.category ?? item.id) === 'mode')?.currentValue
         rt.options.configOptions = update.configOptions
+        const nextModeOpt = rt.options.configOptions.find(item => (item.category ?? item.id) === 'mode')
+        if (nextModeOpt && (nextModeOpt.currentValue !== prevModeVal || (rt.appliedModeId !== null && nextModeOpt.currentValue !== rt.appliedModeId))) {
+          rt.appliedModeId = nextModeOpt.currentValue
+          rt.appliedPermissionMode = null
+        }
+        const nextModelOpt = rt.options.configOptions.find(item => (item.category ?? item.id) === 'model' || item.id === 'model')
+        if (nextModelOpt && nextModelOpt.currentValue && rt.appliedModelId !== null && nextModelOpt.currentValue !== rt.appliedModelId) {
+          rt.appliedModelId = nextModelOpt.currentValue
+          rt.appliedPermissionMode = null
+        }
+        const nextThoughtOpt = rt.options.configOptions.find(item => (item.category ?? item.id) === 'thought_level')
+        if (nextThoughtOpt && nextThoughtOpt.currentValue && rt.appliedEffort !== undefined) {
+          const nextEffort = nextThoughtOpt.currentValue === 'off' ? 'none' : nextThoughtOpt.currentValue
+          if (nextEffort !== (rt.appliedEffort ?? null)) {
+            rt.appliedPermissionMode = null
+          }
+        }
       }
-      if (kind === 'current_mode_update' && rt.options.modes && typeof update.currentModeId === 'string') {
-        rt.options.modes.currentModeId = update.currentModeId
+      if (kind === 'current_mode_update' && typeof update.currentModeId === 'string') {
+        if (rt.options.modes) {
+          rt.options.modes.currentModeId = update.currentModeId
+        }
+        if (update.currentModeId !== rt.appliedModeId) {
+          rt.appliedModeId = update.currentModeId
+          rt.appliedPermissionMode = null
+        }
       }
     }
 
@@ -4720,7 +5661,13 @@ export class AcpAgentAdapter implements AgentAdapter {
     const isToolCallUpdate = kind === 'tool_call' || kind === 'tool_call_update'
     let childTarget: AcpSubagentState | null = null
     const buddy = this.kind === 'workbuddy' ? updateMeta : undefined
-    if (buddy?.['codebuddy.ai/isCompactInternal'] === true) return
+    if (buddy?.['codebuddy.ai/isCompactInternal'] === true) {
+      if (isParentNotif && turn) {
+        turn.compacted = true
+        rt.needsPostCompactContextRefresh = true
+      }
+      return
+    }
     if (buddy && kind === 'session_info_update' && isParentNotif && !workBuddyMember(buddy)) {
       const goal = workBuddyGoal(buddy)
       if (goal !== undefined && turn && !turn.declineAllApprovals && !turn.knowledgeExtractionOnly) {
@@ -4843,6 +5790,12 @@ export class AcpAgentAdapter implements AgentAdapter {
       return
     }
 
+    if (!childTarget && isParentNotif && turn && isAcpCompactionUpdate(kind, update, updateMeta)) {
+      turn.compacted = true
+      rt.needsPostCompactContextRefresh = true
+      if (ACP_COMPACTION_UPDATE_KINDS.has(kind.toLowerCase())) return
+    }
+
     if (kind === 'plan') {
       const entries = Array.isArray(update.entries)
         ? (update.entries as Array<Record<string, unknown>>)
@@ -4903,10 +5856,34 @@ export class AcpAgentAdapter implements AgentAdapter {
       })
       if (usedTokens > 0 && effectiveWindow) {
         turn.lastUsagePercentage = undefined
+        const cum = rt.cumulativeUsage
+        const cacheHitRate = cum
+          ? computeCacheHitRate(
+              {
+                inputTokens: cum.inputTokens,
+                cachedTokens: cum.hasCachedTelemetry ? cum.cachedTokens : null,
+                cacheWriteTokens: cum.cacheWriteTokens,
+                inputIncludesCached: cum.inputIncludesCached
+              },
+              { inputIncludesCached: cum.inputIncludesCached }
+            ) ?? undefined
+          : undefined
         const usage: SessionUsage = {
           usedTokens,
           contextWindow: effectiveWindow,
           requestCredits: turn.requestCredits,
+          ...(cum
+            ? {
+                inputIncludesCached: cum.inputIncludesCached,
+                cumulativeInputTokens: cum.inputTokens,
+                ...(cum.hasCachedTelemetry ? { cumulativeCachedTokens: cum.cachedTokens } : {}),
+                ...(cum.cacheWriteTokens > 0 ? { cumulativeCacheWriteTokens: cum.cacheWriteTokens } : {}),
+                cumulativeOutputTokens: cum.outputTokens,
+                ...(cacheHitRate !== undefined ? { cacheHitRate } : {})
+              }
+            : this.kind === 'antigravity' || this.kind === 'claude'
+              ? { inputIncludesCached: false }
+              : {}),
           percent: Math.min(100, Math.max(0, Math.round((usedTokens / effectiveWindow) * 100)))
         }
         turn.callbacks.onEvent({
@@ -4986,9 +5963,9 @@ export class AcpAgentAdapter implements AgentAdapter {
           delta
         })
       } else if (turn) {
-        const blockId =
-          turn.activeThinkingId ??
-          (turn.steerCount ? `thinking-${turn.turnId}-s${turn.steerCount}` : `thinking-${turn.turnId}`)
+        // Reusing a closed block would append new content before the intervening text.
+        turn.activeTextId = null
+        const blockId = turn.activeThinkingId ?? `thinking-${randomUUID()}`
         turn.activeThinkingId = blockId
         turn.callbacks.onEvent({
           type: 'thinking_delta',
@@ -5169,6 +6146,7 @@ export class AcpAgentAdapter implements AgentAdapter {
           }
         }
         this.closeActiveThinking(rt)
+        if (delta.trim()) turn.quietToolAfterText = false
         const blockId = turn.activeTextId ?? `text-${randomUUID()}`
         turn.activeTextId = blockId
         turn.callbacks.onEvent({
@@ -5226,7 +6204,7 @@ export class AcpAgentAdapter implements AgentAdapter {
       const actions = turn?.officeActions
       if (actions && isParentNotif && !childTarget && !this.extractChildRefFromMeta(updateMeta) &&
           !workBuddyMember(buddy) && ((kind === 'tool_call_update' && actions.calls.has(toolCallId)) ||
-            isOfficeTurnCall(actions.tools, update, updateMeta, true))) {
+            isOfficeTurnCall(actions.tools, update, updateMeta, true, undefined, this.kind))) {
         actions.calls.add(toolCallId)
         return
       }
@@ -5355,11 +6333,19 @@ export class AcpAgentAdapter implements AgentAdapter {
           ...(childTarget ? { messageId: childTarget.messageId, subagentId: childTarget.id } : {}),
           planSteps: extractedPlanSteps
         })
-        if (!childTarget && turn && isQuietChecklistOrFocusTool(rawToolName ?? rawTitle)) {
+      }
+      if (!childTarget && turn) {
+        // A late completion of the same quiet call must not interrupt a later answer.
+        if (turn.quietToolIds?.has(toolCallId)) return
+        const quiet = extractedPlanSteps ? isQuietChecklistOrFocusTool(rawToolName ?? rawTitle)
+          : normalizeAcpToolKey(rawToolName ?? rawTitle) === 'updatefocus'
+        if (quiet) {
+          ;(turn.quietToolIds ??= new Set()).add(toolCallId)
+          this.closeActiveThinking(rt)
+          turn.activeTextId = null
+          turn.quietToolAfterText = true
           return
         }
-      } else if (!childTarget && turn && normalizeAcpToolKey(rawToolName ?? rawTitle) === 'updatefocus') {
-        return
       }
 
       if (childTarget) {
@@ -5376,17 +6362,15 @@ export class AcpAgentAdapter implements AgentAdapter {
       const subagentEventFields = childTarget ? { subagentId: childTarget.id } : {}
       const effectiveMessageId = targetMessageId!
 
+      const kiroTool = this.kind === 'kiro' ? kiroMcpTitle(updateMeta) : undefined
       const mcpIdentity =
         extractAgyMcpToolIdentity(rawToolName ?? rawTitle, rawInput) ??
         (rawToolName && rawTitle && rawTitle !== rawToolName
           ? extractAgyMcpToolIdentity(rawTitle, rawInput)
-          : null)
-      const kiroTool = this.kind === 'kiro' ? kiroMcpTitle(updateMeta) : undefined
+          : null) ??
+        (kiroTool ? extractAgyMcpToolIdentity(kiroTool, rawInput) : null)
       const { title, titleNotice } = (kiroTool && { title: kiroTool, titleNotice: undefined }) ||
-        (mcpIdentity && formatAgyKnowledgeMcpTitle(mcpIdentity)) ||
-        (mcpIdentity && isComputerServerName(mcpIdentity.serverName)
-          ? formatAgyComputerToolTitleFromIdentity(mcpIdentity, rawInput)
-          : null) ||
+        (mcpIdentity ? formatAgyMcpIdentityHeading(mcpIdentity, rawInput) : null) ||
         agyToolHeading(rawTitle ?? rawToolName, rawKind, rawInput)
       const resolvedToolName =
         mcpIdentity?.canonicalName ||
@@ -5395,7 +6379,20 @@ export class AcpAgentAdapter implements AgentAdapter {
         rawTitle ||
         rawKind ||
         'tool'
-      const resolvedKind = mcpIdentity || kiroTool ? 'mcp' : acpToolKind(this.kind, rawKind, rawToolName, rawInput)
+      const trustedMcpMeta = !mcpIdentity
+        ? extractTrustedAcpToolMeta(update, { meta: updateMeta, agentKind: this.kind })
+        : null
+      const resolvedMcpServer =
+        mcpIdentity?.serverName ??
+        (!trustedMcpMeta?.invalid && trustedMcpMeta?.serverName
+          ? trustedMcpMeta.serverName.toLowerCase()
+          : undefined)
+      const resolvedMcpToolName =
+        mcpIdentity?.toolName ??
+        (!trustedMcpMeta?.invalid && trustedMcpMeta?.serverName && trustedMcpMeta?.toolName
+          ? trustedMcpMeta.toolName.toLowerCase()
+          : undefined)
+      const resolvedKind = mcpIdentity || kiroTool || resolvedMcpServer ? 'mcp' : acpToolKind(this.kind, rawKind, rawToolName, rawInput)
 
       if (!startedTools.has(toolCallId)) {
         const command = mcpIdentity
@@ -5403,7 +6400,15 @@ export class AcpAgentAdapter implements AgentAdapter {
           : readFirstString(rawInput, ['CommandLine', 'command_line', 'command'])
         const inputText = command ? redactSecretsInText(command) :
           rawInput && Object.keys(rawInput).length > 0 ? structured(rawInput) : undefined
-        startedTools.set(toolCallId, { name: resolvedToolName, title, output: '', kind: resolvedKind, input: rawInput })
+        startedTools.set(toolCallId, {
+          name: resolvedToolName,
+          title,
+          output: '',
+          kind: resolvedKind,
+          mcpServer: resolvedMcpServer,
+          toolName: resolvedMcpToolName,
+          input: rawInput
+        })
         emit({
           type: 'tool_call_started',
           sessionId: rt.sessionId,
@@ -5414,6 +6419,8 @@ export class AcpAgentAdapter implements AgentAdapter {
           title,
           ...(titleNotice && { titleNotice }),
           kind: resolvedKind,
+          ...(resolvedMcpServer ? { mcpServer: resolvedMcpServer } : {}),
+          ...(resolvedMcpToolName ? { toolName: resolvedMcpToolName } : {}),
           input: inputText
         })
       }
@@ -5421,6 +6428,8 @@ export class AcpAgentAdapter implements AgentAdapter {
       const tool = startedTools.get(toolCallId)!
       if (rawInput) tool.input = rawInput
       if (resolvedKind && (!tool.kind || tool.kind === 'other')) tool.kind = resolvedKind
+      if (resolvedMcpServer && !tool.mcpServer) tool.mcpServer = resolvedMcpServer
+      if (resolvedMcpToolName && !tool.toolName) tool.toolName = resolvedMcpToolName
       const contentArr: unknown[] = Array.isArray(update.content) ? [...update.content] : []
       if (Array.isArray(rawOutput?.content)) contentArr.push(...rawOutput.content)
       const buddyResult = buddy ? workBuddyResult(buddy) : undefined
@@ -5466,11 +6475,17 @@ export class AcpAgentAdapter implements AgentAdapter {
       const receiveToolMedia = (block: Record<string, unknown>) => {
         if (isComputerImageTool || failed) return true
         if (!receive) return false
+        const fastKey = buildFastMediaDedupeKey(block)
+        if (fastKey && tool.mediaFastKeys?.has(fastKey)) return true
         const digest = createHash('sha256').update(String(block.data ?? block.uri)).digest('hex')
         const id = `${effectiveMessageId}:${toolCallId}:media:${digest}`
-        if (tool.mediaIds?.has(id)) return true
+        if (tool.mediaIds?.has(id)) {
+          if (fastKey) (tool.mediaFastKeys ??= new Set()).add(fastKey)
+          return true
+        }
         if (!receive(id, block, childTarget?.id, 'tool')) return false
         ;(tool.mediaIds ??= new Set()).add(id)
+        if (fastKey) (tool.mediaFastKeys ??= new Set()).add(fastKey)
         return true
       }
 
@@ -5529,9 +6544,18 @@ export class AcpAgentAdapter implements AgentAdapter {
 
       const failureReason = this.kind === 'kiro' && failed ? parseNestedArgsObject(updateMeta?.kiro)?.failureReason : undefined
       const combined = mergeAgyToolOutputText(initialOutput, contentTexts)
-      const extractedOutput = (combined && redactSecretsInText(combined)) ??
-        (failureReason === 'cancelled' ? t('common.cancelled') :
-          failureReason === 'denied' ? tMain('adapter.approval.deny') : undefined)
+      let incrementalDelta = ''
+      let extractedOutput: string | undefined
+      if (combined) {
+        const redactor = (tool.redactor ??= new IncrementalTextRedactor())
+        const res = redactor.update(combined)
+        extractedOutput = res.output || undefined
+        incrementalDelta = res.delta
+      } else if (failureReason === 'cancelled') {
+        extractedOutput = t('common.cancelled')
+      } else if (failureReason === 'denied') {
+        extractedOutput = tMain('adapter.approval.deny')
+      }
       if (buddyResult?.app) {
         tool.kind = 'mcp'
         addResource(buddyResult.app)
@@ -5663,7 +6687,8 @@ export class AcpAgentAdapter implements AgentAdapter {
 
       if (isTerminal) {
         tool.status = failed ? 'failed' : 'completed'
-        const trackedOutput = !preIsTerminal ? undefined : tool.output || undefined
+        const trackedOutput = !preIsTerminal ? undefined : (tool.redactor?.output || tool.output || undefined)
+        tool.redactor = undefined
         if (!failed && this.kind === 'cursor' && tool.kind === 'video_generation' && typeof rawOutput?.filePath === 'string') {
           receiveToolMedia(nativeMediaLink(rawOutput.filePath, rt.cwd))
         }
@@ -5707,6 +6732,8 @@ export class AcpAgentAdapter implements AgentAdapter {
           blockId: toolCallId,
           status: tool.status,
           kind: tool.kind,
+          ...(tool.mcpServer ? { mcpServer: tool.mcpServer } : {}),
+          ...(tool.toolName ? { toolName: tool.toolName } : {}),
           structuredOutput: tool.structuredOutput,
           resources: tool.resources,
           durationMs: readFirstNumber(rawOutput, ['durationMs']),
@@ -5715,11 +6742,17 @@ export class AcpAgentAdapter implements AgentAdapter {
         })
       } else if (extractedOutput) {
         const tracked = startedTools.get(toolCallId)
-        if (tracked && extractedOutput !== tracked.output) {
-          const delta = extractedOutput.startsWith(tracked.output)
-            ? extractedOutput.slice(tracked.output.length)
-            : extractedOutput
-          tracked.output = extractedOutput
+        if (tracked) {
+          let delta = ''
+          if (combined) {
+            delta = incrementalDelta
+            tracked.output = extractedOutput
+          } else if (extractedOutput !== tracked.output) {
+            delta = extractedOutput.startsWith(tracked.output)
+              ? extractedOutput.slice(tracked.output.length)
+              : extractedOutput
+            tracked.output = extractedOutput
+          }
           if (delta) {
             emit({
               type: 'tool_call_delta',
@@ -5891,7 +6924,7 @@ export class AcpAgentAdapter implements AgentAdapter {
     const actions = rt.activeTurn?.officeActions
     if (actions && !rt.activeTurn?.promptTracker?.isAborted() && rt.employeeLocalOnly && req.method === 'session/request_permission' &&
         reqSessionId && reqSessionId === rt.activeTurn?.acpSessionId && !metaChildId && rawToolCall &&
-        isOfficeTurnCall(actions.tools, rawToolCall, toolCallMeta ?? reqMeta)) {
+        isOfficeTurnCall(actions.tools, rawToolCall, toolCallMeta, false, reqMeta, this.kind)) {
       const options = Array.isArray(p.options) ? p.options : []
       const once = options.find(option => option?.kind === 'allow_once')
       const id = once?.optionId
@@ -6002,9 +7035,13 @@ export class AcpAgentAdapter implements AgentAdapter {
       if (childTarget) this.closeSubagentActiveThinking(rt, childTarget)
       else this.closeActiveThinking(rt)
       return new Promise(resolve => {
+        markHumanOnlyApproval(approvalId, 'interactive_form')
         rt.pendingApprovals.set(approvalId, {
           approvalId, fields, options, subagentId,
-          resolve: value => resolve(value && typeof value === 'object' && 'action' in value ? value : { action: 'cancel' })
+          resolve: value => {
+            clearHumanOnlyApproval(approvalId)
+            resolve(value && typeof value === 'object' && 'action' in value ? value : { action: 'cancel' })
+          }
         })
         const emit = rt.activeTurn?.callbacks.onEvent ?? rt.onEvent
         emit({
@@ -6061,20 +7098,32 @@ export class AcpAgentAdapter implements AgentAdapter {
 
     const toolCall = (p.toolCall ?? {}) as Record<string, unknown>
     const toolCallId = String(toolCall.toolCallId ?? '')
-    const claudePermMeta =
-      toolCallMeta?.claudeCode && typeof toolCallMeta.claudeCode === 'object' && !Array.isArray(toolCallMeta.claudeCode)
-        ? (toolCallMeta.claudeCode as Record<string, unknown>)
-        : undefined
     const buddyMeta = this.kind === 'workbuddy' ? toolCallMeta : undefined
     const plan = readFirstString(buddyMeta, ['codebuddy.ai/plan'])
     const planPath = readFirstString(buddyMeta, ['codebuddy.ai/planFilePath'])
     const kiroMeta = this.kind === 'kiro' ? parseNestedArgsObject(reqMeta?.kiro) : undefined
     const kiroConsent = parseNestedArgsObject(kiroMeta?.consent)
     const kiroTool = this.kind === 'kiro' ? kiroMcpTitle(reqMeta) : undefined
-    const permToolName =
-      readFirstString(buddyMeta, ['codebuddy.ai/toolName']) ??
-      readFirstString(claudePermMeta, ['toolName', 'tool_name']) ??
-      readFirstString(toolCall, ['name', 'title'])
+    const trustedMcpMeta = extractTrustedAcpToolMeta(toolCall, {
+      meta: toolCallMeta,
+      fallbackMeta: reqMeta,
+      agentKind: this.kind
+    })
+    const permToolNameCandidates: string[] = []
+    if (trustedMcpMeta.toolName) permToolNameCandidates.push(trustedMcpMeta.toolName)
+    if (this.kind === 'claude') {
+      for (const candidateMeta of [toolCallMeta, parseNestedArgsObject(toolCall._meta), reqMeta]) {
+        const claudeMeta = parseNestedArgsObject(candidateMeta?.claudeCode)
+        for (const key of ['toolName', 'tool_name'] as const) {
+          const val = claudeMeta?.[key]
+          if (typeof val === 'string' && val.trim()) permToolNameCandidates.push(val.trim())
+        }
+      }
+    }
+    for (const key of ['name', 'toolName', 'tool', 'title'] as const) {
+      const val = toolCall[key]
+      if (typeof val === 'string' && val.trim()) permToolNameCandidates.push(val.trim())
+    }
     const permToolKind = typeof toolCall.kind === 'string' ? toolCall.kind : undefined
     const permRawInput = parseNestedArgsObject(toolCall.rawInput ?? toolCall.args ?? toolCall.input)
     let rawOptions = Array.isArray(p.options)
@@ -6087,16 +7136,20 @@ export class AcpAgentAdapter implements AgentAdapter {
         typeof o.optionId === 'string' && o.optionId.trim())
       if (!rawOptions.length) return { outcome: { outcome: 'cancelled' } }
     }
+    const trimmedToolCallId = toolCallId.trim()
     const isAskQuestionPermission =
-      toolCallId.startsWith('interaction_') ||
-      isAskQuestionToolName(permToolName)
-    const isPlanExitPermission = !!(plan || planPath) || isPlanExitToolName(permToolName, permToolKind)
+      trimmedToolCallId.startsWith('interaction_') ||
+      permToolNameCandidates.some((candidate) => isAskQuestionToolName(candidate))
+    const isPlanExitPermission =
+      Boolean(plan || planPath) ||
+      isPlanExitToolName(undefined, permToolKind) ||
+      permToolNameCandidates.some((candidate) => isPlanExitToolName(candidate, permToolKind))
 
     // Interactive user questions (`interaction_*`, Claude `AskUserQuestion`, ACP `ask_user`/`ask_question`):
     // NEVER auto-approve even in full_auto!
     if (isAskQuestionPermission) {
       const hasCustomAnswerOptions =
-        toolCallId.startsWith('interaction_') ||
+        trimmedToolCallId.startsWith('interaction_') ||
         rawOptions.some((o) => !o.kind || !isGenericPermissionOptionLabel(o.name))
       if (hasCustomAnswerOptions && rawOptions.length > 0) {
         const qOptions: AskQuestionOption[] = rawOptions.map((o, idx) => ({
@@ -6172,7 +7225,12 @@ export class AcpAgentAdapter implements AgentAdapter {
         isSafeAutoApproveSubagentMcpToolCall(toolCall, {
           permissionMode: rt.permissionMode,
           hasSubagentMcp: rt.hasSubagentMcp && (!rt.officeChat || (isParentSession && !childTarget)),
-          officeChat: rt.officeChat
+          officeChat: rt.officeChat,
+          meta: toolCallMeta,
+          fallbackMeta: reqMeta,
+          agentKind: this.kind,
+          trustedToolName: trustedMcpMeta.toolName ?? undefined,
+          trustedServerName: trustedMcpMeta.serverName ?? undefined
         }) ||
         isSafeAutoApproveComputerMcpToolCall(toolCall, {
           permissionMode: rt.permissionMode,
@@ -6228,6 +7286,9 @@ export class AcpAgentAdapter implements AgentAdapter {
     const summary = detail || tMain('adapter.approval.defaultSummary')
 
     const messageId = childTarget ? childTarget.messageId : rt.activeTurn?.messageId
+    if (!messageId) {
+      return { outcome: { outcome: 'cancelled' } }
+    }
     const emit = rt.activeTurn?.callbacks.onEvent ?? rt.onEvent
     const subagentFields = childTarget
       ? {
@@ -6236,12 +7297,24 @@ export class AcpAgentAdapter implements AgentAdapter {
         }
       : {}
 
+    const humanOnlyReason = isComputerCall
+      ? 'computer_use'
+      : isDestructiveKnowledge
+        ? 'destructive_knowledge'
+        : isPlanExitPermission
+          ? 'permission_escalation'
+          : null
+
     return new Promise<unknown>((resolve) => {
+      if (humanOnlyReason) markHumanOnlyApproval(approvalId, humanOnlyReason)
       rt.pendingApprovals.set(approvalId, {
         approvalId,
         subagentId: childTarget?.id,
         options,
-        resolve
+        resolve: (value) => {
+          clearHumanOnlyApproval(approvalId)
+          resolve(value)
+        }
       })
       if (messageId) {
         if (childTarget) {

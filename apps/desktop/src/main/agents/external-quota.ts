@@ -204,6 +204,8 @@ export async function readCopilot(command: string, env: NodeJS.ProcessEnv, metho
 
 // Qoder SDK control requests. qodercli selects the existing signed-in user.
 // No credential is copied, and no prompt or persistent session is submitted.
+const MAX_QODER_STDOUT_BYTES = 4 * 1024 * 1024
+
 async function readQoder(command: string, env: NodeJS.ProcessEnv): Promise<unknown> {
   const dir = await mkdtemp(path.join(env.TMPDIR!, 'iipark-qoder-'))
   const auth = path.join(dir, 'payload.json')
@@ -211,21 +213,57 @@ async function readQoder(command: string, env: NodeJS.ProcessEnv): Promise<unkno
     await writeFile(auth, JSON.stringify({ type: 'qodercli' }), { mode: 0o600, flag: 'wx' })
     const child = spawn(command, [
       '--sdk', '--print', '--output-format', 'stream-json', '--input-format', 'stream-json', '--no-session-persistence'
-    ], { cwd: dir, env: { ...env, QODER_SDK_AUTH_PAYLOAD_FILE: auth }, stdio: ['pipe', 'pipe', 'ignore'] })
+    ], {
+      cwd: dir,
+      env: { ...env, QODER_SDK_AUTH_PAYLOAD_FILE: auth },
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore']
+    })
+    const killTree = (signal: NodeJS.Signals) => {
+      const pid = child.pid
+      if (process.platform !== 'win32' && typeof pid === 'number' && pid > 0) {
+        try {
+          process.kill(-pid, signal)
+          return
+        } catch {
+          // fallback to direct child signal
+        }
+      }
+      try {
+        child.kill(signal)
+      } catch {
+        // ignore
+      }
+    }
     const lines = createInterface({ input: child.stdout })
     child.once('error', () => lines.close())
     child.stdin.on('error', () => lines.close())
-    const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT)
+    const timer = setTimeout(() => {
+      lines.close()
+      killTree('SIGKILL')
+    }, TIMEOUT)
+    timer.unref()
     const request = (type: string) => child.stdin.write(JSON.stringify({
       type: 'control_request', request_id: type, request: { type, subtype: type }
     }) + '\n')
     try {
       request('initialize')
+      let totalBytes = 0
       for await (const line of lines) {
+        totalBytes += Buffer.byteLength(line, 'utf8') + 1
+        if (totalBytes > MAX_QODER_STDOUT_BYTES) return null
         if (!line.startsWith('{')) continue
-        const message = JSON.parse(line)
+        let message: Record<string, unknown>
+        try {
+          const parsed: unknown = JSON.parse(line)
+          if (!isRecord(parsed)) continue
+          message = parsed
+        } catch {
+          continue
+        }
         if (message.type !== 'control_response') continue
-        const result = message.response
+        const result = isRecord(message.response) ? message.response : null
         if (result?.subtype !== 'success') return null
         if (result.request_id === 'initialize') request('get_usage_info')
         if (result.request_id === 'get_usage_info') return result.response
@@ -234,8 +272,15 @@ async function readQoder(command: string, env: NodeJS.ProcessEnv): Promise<unkno
     } finally {
       clearTimeout(timer)
       lines.close()
-      child.stdin.end()
-      child.kill()
+      try { child.stdin.end() } catch { /* ignore */ }
+      if (child.exitCode === null) {
+        killTree('SIGTERM')
+        const forceKill = setTimeout(() => {
+          if (child.exitCode === null) killTree('SIGKILL')
+        }, 500)
+        forceKill.unref()
+        child.once('exit', () => clearTimeout(forceKill))
+      }
     }
   } finally {
     // Never recursively delete files left by a third-party command.
@@ -298,25 +343,48 @@ async function readUsageApi(provider: 'kimi' | 'cursor', command: string, env: N
   return parseExternalQuota(provider, await response.json(), 'oauth')
 }
 
+const MAX_CONCURRENT_EXTERNAL_QUOTA_PROBES = 2
+let activeExternalQuotaProbes = 0
+const externalQuotaWaiters: Array<() => void> = []
+
+async function withExternalQuotaPermit<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeExternalQuotaProbes >= MAX_CONCURRENT_EXTERNAL_QUOTA_PROBES) {
+    await new Promise<void>((resolve) => {
+      externalQuotaWaiters.push(resolve)
+    })
+  }
+  activeExternalQuotaProbes++
+  try {
+    return await fn()
+  } finally {
+    activeExternalQuotaProbes--
+    const next = externalQuotaWaiters.shift()
+    if (next) next()
+  }
+}
+
 export async function readExternalQuota(
   provider: ExternalAgent, command: string | null, extraEnv: Record<string, string>,
   readAcp: () => Promise<unknown>
 ): Promise<ProviderQuotaSnapshot> {
   if (!command) return unavailable(provider, 'cli-unavailable')
-  try {
-    const env = childEnvironment(extraEnv, provider)
-    command = agentExecutable(command, env)
-    if (provider === 'kimi' || provider === 'cursor') return await readUsageApi(provider, command, env)
-    if (provider === 'copilot') return parseExternalQuota(provider, await readCopilot(command, env, 'account.getQuota'), 'rpc')
-    if (provider === 'qoder') return parseExternalQuota(provider, await readQoder(command, env), 'cli')
-    if (provider === 'hermes' || provider === 'opencode') {
-      const args = provider === 'hermes' ? ['usage', '--json'] : ['api', 'GET', '/api/experimental/usage/limits', '--standalone']
-      const { stdout } = await execFileAsync(command, args, { env, cwd: env.TMPDIR!, timeout: TIMEOUT })
-      return parseExternalQuota(provider, JSON.parse(stdout), 'cli')
+  const binCommand = command
+  return withExternalQuotaPermit(async () => {
+    try {
+      const env = childEnvironment(extraEnv, provider)
+      const resolvedCommand = agentExecutable(binCommand, env)
+      if (provider === 'kimi' || provider === 'cursor') return await readUsageApi(provider, resolvedCommand, env)
+      if (provider === 'copilot') return parseExternalQuota(provider, await readCopilot(resolvedCommand, env, 'account.getQuota'), 'rpc')
+      if (provider === 'qoder') return parseExternalQuota(provider, await readQoder(resolvedCommand, env), 'cli')
+      if (provider === 'hermes' || provider === 'opencode') {
+        const args = provider === 'hermes' ? ['usage', '--json'] : ['api', 'GET', '/api/experimental/usage/limits', '--standalone']
+        const { stdout } = await execFileAsync(resolvedCommand, args, { env, cwd: env.TMPDIR!, timeout: TIMEOUT })
+        return parseExternalQuota(provider, JSON.parse(stdout), 'cli')
+      }
+      return parseExternalQuota(provider, await readAcp(), 'rpc')
+    } catch {
+      // CLI stderr and SDK error details can contain private account information.
+      return unavailable(provider, 'usage-unavailable')
     }
-    return parseExternalQuota(provider, await readAcp(), 'rpc')
-  } catch {
-    // CLI stderr and SDK error details can contain private account information.
-    return unavailable(provider, 'usage-unavailable')
-  }
+  })
 }

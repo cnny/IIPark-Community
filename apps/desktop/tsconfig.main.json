@@ -6,5 +6,5 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["src/main/**/*.ts", "src/main/company/life-embedding.mjs", "src/main/browser/cli.mjs", "src/shared/**/*.ts"]
+  "include": ["src/main/**/*.ts", "src/main/browser/cli.mjs", "src/shared/**/*.ts"]
 }

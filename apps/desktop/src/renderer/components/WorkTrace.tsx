@@ -7,7 +7,7 @@ import {
   Archive, ArrowDown, Check, ChevronRight, Circle, CircleDot, FileDiff, FileSearch, GitFork, Globe, ImageIcon, RotateCw,
   AudioLines, Brain, ListChecks, MessageCircleQuestion, Plug, ShieldCheck, Terminal, Timer, Video, Wrench
 } from 'lucide-react'
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { EmployeeWorkItem } from '../../shared/employees.js'
 import type { EscalationItem, RobotTraceResult } from '../../shared/company.js'
 import type { ApprovalFormValues, LocalMessage, LocalMessageBlock, LocalSession, NativeSubagent, PlanStep } from '../../shared/types.js'
@@ -21,6 +21,7 @@ import { ResponseResources } from './ResponseResources.js'
 import { AgentText, CodePanel, FileLink, jsonData } from './AgentText.js'
 import { ChatImages, ChatReferences } from './ChatComposer.js'
 import { useWorkspacePanel } from './workspaceContext.js'
+import { VirtualList } from './VirtualList.js'
 
 // Keep the original component import path for work history consumers.
 export { useWorkError }
@@ -74,15 +75,18 @@ function duration(locale: string, ms: number) {
   })
 }
 
-function ToolRow({ tool, inGroup, sessionId }: { tool: Tool; inGroup?: boolean; sessionId?: string }) {
+const ToolRow = memo(function ToolRow({ tool, inGroup, sessionId, onExpand }: {
+  tool: Tool; inGroup?: boolean; sessionId?: string; onExpand?: () => void
+}) {
   const { t, intlLocale, locale } = useLanguage()
   const [expanded, setExpanded] = useState(false)
   const { Icon, label } = toolStyle(t, tool.kind)
-  const titleData = jsonData(tool.title)
+  const titleData = useMemo(() => jsonData(tool.title), [tool.title])
   const input = tool.input || (titleData ? tool.title : undefined)
   const details = !!(input || tool.output || tool.structuredOutput)
   const command = tool.kind === 'commandExecution' || tool.kind === 'execute'
-  const previewCommand = command && inGroup && input && !jsonData(input)
+  const inputIsJson = useMemo(() => Boolean(command && inGroup && input && jsonData(input)), [command, inGroup, input])
+  const previewCommand = command && inGroup && input && !inputIsJson
   // A JSON title may be the only copy of the actual tool input. Localize
   // only the visible title, keeping the payload and resource routing intact.
   const title = (command && input) || titleData ? undefined : displayToolTitle(locale, tool)
@@ -99,7 +103,10 @@ function ToolRow({ tool, inGroup, sessionId }: { tool: Tool; inGroup?: boolean; 
   </>
   const resources = <ResponseResources resources={tool.resources} sessionId={sessionId} tool={tool} />
   if (!details) return <><div className="work-tool-line">{summary}</div>{resources}</>
-  return <><details className="work-tool" onToggle={e => setExpanded(e.currentTarget.open)}>
+  return <><details className="work-tool" onToggle={e => {
+    setExpanded(e.currentTarget.open)
+    if (e.currentTarget.open) onExpand?.()
+  }}>
     <summary>{summary}</summary>
     {expanded && <div className="work-command">
       {input && <CodePanel label={command ? t('work.command') : t('work.input')} code={input} />}
@@ -109,12 +116,18 @@ function ToolRow({ tool, inGroup, sessionId }: { tool: Tool; inGroup?: boolean; 
         <CodePanel label={t('work.structured')} language="json" code={tool.structuredOutput} />}
     </div>}
   </details>{resources}</>
-}
+})
 
-function ToolGroup({ tools, sessionId }: { tools: Tool[]; sessionId?: string }) {
+const ToolGroup = memo(function ToolGroup({ tools, sessionId }: { tools: Tool[]; sessionId?: string }) {
   const { t, intlLocale } = useLanguage()
-  if (tools.length === 1 || tools[0]!.kind === 'subagent_collab') {
-    return <div className="work-tool-list">{tools.map(t => <ToolRow key={t.id} tool={t} sessionId={sessionId} />)}</div>
+  // A second matching call may arrive while the first is being inspected.
+  // Keep the open row mounted instead of replacing it with a closed group.
+  const [keepRows, setKeepRows] = useState(false)
+  const expand = useCallback(() => setKeepRows(true), [])
+  if (tools.length === 1 || keepRows || tools[0]!.kind === 'subagent_collab') {
+    return <div className="work-tool-list">
+      {tools.map(t => <ToolRow key={t.id} tool={t} sessionId={sessionId} onExpand={expand} />)}
+    </div>
   }
   const { Icon, label } = toolStyle(t, tools[0]!.kind)
   const failed = tools.filter(t => t.status === 'failed').length
@@ -127,7 +140,7 @@ function ToolGroup({ tools, sessionId }: { tools: Tool[]; sessionId?: string }) 
     </summary>
     {tools.map(t => <ToolRow key={t.id} tool={t} inGroup sessionId={sessionId} />)}
   </details>
-}
+})
 
 // Inside employee history, link to the one live form at the end of the chat.
 // Other views and sessions without a queued request keep their inline controls.
@@ -236,11 +249,11 @@ function FileChange({ change, sessionId }: { change: Extract<LocalMessageBlock, 
   </details> : <div className="work-byline">{summary}</div>
 }
 
-function visibleBlock(b: LocalMessageBlock) {
+export function visibleBlock(b: LocalMessageBlock) {
   return b.type === 'thinking' ? b.summary && b.text.trim() : b.type !== 'text' || b.text.trim() || b.resources?.length
 }
 
-export function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
+export const WorkBlocks = memo(function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
   blocks: LocalMessageBlock[]
   busy?: boolean
   answer?: AnswerPrompt
@@ -249,15 +262,18 @@ export function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
 }) {
   const { t, locale } = useLanguage()
   const panel = useWorkspacePanel()
-  const rows: (Exclude<LocalMessageBlock, Tool> | Tool[])[] = []
-  for (const block of blocks) {
-    if (!visibleBlock(block)) continue
-    const prev = rows.at(-1)
-    if (block.type !== 'tool_call') rows.push(block)
-    else if (Array.isArray(prev) && prev[0]!.kind === block.kind && prev[0]!.name === block.name &&
-        !block.resources?.length && !prev[0]!.resources?.length) prev.push(block)
-    else rows.push([block])
-  }
+  const rows = useMemo(() => {
+    const grouped: (Exclude<LocalMessageBlock, Tool> | Tool[])[] = []
+    for (const block of blocks) {
+      if (!visibleBlock(block)) continue
+      const prev = grouped.at(-1)
+      if (block.type !== 'tool_call') grouped.push(block)
+      else if (Array.isArray(prev) && prev[0]!.kind === block.kind && prev[0]!.name === block.name &&
+          !block.resources?.length && !prev[0]!.resources?.length) prev.push(block)
+      else grouped.push([block])
+    }
+    return grouped
+  }, [blocks])
   return <div className="work-blocks">
     {rows.map(block => {
       if (Array.isArray(block)) return <ToolGroup key={block[0]!.id} tools={block} sessionId={sessionId} />
@@ -292,10 +308,10 @@ export function WorkBlocks({ blocks, busy, answer, sessionId, compactImages }: {
       }
     })}
   </div>
-}
+})
 
 const itemStates: Record<EmployeeWorkItem['status'], string> = {
-  in_progress: 'work.active', waiting: 'common.waiting', needs_you: 'work.action', done: 'common.delivered', cancelled: 'common.cancelled'
+  planned: 'work.pending', in_progress: 'work.active', waiting: 'common.waiting', needs_you: 'work.action', done: 'common.delivered', cancelled: 'common.cancelled'
 }
 
 export const itemTime = createTimeFormatter({ month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
@@ -436,17 +452,29 @@ function WorkerConversation({ agent, sessionId, messageId, chatId, busy, answer,
     previousHeight.current = el.scrollHeight
   }, [session, panel])
 
+  const messages = useMemo(() => session ? session.messages.filter(hasWorkContent) : [], [session?.messages])
+  const currentSessionId = session?.id
+  const answerHere = useMemo<AnswerPrompt | undefined>(() => {
+    if (!answer || !currentSessionId) return undefined
+    return (prompt, option, text, options, form, target) =>
+      answer(prompt, option, text, options, form, target ?? currentSessionId)
+  }, [answer, currentSessionId])
+
   if (!session) return <TaskNotice loading={session === undefined} failed={session === null}
     retry={() => { setSession(undefined); retry(n => n + 1) }} />
-  const messages = session.messages.filter(hasWorkContent)
   const report = session.subagentReportDone?.summary
   const error = liveError ?? (session.status === 'error' ? agent.error : undefined)
-  const answerHere: AnswerPrompt | undefined = answer && ((prompt, option, text, options, form, target) =>
-    answer(prompt, option, text, options, form, target ?? session.id))
   return <>
     <SessionProgress session={session} />
-    {messages.map(m => <WorkMessage key={m.id} message={m} sessionId={session.id} chatId={chatId}
-      answer={answerHere} busy={busy} />)}
+    <VirtualList
+      items={messages}
+      scrollRef={panel}
+      estimateHeight={120}
+      pinLast
+      getKey={m => m.id}
+      renderItem={m => <WorkMessage message={m} sessionId={session.id} chatId={chatId}
+        answer={answerHere} busy={busy} />}
+    />
     {report && (!error || (report !== session.lastError && report !== agent.error)) && !messages.some(m => m.role === 'assistant' &&
       (m.text === report || m.blocks.some(b => b.type === 'text' && b.text === report))) &&
       <AgentText text={report} sessionId={session.id} />}
@@ -581,13 +609,16 @@ export function ReplySeen({ sessionId, messageId, onRead, onError }: {
     if (!node) return
     let visible = false
     let sent = false
+    let disposed = false
     const mark = () => {
-      if (sent || !visible || !node.isConnected || document.hidden || !document.hasFocus() || node.closest('[inert]')) return
+      if (disposed || sent || !visible || !node.isConnected || document.hidden || !document.hasFocus() || node.closest('[inert]')) return
       sent = true
       observer.disconnect()
       void window.iipark.sessions.readBossReply(sessionId, messageId)
         .then(() => callbacks.current.onRead?.())
-        .catch(e => callbacks.current.onError(e ?? actionError(tr => tr('chat.read') + ' · ' + tr('common.failed'))))
+        .catch(e => {
+          if (!disposed) callbacks.current.onError(e ?? actionError(tr => tr('chat.read') + ' · ' + tr('common.failed')))
+        })
     }
     const observer = new IntersectionObserver(([entry]) => {
       visible = !!entry?.isIntersecting
@@ -598,6 +629,7 @@ export function ReplySeen({ sessionId, messageId, onRead, onError }: {
     document.addEventListener('focusin', mark)
     document.addEventListener('visibilitychange', mark)
     return () => {
+      disposed = true
       observer.disconnect()
       window.removeEventListener('focus', mark)
       document.removeEventListener('focusin', mark)
@@ -607,7 +639,7 @@ export function ReplySeen({ sessionId, messageId, onRead, onError }: {
   return <span ref={marker} aria-hidden="true" style={{ display: 'block' }} />
 }
 
-export function WorkMessage({ message, answer, busy, sessionId, employeeName, chatId }: {
+export const WorkMessage = memo(function WorkMessage({ message, answer, busy, sessionId, employeeName, chatId }: {
   employeeName?: string
   chatId?: string
   message: LocalMessage; answer?: AnswerPrompt; busy: boolean; sessionId: string
@@ -633,4 +665,4 @@ export function WorkMessage({ message, answer, busy, sessionId, employeeName, ch
     {!message.blocks.some(b => b.type === 'file_change' && b.diff) && <TurnDiff diff={message.turnDiff} />}
     {message.corrections?.map(c => <WorkMessage key={c.id} message={c} busy={busy} sessionId={sessionId} />)}
   </div>
-}
+})

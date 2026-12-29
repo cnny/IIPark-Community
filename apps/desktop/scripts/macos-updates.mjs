@@ -2,27 +2,39 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { resolveUpdateReleaseConfig } from './release-security.mjs'
 
-const releases = 'https://github.com/cnny/IIPark-Community/releases'
+function sanitizeProduct(productName, appId) {
+  const raw = (productName || appId || '').trim()
+  const sanitized = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  if (!sanitized) throw new Error('Expected a non-empty productName or appId for update channel naming.')
+  return sanitized
+}
 
-export function updateChannel(appId, arch, version) {
+export function updateChannel(appId, arch, version, { productName, releaseBase, metadata, env } = {}) {
   if (!['arm64', 'x86_64', 'x64'].includes(arch) || !/^\d+\.\d+\.\d+$/.test(version)) {
     throw new Error('Expected a single macOS architecture and a numeric major.minor.patch version.')
   }
   const cpu = arch === 'x86_64' ? 'x64' : arch
   const directory = `updates/${appId}/darwin-${cpu}`
-  const product = appId === 'com.iipark.desktop' ? 'IIPark' : 'IIPark-Community'
+  const product = sanitizeProduct(productName, appId)
   const manifestName = `${product}-mac-${cpu}.json`
   const file = `${product}-${version}-mac-${cpu}.zip`
-  const feed = `${releases}/latest/download/${manifestName}`
-  const url = `${releases}/download/v${version}/${file}`
+  const { releaseBase: base } = resolveUpdateReleaseConfig(metadata, env, { releaseBase })
+  const feed = base ? `${base}/latest/download/${manifestName}` : ''
+  const url = base ? `${base}/download/v${version}/${file}` : ''
   return { directory, feed, manifestName, file, url }
 }
 
 // Re-archive the stapled app. The original ZIP was submitted for notarization
 // and does not contain the ticket.
-export async function archiveUpdate(bundle, appId, arch, version) {
-  const { directory, manifestName, file, url } = updateChannel(appId, arch, version)
+export async function archiveUpdate(bundle, appId, arch, version, options = {}) {
+  const { directory, manifestName, file, url } = updateChannel(appId, arch, version, options)
+  if (!url) {
+    throw new Error(
+      'Set IIPARK_UPDATE_RELEASES_URL or IIPARK_UPDATE_GITHUB_REPO=owner/repo (or package.json updateReleasesUrl) to generate update manifests.'
+    )
+  }
   const output = path.join(path.dirname(bundle), directory)
   mkdirSync(output, { recursive: true })
   const archive = path.join(output, file)

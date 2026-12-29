@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IdSchema } from './common.js';
+import { HttpUrlSchema, IdSchema } from './common.js';
 import { SkillSigningPublicKeySchema } from './skill-bundles.js';
 
 export const CURRENT_PROTOCOL_VERSION = 2;
@@ -40,9 +40,9 @@ export const ServerInfoCompanySchema = z.object({
 export type ServerInfoCompany = z.infer<typeof ServerInfoCompanySchema>;
 
 export const ServerInfoEndpointsSchema = z.object({
-  api: z.string().url(),
-  admin: z.string().url(),
-  mcp: z.string().url(),
+  api: HttpUrlSchema,
+  admin: HttpUrlSchema,
+  mcp: HttpUrlSchema,
 });
 export type ServerInfoEndpoints = z.infer<typeof ServerInfoEndpointsSchema>;
 
@@ -58,7 +58,7 @@ export type ServerInfoRegistration = z.infer<
 
 export const ServerInfoResponseSchema = z
   .object({
-    canonicalUrl: z.string().url(),
+    canonicalUrl: HttpUrlSchema,
     mode: DeploymentModeSchema,
     initialized: z.boolean(),
     companyName: z.string().nullable(),

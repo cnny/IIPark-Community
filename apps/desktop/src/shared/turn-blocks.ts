@@ -1,5 +1,16 @@
 import type { LocalMessage, LocalMessageBlock, LocalSession } from './types.js'
 
+// Compaction can append system notices after an independent chat reply.
+// Observe and acknowledge the same reply, never a notice or an earlier turn.
+export function replyReceiptTarget(session: LocalSession) {
+  if (session.status === 'running' || session.status === 'waiting_approval') return
+  if (!session.employeeChatBotId || session.employeeHomeChat) return session.messages.at(-1)
+  for (let i = session.messages.length - 1; i >= 0; i--) {
+    const message = session.messages[i]!
+    if (message.role !== 'system') return message.role === 'assistant' ? message : undefined
+  }
+}
+
 // Messages added during generation are stored inside the ongoing reply.
 export function lastMessageAt(messages: readonly LocalMessage[]): string | null {
   const last = messages.at(-1)

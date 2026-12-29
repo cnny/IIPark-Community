@@ -39,7 +39,7 @@ export function CampusWeather({ onOpenSettings }: { onOpenSettings: () => void }
         {stale && current && <span className="gold">{t('providers.stale')} · {updated}</span>}
       </button>
       {current && (
-        <a href="https://open-meteo.com/" target="_blank" rel="noreferrer"
+        <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer"
           onClick={event => event.stopPropagation()}
           onKeyDown={event => {
             if (event.key === 'Enter' || event.code === 'Space') event.stopPropagation()

@@ -5,6 +5,7 @@ import { privateFile, readPrivate } from './orca-accounts/private-path.js'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { agentExecutable, childEnvironment } from './agent-environment.js'
+import { isCliBinaryReference } from '../../shared/agents.js'
 import type { ExtensionItem, ExtensionList, ExtensionRequest } from '../../shared/native-extensions.js'
 import type { SpacePaths } from '../spaces/manager.js'
 import { getMainLocale } from '../i18n.js'
@@ -23,8 +24,11 @@ const invalid = () => uiError('args', new Error(message('请检查名称和参�
 
 const codexStores = ['-c', 'cli_auth_credentials_store="file"', '-c', 'mcp_oauth_credentials_store="file"']
 
+const MAX_STDIO_EXTENSION_ARGS = 64
+const MAX_STDIO_EXTENSION_ARG_CHARS = 4096
+
 const INTERNAL_MCP_NAME_RE =
-  /^(?:iipark|iipark[-_]browser|iipark[-_]computer|iipark[-_]workbench|iipark[-_]memory|iipark[-_]skill|iipark[-_]board|iipark[-_]subagent)$/i
+  /^(?:iipark|iipark[-_](?:browser|computer|workbench|memory|skill|board|subagent|office|turn))$/i
 
 async function readAgyServers(dir: string): Promise<ExtensionItem[]> {
   const trimmed = readPrivate(path.join(dir, 'config', 'mcp_config.json'))?.trim()
@@ -138,7 +142,16 @@ export async function manageExtensions(ctx: NativeContext, input: ExtensionReque
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw invalid()
           await cli(codex ? ['add', name, '--url', target] : ['add', '--type', 'http', name, target])
         } else if (input.transport === 'stdio') {
-          await cli(['add', name, '--', target, ...(input.args ?? [])])
+          if (!isCliBinaryReference(target)) throw invalid()
+          const rawArgs = input.args ?? []
+          if (
+            !Array.isArray(rawArgs) ||
+            rawArgs.length > MAX_STDIO_EXTENSION_ARGS ||
+            rawArgs.some(arg => typeof arg !== 'string' || arg.length > MAX_STDIO_EXTENSION_ARG_CHARS || /[\0\r\n]/.test(arg))
+          ) {
+            throw invalid()
+          }
+          await cli(['add', name, '--', target, ...rawArgs])
         } else throw invalid()
       } else {
         await cli([codex ? 'add' : 'install', name])

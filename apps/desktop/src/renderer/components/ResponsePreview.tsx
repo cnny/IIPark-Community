@@ -1,9 +1,11 @@
 import { useLanguage } from '../state/i18n.js'
 import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronRight, Eye, FileText, X } from 'lucide-react'
 import { RESPONSE_MEDIA_TYPES } from '../../shared/attachments.js'
 import type { LocalAttachment, LocalMessageBlock, VisualizationPreview } from '../../shared/types.js'
+import { buildPreviewDocument, createMcpPreviewHandshake } from './previewLogic.js'
+export { buildPreviewDocument, createMcpPreviewHandshake, sanitizeEmbeddedCss } from './previewLogic.js'
 
 export function mediaMime(path: string) {
   const file = path.split(/[?#]/, 1)[0]!
@@ -70,48 +72,46 @@ function MediaContent({ sessionId, path, label, mimeType, remote = false }: Medi
   </span>
 }
 
-// Only isolated, self-contained previews. The document never shares the app's origin or preload.
-const header = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri \'none\'; form-action \'none\'"><meta name="referrer" content="no-referrer">'
-
 type Tool = Extract<LocalMessageBlock, { type: 'tool_call' }>
+
 export function HtmlFrame({ html, title, css, tool }: { html: string; title: string; css?: string; tool?: Tool }) {
   const frame = useRef<HTMLIFrameElement>(null)
-  // Read-only MCP Apps handshake. Only the originating frame receives the public result.
+  const toolRef = useRef<Tool | undefined>(tool)
+  toolRef.current = tool
+  const bridgeRef = useRef<ReturnType<typeof createMcpPreviewHandshake> | null>(null)
+  const srcDoc = useMemo(() => buildPreviewDocument(html, css), [html, css])
+  const toolId = tool?.id
+
+  // Read-only MCP Apps handshake. Key on stable tool identity + iframe document
+  // rather than transient `tool` object references so streaming updates never reset
+  // the handshake and drop `ui/notifications/tool-result`.
   useLayoutEffect(() => {
-    if (!tool) return
-    let initialized = false
-    const receive = (event: MessageEvent) => {
-      const target = frame.current?.contentWindow
-      const data = event.data
-      if (!target || event.source !== target || event.origin !== 'null' || data?.jsonrpc !== '2.0') return
-      const send = (body: object) => target.postMessage({ jsonrpc: '2.0', ...body }, '*')
-      if (data.method === 'ui/initialize' && data.id != null) {
-        initialized = true
-        send({ id: data.id, result: {
-          protocolVersion: '2026-01-26', hostInfo: { name: 'IIPark', version: '0.1.0' },
-          hostCapabilities: {}, hostContext: { theme: 'dark', displayMode: 'inline', availableDisplayModes: ['inline'] }
-        } })
-      } else if (initialized && data.method === 'ui/notifications/initialized') {
-        initialized = false
-        send({ method: 'ui/notifications/tool-input', params: {} })
-        let structuredContent
-        try { if (tool.structuredOutput) structuredContent = JSON.parse(tool.structuredOutput) } catch { /* text only */ }
-        send({ method: 'ui/notifications/tool-result', params: {
-          content: tool.output ? [{ type: 'text', text: tool.output }] : [],
-          structuredContent, isError: tool.status === 'failed'
-        } })
-      } else if (data.method === 'ui/notifications/size-changed' && Number.isFinite(data.params?.height)) {
-        const height = Math.min(640, Math.max(80, Math.ceil(data.params.height)))
-        frame.current!.style.height = height + 'px'
-      } else if (typeof data.method === 'string' && data.id != null) {
-        send({ id: data.id, error: { code: -32601, message: 'Read-only preview' } })
-      }
+    if (!toolId) {
+      bridgeRef.current = null
+      return
     }
-    window.addEventListener('message', receive)
-    return () => window.removeEventListener('message', receive)
-  }, [tool])
+    const bridge = createMcpPreviewHandshake({
+      getTarget: () => frame.current?.contentWindow,
+      getTool: () => toolRef.current,
+      setHeight: height => {
+        if (frame.current) frame.current.style.height = height + 'px'
+      }
+    })
+    bridgeRef.current = bridge
+    window.addEventListener('message', bridge.receive)
+    return () => {
+      window.removeEventListener('message', bridge.receive)
+      bridge.reset()
+      if (bridgeRef.current === bridge) bridgeRef.current = null
+    }
+  }, [toolId, srcDoc])
+
+  useEffect(() => {
+    bridgeRef.current?.pushToolResult()
+  }, [toolId, tool?.output, tool?.structuredOutput, tool?.status])
+
   return <iframe ref={frame} title={title} className="response-frame" sandbox="allow-scripts" referrerPolicy="no-referrer"
-    srcDoc={header + (css ? '<style>' + css + '</style>' : '') + html} />
+    srcDoc={srcDoc} />
 }
 
 export function ToolApp({ sessionId, tool, title, content }: { sessionId: string; tool: Tool; title: string; content?: string }) {
@@ -161,22 +161,39 @@ export function Visualization({ sessionId, path, title }: { sessionId: string; p
   </details>
 }
 
+let mermaidInitialized = false
+const MERMAID_CONFIG = {
+  startOnLoad: false,
+  securityLevel: 'strict' as const,
+  suppressErrorRendering: true,
+  theme: 'base' as const,
+  htmlLabels: false,
+  themeVariables: {
+    darkMode: true,
+    background: '#101d2e',
+    primaryColor: '#1b354d',
+    primaryBorderColor: '#559d9c',
+    primaryTextColor: '#dfebf7',
+    lineColor: '#8cbbdb',
+    edgeLabelBackground: '#15263a',
+    fontFamily: 'system-ui, sans-serif'
+  }
+}
+
 export function MermaidDiagram({ code }: { code: string }) {
   const { t } = useLanguage()
   const id = useId().replace(/[^a-z0-9]/gi, '')
   const [src, setSrc] = useState<string | null>()
   useEffect(() => {
-    setSrc(undefined)
     let active = true
     const timer = setTimeout(async () => {
       try {
         const { default: mermaid } = await import('mermaid')
         if (!active) return
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
-          theme: 'base', htmlLabels: false,
-          themeVariables: { darkMode: true, background: '#101d2e', primaryColor: '#1b354d',
-            primaryBorderColor: '#559d9c', primaryTextColor: '#dfebf7', lineColor: '#8cbbdb',
-            edgeLabelBackground: '#15263a', fontFamily: 'system-ui, sans-serif' } })
+        if (!mermaidInitialized) {
+          mermaid.initialize(MERMAID_CONFIG)
+          mermaidInitialized = true
+        }
         const { svg } = await mermaid.render('iiparkChart' + id, code.trim())
         if (active) setSrc('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg))
       } catch { if (active) setSrc(null) }

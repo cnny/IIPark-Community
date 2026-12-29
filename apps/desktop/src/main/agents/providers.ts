@@ -1,6 +1,6 @@
 import { agentName, isCustomAgentKind } from '@iipark/protocol'
 import { AGENT_BINARIES, agentEnabled, configuredAgents, hasLocalAccountStatus, isDedicatedProvider, type LocalStatusProvider } from '../../shared/agents.js'
-import { resolveManagedCli } from './cli-installer.js'
+import { resolveManagedCli, standaloneBinDirectories } from './cli-installer.js'
 import { cliLoginCommand, EXTERNAL_PROVIDERS } from './external-agents.js'
 import { execFile } from 'node:child_process'
 import { accessSync, constants as fsConstants, statSync } from 'node:fs'
@@ -279,6 +279,14 @@ export function parseAgyAuthOutput(
   }
 
   return { authStatus: 'unknown', authDetail: null }
+}
+
+// Use the owning app's CLI in place, without adding its folder to the agent's PATH.
+export function codexBundleDirectories(homeDir: string) {
+  return ['/Applications', path.join(homeDir, 'Applications')].flatMap(dir => [
+    path.join(dir, 'ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS'),
+    path.join(dir, 'Codex.app/Contents/Resources')
+  ])
 }
 
 export function expandHomePath(rawPath: string, homeDir: string = os.homedir()): string {
@@ -688,10 +696,11 @@ export class ProviderManager {
       const directHit = await this.findInPath(binary, searchPath)
       if (directHit) return directHit
     }
-    // The standalone Kimi installer puts its CLI outside the standard macOS GUI PATH.
-    if (kind === 'kimi') return this.findInPath('kimi', path.join(this.homeDir, '.kimi-code', 'bin'))
-
-    return null
+    if (kind === 'codex' && this.platform === 'darwin') {
+      return this.findInPath(meta.binaryName, codexBundleDirectories(this.homeDir).join(path.delimiter))
+    }
+    const dirs = standaloneBinDirectories(kind, this.homeDir)
+    return dirs.length ? this.findInPath(meta.binaryName, dirs.join(path.delimiter)) : null
   }
 
   private async findInPath(binaryName: string, searchPath: string): Promise<string | null> {

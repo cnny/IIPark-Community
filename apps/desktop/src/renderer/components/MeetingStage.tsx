@@ -140,7 +140,7 @@ interface StageProps {
 export function MeetingStage({ meeting, room, summary, participants, names, selectedId, select, speech, busy, remove }: StageProps) {
   const { light } = useCampusEnvironment()
   const { t, locale, intlLocale } = useLanguage()
-  const number = new Intl.NumberFormat(intlLocale).format
+  const number = useMemo(() => new Intl.NumberFormat(intlLocale).format, [intlLocale])
   const details = stageDetails(meeting)
   const [overview, setOverview] = useState(false)
   const [playing, setPlaying] = useState(false)
@@ -157,46 +157,57 @@ export function MeetingStage({ meeting, room, summary, participants, names, sele
   const tail = meeting.messages.at(-1)
   const scene = live ? summary.scene ?? meeting.scene : message?.scene
   const host = summary.hostId ?? meeting.hostId
-  const seatMap = stageSeats(details.background, summary.participantIds, host) ?? meetingTableSeats(summary.participantIds, host)
-  const participantsById = new Map(participants.map(person => [person.botId, person]))
-  const spoken = group.filter(item => item.text || responseChoice(item))
-  const length = Math.max(0, ...spoken.map(item => (responseChoice(item) || item.text).length))
+  const spoken = useMemo(() => group.filter(item => item.text || responseChoice(item)), [group])
+  const length = useMemo(() => Math.max(0, ...spoken.map(item => (responseChoice(item) || item.text).length)), [spoken])
   const duration = speechDuration(length)
   const start = useMemo(() => live ? Date.parse(message?.at ?? '') : Date.now(), [message?.id, message?.at, live, playing])
-  const [, tick] = useState(0)
-  const now = Date.now()
-  const speaking = now < start + duration
-  const lines = new Map(group.map(item => [item.senderId, item]))
-  const extra = stageActivity(meeting, summary, live, lines, start, duration, now)
-  const waiting = !!extra.focus
-  const presentation: MeetingActivitySource = {
-    status: live ? summary.status : 'paused', scene, archived: summary.archived,
-    activeSpeakerIds: live ? summary.activeSpeakerIds : [], queuedSpeakerIds: live ? summary.queuedSpeakerIds : [],
-    ...extra.presentation,
-    speech: speaking && spoken.length ? { ids: spoken.map(l => l.senderId), length, at: new Date(start).toISOString() } : undefined
-  }
-  const focusId = extra.focus ?? scene?.focusId ?? (speaking || !live ? message?.senderId : undefined)
-  const focus = !overview && (waiting || group.length < 2) && seatMap.find(seat => seat.id === focusId)
-  const expiry = Math.min(speaking ? start + duration : Infinity, extra.expiry)
+  const [tickCount, tick] = useState(0)
+  const { seats, focus, focusId, expiry, board, aside, waiting } = useMemo(() => {
+    const seatMap = stageSeats(details.background, summary.participantIds, host) ?? meetingTableSeats(summary.participantIds, host)
+    const participantsById = new Map(participants.map(person => [person.botId, person]))
+    const now = Date.now()
+    const speaking = now < start + duration
+    const lines = new Map(group.map(item => [item.senderId, item]))
+    const extra = stageActivity(meeting, summary, live, lines, start, duration, now)
+    const waitingNow = !!extra.focus
+    const presentation: MeetingActivitySource = {
+      status: live ? summary.status : 'paused', scene, archived: summary.archived,
+      activeSpeakerIds: live ? summary.activeSpeakerIds : [], queuedSpeakerIds: live ? summary.queuedSpeakerIds : [],
+      ...extra.presentation,
+      speech: speaking && spoken.length ? { ids: spoken.map(l => l.senderId), length, at: new Date(start).toISOString() } : undefined
+    }
+    const focusId = extra.focus ?? scene?.focusId ?? (speaking || !live ? message?.senderId : undefined)
+    const resolvedFocus = !overview && (waitingNow || group.length < 2) && seatMap.find(seat => seat.id === focusId)
+    const resolvedExpiry = Math.min(speaking ? start + duration : Infinity, extra.expiry)
+    const resolvedBoard = scene?.projection || scene?.whiteboard
+    const resolvedAside = seatMap.some(s => scene?.people?.[s.id]?.eyes === 'closed' && !isObserver(scene, s.id))
+    const resolvedSeats = seatMap.flatMap(seat => {
+      const person = participantsById.get(seat.id)
+      if (!person) return []
+      const line = lines.get(seat.id)
+      const body = scene?.people?.[seat.id] ?? line?.body
+      const { activity, peer } = extra.participant(seat.id, meetingActivity(presentation, seat.id, now))
+      const target = seatMap.find(other => other.id === (peer || (waitingNow && seat.id === host ? extra.focus : body?.lookAt || focusId)))
+      const gaze = target && target.id !== seat.id ? Math.sign(target.x - seat.x) : Math.sign(450 - seat.x)
+      return [{
+        ...seat, person, line, gaze, activity, body: { ...body, pose: body?.pose ?? 'sit' }
+      }]
+    })
+    return {
+      seats: resolvedSeats,
+      focus: resolvedFocus,
+      focusId,
+      expiry: resolvedExpiry,
+      board: resolvedBoard,
+      aside: resolvedAside,
+      waiting: waitingNow
+    }
+  }, [details.background, summary, host, participants, group, meeting, live, start, duration, scene, spoken, length, message?.senderId, overview, tickCount])
   useEffect(() => {
     if (!Number.isFinite(expiry)) return
     const timer = window.setTimeout(() => tick(value => value + 1), Math.max(0, expiry - Date.now()) + 1)
     return () => clearTimeout(timer)
   }, [expiry])
-  const board = scene?.projection || scene?.whiteboard
-  const aside = seatMap.some(s => scene?.people?.[s.id]?.eyes === 'closed' && !isObserver(scene, s.id))
-  const seats = seatMap.flatMap(seat => {
-    const person = participantsById.get(seat.id)
-    if (!person) return []
-    const line = lines.get(seat.id)
-    const body = scene?.people?.[seat.id] ?? line?.body
-    const { activity, peer } = extra.participant(seat.id, meetingActivity(presentation, seat.id, now))
-    const target = seatMap.find(other => other.id === (peer || (waiting && seat.id === host ? extra.focus : body?.lookAt || focusId)))
-    const gaze = target && target.id !== seat.id ? Math.sign(target.x - seat.x) : Math.sign(450 - seat.x)
-    return [{
-      ...seat, person, line, gaze, activity, body: { ...body, pose: body?.pose ?? 'sit' }
-    }]
-  })
   // One clock for all avatars, unaffected by HUD updates and environment transitions.
   const paint = useRef<() => void>(() => {})
   useLayoutEffect(() => {
@@ -288,10 +299,11 @@ export function MeetingStage({ meeting, room, summary, participants, names, sele
             describeMovement(body, names), contextUsageLabel(usage)].filter(Boolean).join(' · ')
           return <div key={id} className="round-seat" data-host={!seat} data-speaker={directed || activity === 'speaking'}
             data-activity={activity}
+            data-bubble-side={layout.maskTable && facing.view === 'side' ? (facing.mirror ? 'left' : 'right') : undefined}
             data-lit={highlighted} data-fade={!!focus && !!focus.seat && !directed}
             data-observer={!!observer} data-dark={body.eyes === 'closed'} data-active={active}
             style={{ left: x / 9 + '%', top: y / 5.1 + '%',
-              '--bubble-nudge': layout.bubbleNudge(x) + 'cqw' } as CSSProperties}
+              '--bubble-nudge': layout.bubbleNudge(x, y) + 'cqw' } as CSSProperties}
             title={title}>
             <canvas aria-label={title} className="round-person" width={44 * resolution} height={48 * resolution}
               style={masked ? {

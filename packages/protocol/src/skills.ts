@@ -207,7 +207,7 @@ export type Skill = z.infer<typeof SkillSchema>;
 
 export const SkillManifestEntrySchema = z.object({
   skillId: IdSchema,
-  slug: z.string().min(1),
+  slug: z.string().regex(SKILL_SLUG_REGEX),
   name: z.string().min(1),
   description: z.string(),
   scope: SkillScopeSchema,
@@ -239,7 +239,8 @@ export type SkillManifestEntry = z.infer<typeof SkillManifestEntrySchema>;
 export const SkillManifestResponseSchema = z.object({
   teamId: IdSchema,
   generatedAt: IsoDateTimeSchema,
-  manifestHash: z.string().min(1),
+  manifestHash: Sha256HexSchema,
+  keysetVersion: z.number().int().positive().optional(),
   docsOnly: z.boolean().optional(),
   signature: SkillManifestSignatureSchema.nullable().optional(),
   skills: z.array(SkillManifestEntrySchema),
@@ -248,7 +249,7 @@ export type SkillManifestResponse = z.infer<typeof SkillManifestResponseSchema>;
 
 export const SkillContentPayloadSchema = z.object({
   skillId: IdSchema,
-  slug: z.string().min(1),
+  slug: z.string().regex(SKILL_SLUG_REGEX),
   name: z.string().min(1),
   description: z.string(),
   scope: SkillScopeSchema.optional(),

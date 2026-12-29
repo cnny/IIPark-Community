@@ -316,7 +316,8 @@ export async function applyAcpOptions(
   permission: AgentPermissionMode,
   modelId: string | null,
   effort: ReasoningEffort | null,
-  employee?: { concreteModelId?: string }
+  employee?: { concreteModelId?: string; skipModel?: boolean },
+  options?: { skipModel?: boolean }
 ): Promise<string | null> {
   const setConfig = configWriter(client, sessionId, session)
   const mode = option(session, 'mode')
@@ -337,11 +338,14 @@ export async function applyAcpOptions(
     session.modes.currentModeId = modeId
   }
 
-  await applyAcpModel(client, sessionId, session, modelId, effort, employee)
-  if (employee) {
-    // A model or thought-level switch can replace all other config options.
-    if (modeId && (option(session, 'mode')?.currentValue ?? session.modes?.currentModeId) !== modeId) {
-      throw unsupported('mode', modeId)
+  const skipModel = Boolean(employee?.skipModel || options?.skipModel)
+  if (!skipModel) {
+    await applyAcpModel(client, sessionId, session, modelId, effort, employee)
+    if (employee) {
+      // A model or thought-level switch can replace all other config options.
+      if (modeId && (option(session, 'mode')?.currentValue ?? session.modes?.currentModeId) !== modeId) {
+        throw unsupported('mode', modeId)
+      }
     }
   }
   return modeId

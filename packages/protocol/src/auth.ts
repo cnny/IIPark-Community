@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { IdSchema, IsoDateTimeSchema, TeamRoleSchema } from './common.js';
+import { HttpUrlSchema, IdSchema, IsoDateTimeSchema, TeamRoleSchema } from './common.js';
 import { RegistrationPolicySchema } from './server-info.js';
 import { TeamSkillSyncModeSchema } from './skill-bundles.js';
 
@@ -21,7 +21,7 @@ export const UserSchema = z.object({
   id: IdSchema,
   email: z.string().email(),
   displayName: z.string().min(1),
-  avatarUrl: z.string().url().nullable().optional(),
+  avatarUrl: HttpUrlSchema.nullable().optional(),
   status: UserStatusSchema.optional(),
   emailVerifiedAt: IsoDateTimeSchema.nullable().optional(),
   createdAt: IsoDateTimeSchema,
@@ -110,7 +110,7 @@ export const SetupFirstAdminRequestSchema = z.object({
   companyCode: z.string().trim().min(3).max(32).optional(),
   displayName: z.string().trim().min(2).max(60),
   email: z.string().trim().email(),
-  password: z.string().min(6).max(128),
+  password: z.string().min(8).max(128),
 });
 export type SetupFirstAdminRequest = z.infer<
   typeof SetupFirstAdminRequestSchema
@@ -128,7 +128,7 @@ export type SetupResponse = z.infer<typeof SetupResponseSchema>;
 
 export const RegisterRequestSchema = z.object({
   email: z.string().trim().email(),
-  password: z.string().min(6).max(128),
+  password: z.string().min(8).max(128),
   displayName: z.string().trim().min(2).max(60),
   joinNote: z.string().trim().max(200).optional(),
   inviteCode: z.string().trim().min(1).max(128).optional(),
@@ -172,7 +172,7 @@ export type RegisterResponse = z.infer<typeof RegisterResponseSchema>;
 
 export const LoginRequestSchema = z.object({
   email: z.string().trim().email(),
-  password: z.string().min(1),
+  password: z.string().min(1).max(128),
 });
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
@@ -193,7 +193,7 @@ export const InviteTeamMemberRequestSchema = z.object({
   existingOnly: z.boolean().optional(),
   email: z.string().trim().email(),
   displayName: z.string().trim().min(1).max(100).optional(),
-  password: z.string().min(6).max(128).optional(),
+  password: z.string().min(8).max(128).optional(),
   role: TeamRoleSchema.default('member'),
 });
 export type InviteTeamMemberRequest = z.infer<typeof InviteTeamMemberRequestSchema>;
@@ -249,7 +249,7 @@ export type CreateTeamInviteRequest = z.infer<
 export const CreateTeamInviteResponseSchema = z.object({
   invite: TeamInviteSchema,
   inviteCode: z.string().min(1),
-  inviteUrl: z.string().url(),
+  inviteUrl: HttpUrlSchema,
 });
 export type CreateTeamInviteResponse = z.infer<
   typeof CreateTeamInviteResponseSchema

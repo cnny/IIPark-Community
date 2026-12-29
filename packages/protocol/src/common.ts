@@ -1,7 +1,67 @@
 import { z } from 'zod';
+import {
+  AGENT_KINDS,
+  CUSTOM_AGENT_ID_REGEX,
+  REASONING_EFFORTS,
+  isAgentKind,
+  isCustomAgentKind,
+  type AgentKind,
+  type CustomAgentKind,
+} from './agents.js';
 
-export const IdSchema = z.string().min(1);
-export const IsoDateTimeSchema = z.string().min(1);
+export const ID_MAX_LENGTH = 128;
+export const ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export const IdSchema = z
+  .string()
+  .min(1)
+  .max(ID_MAX_LENGTH)
+  .regex(
+    ID_REGEX,
+    'ID must start with an alphanumeric character and contain only A-Za-z0-9._:-',
+  )
+  .refine((value) => !value.includes('..'), {
+    message: 'ID must not contain path traversal sequences ("..")',
+  });
+
+export const IsoDateTimeSchema = z
+  .string()
+  .max(64)
+  .datetime({ offset: true });
+
+export const HTTP_URL_MAX_LENGTH = 2048;
+const URL_CONTROL_OR_WHITESPACE_RE = /[\x00-\x20\x7f]/;
+
+/**
+ * Strict HTTP(S) URL schema that rejects non-HTTP(S) schemes (e.g. javascript:, data:, file:),
+ * whitespace/CR/LF/control characters (which WHATWG `new URL()` otherwise strips silently),
+ * and embedded userinfo credentials.
+ */
+export const HttpUrlSchema = z
+  .string()
+  .min(1)
+  .max(HTTP_URL_MAX_LENGTH)
+  .refine((value) => !URL_CONTROL_OR_WHITESPACE_RE.test(value), {
+    message: 'URL must not contain whitespace or control characters',
+  })
+  .refine(
+    (value) => {
+      try {
+        const parsed = new URL(value);
+        return (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          parsed.hostname.length > 0 &&
+          parsed.username === '' &&
+          parsed.password === ''
+        );
+      } catch {
+        return false;
+      }
+    },
+    {
+      message: 'URL must be a valid http:// or https:// URL without embedded credentials',
+    },
+  );
 
 /**
  * String-aware boolean schema for HTTP query parameters.
@@ -36,57 +96,11 @@ export const QueryBooleanSchema = z.preprocess((value) => {
   return value;
 }, z.boolean());
 
-const BuiltinAgentSchema = z.enum([
-  'codex', 'antigravity', 'claude', 'hermes', 'workbuddy', 'qoder', 'cursor',
-  'opencode', 'copilot', 'kimi', 'kiro',
-]);
-export type BuiltinAgentKind = z.infer<typeof BuiltinAgentSchema>;
-export type CustomAgentKind = `acp-${string}`;
-const CUSTOM_AGENT_ID = /acp-[\p{L}\p{N}][\p{L}\p{N}_.-]{0,39}/u;
-const CUSTOM_AGENT_KIND = new RegExp(`^${CUSTOM_AGENT_ID.source}$`, 'u');
-
-// Only a stable name travels with a session. Launch details stay in local settings.
-export function isCustomAgentKind(value: unknown): value is CustomAgentKind {
-  return typeof value === 'string' && CUSTOM_AGENT_KIND.test(value);
-}
+const BuiltinAgentSchema = z.enum(AGENT_KINDS);
 
 export const AgentKindSchema = z.union([BuiltinAgentSchema, z.custom<CustomAgentKind>(isCustomAgentKind)]);
-export type AgentKind = z.infer<typeof AgentKindSchema>;
 
-export const AGENT_KINDS = BuiltinAgentSchema.options;
-export const AGENT_NAMES: Record<BuiltinAgentKind, string> = {
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-  claude: 'Claude Code',
-  hermes: 'Hermes',
-  workbuddy: 'WorkBuddy',
-  qoder: 'Qoder',
-  cursor: 'Cursor',
-  opencode: 'OpenCode',
-  copilot: 'GitHub Copilot',
-  kimi: 'Kimi Code',
-  kiro: 'Kiro',
-};
-
-export function agentName(kind: AgentKind): string {
-  return isCustomAgentKind(kind) ? kind.slice(4) : AGENT_NAMES[kind];
-}
-
-export function isAgentKind(value: unknown): value is AgentKind {
-  return typeof value === 'string' && (Object.hasOwn(AGENT_NAMES, value) || isCustomAgentKind(value));
-}
-
-export const ReasoningEffortSchema = z.enum([
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-  'ultra',
-]);
-export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
 
 export const REQUIREMENT_BOT_ID = 'iipark-requirement-bot';
 export const REQUIREMENT_BOT_HANDLE = 'bot';
@@ -140,19 +154,142 @@ export interface AgentMentionParseResult {
   rawMentions: string[];
 }
 
-function stripMarkdownCodeForMentionScan(content: string): string {
+/**
+ * Strips fenced code blocks (``` or ~~~) and inline backtick code spans in
+ * strictly O(n) worst-case time (zero regex backtracking).
+ */
+export function stripMarkdownCodeForMentionScan(content: string): string {
   if (!content.includes('`') && !content.includes('~')) return content;
-  // Strip fenced code blocks (``` or ~~~) first, then inline backtick code spans.
-  let stripped = content.replace(
-    /(^|\r?\n)[ \t]*(`{3,}|~{3,})[^\r\n]*(?:\r?\n[\s\S]*?(?:\r?\n[ \t]*\2[ \t]*(?=\r?\n|$)|$))/g,
-    '$1 ',
-  );
-  stripped = stripped.replace(/(`+)([\s\S]*?)\1/g, ' ');
-  return stripped;
+
+  // Pass 1: Strip fenced code blocks line-by-line in O(n)
+  const lines = content.split('\n');
+  const keptLines: string[] = [];
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]!;
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+
+    let start = 0;
+    while (start < line.length && (line[start] === ' ' || line[start] === '\t')) {
+      start += 1;
+    }
+
+    const ch = line[start];
+    if (!inFence) {
+      if (ch === '`' || ch === '~') {
+        let end = start;
+        while (end < line.length && line[end] === ch) {
+          end += 1;
+        }
+        const runLen = end - start;
+        if (runLen >= 3) {
+          // CommonMark: backtick fence info strings cannot contain backticks
+          const info = line.slice(end);
+          if (ch === '~' || !info.includes('`')) {
+            inFence = true;
+            fenceChar = ch;
+            fenceLen = runLen;
+            keptLines.push(' ');
+            continue;
+          }
+        }
+      }
+      keptLines.push(rawLine);
+    } else {
+      if (ch === fenceChar) {
+        let end = start;
+        while (end < line.length && line[end] === fenceChar) {
+          end += 1;
+        }
+        if (end - start >= fenceLen) {
+          let trailingOk = true;
+          for (let k = end; k < line.length; k += 1) {
+            if (line[k] !== ' ' && line[k] !== '\t') {
+              trailingOk = false;
+              break;
+            }
+          }
+          if (trailingOk) {
+            inFence = false;
+            fenceChar = '';
+            fenceLen = 0;
+            continue;
+          }
+        }
+      }
+    }
+  }
+
+  const afterFences = keptLines.join('\n');
+  if (!afterFences.includes('`')) {
+    return afterFences;
+  }
+
+  // Pass 2: Strip inline backtick code spans in strictly O(n) per paragraph
+  // (preventing a stray unclosed backtick from spanning across blank lines `\n\n`).
+  const paragraphs = afterFences.split(/(\r?\n[ \t]*\r?\n)/);
+  for (let p = 0; p < paragraphs.length; p += 2) {
+    const para = paragraphs[p]!;
+    if (!para.includes('`')) continue;
+
+    const runs: Array<{ start: number; end: number; len: number }> = [];
+    let idx = 0;
+    while (idx < para.length) {
+      if (para[idx] === '`') {
+        const start = idx;
+        while (idx < para.length && para[idx] === '`') {
+          idx += 1;
+        }
+        runs.push({ start, end: idx, len: idx - start });
+      } else {
+        idx += 1;
+      }
+    }
+
+    if (runs.length < 2) continue;
+
+    const lastSeenByLen = new Map<number, number>();
+    const nextSameLen = new Int32Array(runs.length).fill(-1);
+    for (let r = runs.length - 1; r >= 0; r -= 1) {
+      const len = runs[r]!.len;
+      const next = lastSeenByLen.get(len);
+      if (next !== undefined) {
+        nextSameLen[r] = next;
+      }
+      lastSeenByLen.set(len, r);
+    }
+
+    const out: string[] = [];
+    let pos = 0;
+    let r = 0;
+    while (r < runs.length) {
+      const run = runs[r]!;
+      const closeIdx = nextSameLen[r]!;
+      if (closeIdx !== -1) {
+        out.push(para.slice(pos, run.start), ' ');
+        pos = runs[closeIdx]!.end;
+        r = closeIdx + 1;
+      } else {
+        out.push(para.slice(pos, run.end));
+        pos = run.end;
+        r += 1;
+      }
+    }
+    if (pos < para.length) {
+      out.push(para.slice(pos));
+    }
+
+    paragraphs[p] = out.join('');
+  }
+
+  return paragraphs.join('');
 }
 
 const AGENT_MENTION_REGEX = new RegExp(
-  String.raw`(?:^|[\s(（【\[,，。!！?？:;；])@((?:${AGENT_KINDS.join('|')}|agy|agent)\b|${CUSTOM_AGENT_ID.source}(?![\p{L}\p{N}_.-]))`, 'giu',
+  String.raw`(?:^|[\s(（【\[,，。!！?？:;；])@((?:${AGENT_KINDS.join('|')}|agy|agent)\b|${CUSTOM_AGENT_ID_REGEX.source}(?![\p{L}\p{N}_.-]))`, 'giu',
 );
 
 export function extractAgentMentions(content: string): AgentMentionParseResult {

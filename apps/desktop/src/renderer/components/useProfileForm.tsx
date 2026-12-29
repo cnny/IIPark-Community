@@ -14,11 +14,9 @@ export interface ProfileModalProps {
 
 export function useProfileForm(botId: string) {
   const { t } = useLanguage()
-  const hud = useIIParkState((s) => s.hud)
-
   const isBoss = botId === BOSS_ID
-  const member = !isBoss ? hud?.roster.find((r) => r.botId === botId) : undefined
-  const config = hud?.config
+  const member = useIIParkState((s) => (!isBoss ? s.hud?.roster.find((r) => r.botId === botId) : undefined))
+  const config = useIIParkState((s) => s.hud?.config)
   const fieldId = useId()
   const nameInput = useRef<HTMLInputElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)

@@ -1,15 +1,9 @@
 import { z } from 'zod';
+import { HttpUrlSchema, IsoDateTimeSchema } from './common.js';
 import { compareSemver } from './server-url.js';
 
 // No update feed is configured for IIPark.
 export const DEFAULT_UPDATE_MANIFEST_URL = '';
-
-const HttpUrlSchema = z
-  .string()
-  .url()
-  .refine((value) => /^https?:\/\//i.test(value), {
-    message: 'URL must use http:// or https://',
-  });
 
 export const UpdateTargetSchema = z.enum(['desktop', 'server', 'connector']);
 export type UpdateTarget = z.infer<typeof UpdateTargetSchema>;
@@ -48,7 +42,7 @@ export type ConnectorUpdateInfo = z.infer<typeof ConnectorUpdateInfoSchema>;
 export const UpdateManifestSchema = z
   .object({
     schemaVersion: z.number().int().positive(),
-    publishedAt: z.string().min(1),
+    publishedAt: IsoDateTimeSchema,
     desktop: DesktopUpdateInfoSchema,
     server: ServerUpdateInfoSchema,
     connector: ConnectorUpdateInfoSchema.optional(),

@@ -1,7 +1,7 @@
-import { SUPPORTED_LOCALE_CODES, type Locale } from '@iipark/protocol'
-import type { CompleteCatalog } from '../i18n.js'
+import { SUPPORTED_LOCALE_CODES, type Locale } from '@iipark/protocol/i18n'
+import type { CompleteCatalog } from '../i18n-core.js'
 import { appMessages } from './app.js'
-import { chatMessages } from './chat.js'
+import { chatSharedMessages } from './chat-shared.js'
 import { providersMessages } from './providers.js'
 import { commonMessages } from './common.js'
 
@@ -7088,7 +7088,7 @@ export const mainMessages = {
     'fil': "Walang larawan mula sa Cursor na maaaring i-preview. Suriin ang output file o gumawa ulit ng larawan."
   },
   'main.responseImage': terms.image,
-  'main.mediaPreview': join(chatMessages['chat.media'], chatMessages['chat.previewFailed']),
+  'main.mediaPreview': join(chatSharedMessages['chat.media'], chatSharedMessages['chat.previewFailed']),
   'main.hook': join(terms.hook),
   'main.goalDescription': join(terms.goal),
   'main.subagent': join(terms.subagent),
@@ -7250,6 +7250,67 @@ export const mainMessages = {
   'main.participantLimit': join(appMessages['app.meeting'], terms.person, terms.limit, '{{value}}'),
   'main.providerMissing': join(terms.engine, commonMessages['common.unavailable'], terms.select, providersMessages['providers.model'], commonMessages['common.retry']),
   'main.secretaryAway': join(appMessages['app.secretary'], commonMessages['common.unavailable'], '{{value}}'),
+  'main.secretaryReplyFailed': {
+    en: 'Could not finish replying · {{value}}',
+    'zh-CN': '未能完成回复 · {{value}}',
+    'zh-TW': '未能完成回覆 · {{value}}',
+    ja: '返信を完了できませんでした · {{value}}',
+    ko: '답변을 완료하지 못했습니다 · {{value}}',
+    es: 'No se pudo completar la respuesta · {{value}}',
+    fr: 'Réponse interrompue · {{value}}',
+    de: 'Antwort konnte nicht abgeschlossen werden · {{value}}',
+    'pt-BR': 'Não foi possível concluir a resposta · {{value}}',
+    ru: 'Не удалось завершить ответ · {{value}}',
+    it: 'Impossibile completare la risposta · {{value}}',
+    ar: 'تعذر إكمال الرد · {{value}}',
+    hi: 'जवाब पूरा नहीं हो सका · {{value}}',
+    id: 'Tidak dapat menyelesaikan balasan · {{value}}',
+    ms: 'Tidak dapat melengkapkan balasan · {{value}}',
+    vi: 'Không thể hoàn tất câu trả lời · {{value}}',
+    th: 'ไม่สามารถตอบกลับให้เสร็จสมบูรณ์ได้ · {{value}}',
+    tr: 'Yanıt tamamlanamadı · {{value}}',
+    nl: 'Antwoord kon niet worden voltooid · {{value}}',
+    pl: 'Nie udało się dokończyć odpowiedzi · {{value}}',
+    uk: 'Не вдалося завершити відповідь · {{value}}',
+    he: 'לא ניתן להשלים את התשובה · {{value}}',
+    bn: 'উত্তর সম্পূর্ণ করা যায়নি · {{value}}',
+    ur: 'جواب مکمل نہیں ہو سکا · {{value}}',
+    fa: 'تکمیل پاسخ ممکن نبود · {{value}}',
+    fil: 'Hindi makumpleto ang sagot · {{value}}'
+  },
+  'main.secretaryEmpty': {
+    en: 'No reply content was received. Please try again.',
+    'zh-CN': '未收到回复内容，请重试。',
+    'zh-TW': '未收到回覆內容，請重試。',
+    ja: '返信内容を受信できませんでした。もう一度お試しください。',
+    ko: '답변 내용을 받지 못했습니다. 다시 시도하세요.',
+    es: 'No se recibió contenido en la respuesta. Inténtalo de nuevo.',
+    fr: 'La réponse est vide. Réessayez.',
+    de: 'Die Antwort war leer. Bitte versuche es erneut.',
+    'pt-BR': 'A resposta veio vazia. Tente novamente.',
+    ru: 'Получен пустой ответ. Повторите попытку.',
+    it: 'La risposta è vuota. Riprova.',
+    ar: 'لم يصل أي محتوى للرد. حاول مرة أخرى.',
+    hi: 'खाली जवाब मिला। फिर से कोशिश करें।',
+    id: 'Balasan kosong. Coba lagi.',
+    ms: 'Balasan kosong. Cuba lagi.',
+    vi: 'Phản hồi trống. Vui lòng thử lại.',
+    th: 'ไม่ได้รับเนื้อหาคำตอบ โปรดลองอีกครั้ง',
+    tr: 'Yanıt içeriği alınamadı. Lütfen tekrar deneyin.',
+    nl: 'Het antwoord was leeg. Probeer het opnieuw.',
+    pl: 'Otrzymano pustą odpowiedź. Spróbuj ponownie.',
+    uk: 'Отримано порожню відповідь. Спробуйте ще раз.',
+    he: 'התקבלה תשובה ריקה. נסו שוב.',
+    bn: 'খালি উত্তর পাওয়া গেছে। আবার চেষ্টা করুন।',
+    ur: 'خالی جواب موصول ہوا۔ دوبارہ کوشش کریں۔',
+    fa: 'پاسخ خالی بود. دوباره تلاش کنید.',
+    fil: 'Walang laman ang sagot. Subukang muli.'
+  },
+  'main.secretaryError': join(terms.handleFailed, commonMessages['common.retry']),
+  'main.officeAccessDenied': join(terms.chat, terms.denied),
+  'main.secretaryFollowUpFailed': terms.handleFailed,
+  'main.secretaryEngineFailed': join(terms.engine, commonMessages['common.failed']),
+  'main.secretaryTimeout': join(terms.engine, terms.timeout),
   'main.checkChat': join(terms.checkChat),
   'main.handleFailed': join(terms.handleFailed, '{{value}}'),
   'main.appearance': join(terms.check, terms.avatar, terms.secret)

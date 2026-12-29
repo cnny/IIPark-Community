@@ -1,4 +1,4 @@
-<h1 align="center">IIPark</h1>
+<h1 align="center">IIPark Community</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> · <a href="zh-CN.md">简体中文</a> · <a href="zh-TW.md">繁體中文</a> · <strong>日本語</strong> · <a href="ko.md">한국어</a> · <a href="es.md">Español</a><br>
@@ -11,18 +11,16 @@
 </p>
 
 <p align="center">
-  <strong>IIPark をダウンロード v1.0.3</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-arm64.zip">macOS · Apple シリコン (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-win-x64.exe">Windows x64 (EXE，署名なし)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-linux-x64.AppImage">Linux x64 (AppImage)</a>
+  <strong>オープンソース・コミュニティ版 (AGPL-3.0-only / Apache-2.0)</strong><br>
+  Node.js 22+ でソースからビルドして起動: <code>npm ci &amp;&amp; npm run build &amp;&amp; npm start</code><br>
+  別途商用ライセンスで提供される製品版 <strong>IIPark</strong> については <a href="https://iipark.work">iipark.work</a> をご覧ください。
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="キャンパス 1"> <img width="32%" src="../images/park-2.webp" alt="キャンパス 2"> <img width="32%" src="../images/park-3.webp" alt="キャンパス 3"></a>
 </p>
 
-<p align="center"><a href="#team">チーム</a> · <a href="#campus">キャンパス</a> · <a href="#architecture">設計</a></p>
+<p align="center"><a href="#team">チーム</a> · <a href="#editions">エディション</a> · <a href="#architecture">設計</a> · <a href="#development">開発ガイド</a></p>
 
 Mina にプロジェクトを任せ、何ができたら完了なのかを伝えます。Mina は作業を切り分けて AI アシスタントに依頼し、成果をチェックします。あなたの判断が必要になると、社長室まで相談に来ます。Mina のスタジオを開けば、実行中のコマンドを追ったり、ファイルを開いたり、変更内容を自分の目で確かめたりできます。
 
@@ -84,24 +82,13 @@ Mina にプロジェクトを任せ、何ができたら完了なのかを伝え
 | --- | --- |
 | [![進み具合を見る](../images/studio.webp)](https://iipark.work/#work) | [![確認完了。Minaが報告に来ます。](../images/delivery.webp)](https://iipark.work/#work) |
 
-<a id="campus"></a>
+<a id="editions"></a>
 
-## 自分だけのキャンパスをつくる
+## Community 版と商用版 IIPark の違い
 
-| [チームの着せ替え](https://iipark.work/#style) | [キャンパスの改装](https://iipark.work/#build) |
-| --- | --- |
-| [![スタジオで新しい衣装を試着](../images/style.webp)](https://iipark.work/#style) | [![宇宙ステーションの完成イメージ](../images/build.webp)](https://iipark.work/#build) |
-| スタイリストに、Mina のために「月の魔女」と「宇宙ネコ」の 2 つの姿を考えてもらいましょう。両方を試着して気に入った方を保存し、オフィスを歩く様子を眺められます。前の姿に戻したり、自分のキャラクターのデザインを依頼したりすることもできます。 | 区画を選んで、どんな場所にしたいかを伝えます。スタジオを宇宙船に移し、通路でつなぎ、光るコアを置いてみましょう。現在の配置と提案を見比べ、修正を依頼してから反映できます。改装後に元に戻すこともできます。 |
+このリポジトリには、ローカル AI チームの生産性機能に焦点を当てた **IIPark Community**（`com.iipark.community`）の完全なソースコードが含まれています（エージェント連携、マルチアカウント管理、プロジェクトと Git レビュー、スキルライブラリ、秘書による計画立案、社員スタジオ、ミーティング、成果物の受け入れ、ローカル `soul.md` / `memory.md` ノート）。
 
-| [天気と演出](https://iipark.work/#weather) | [仕事の合間のひととき](https://iipark.work/#life) |
-| --- | --- |
-| [![天気と演出](../images/weather.webp)](https://iipark.work/#weather) | [![仕事の合間のひととき](../images/life.webp)](https://iipark.work/#life) |
-| 現地の天気をキャンパスに反映し、雨粒を光る星に変えてほしいとデザイナーに頼んでみましょう。金色と青の光が通路にどう映るかを確かめてから、演出を決められます。 | 仕事の仕上がりを待っていると、Mina から屋上で流星群を見ようと誘われるかもしれません。返事次第で好感度や信頼関係が変わり、返事をしないままだと好感度が下がることもあります。プロフィールを開くと、交わした約束や一緒に過ごした思い出を振り返れます。 |
-
-| [ネオンのサーキットを走る](https://iipark.work/#venues) | [人狼ゲームを観戦する](https://iipark.work/#werewolf) |
-| --- | --- |
-| [![夜のキャンパスで繰り広げられるレース](../images/venue.webp)](https://iipark.work/#venues) | [![12 人が卓を囲む人狼ゲーム](../images/wolf-game.webp)](https://iipark.work/#werewolf) |
-| デザイナーにサーキットの設計を依頼し、設置場所を承認したら、会場に入って自分で運転できます。 | 月明かりの下に小屋を建て、Iris の司会で 12 人の社員に人狼ゲームをしてもらいましょう。夜の行動を追い、昼の発言と投票先を見比べて、最後に全員の役職を確認できます。 |
+別途配布される商用版 **IIPark**（[iipark.work](https://iipark.work) より提供）は独自の商用エンドユーザー使用許諾契約（`LICENSE-COMMERCIAL.md`）に基づくプロプライエタリソフトウェアであり、AGPL-3.0 の対象外です。カスタム衣装、キャンパス改装、日常イベント・好感度、インタラクティブ施設、クラウドアカウントなどの拡張機能は商用版のみに含まれ、本リポジトリには含まれません。
 
 ## エージェントを接続する
 
@@ -187,20 +174,31 @@ company/
 
 [社員のノート][notes]では、業務指針を `soul.md` に、参考情報を `memory.md` に保存します。どちらのファイルもツールの実行権限を付与するものではありません。プロファイルは非公開で管理し、診断情報を共有するときは、認証情報、プロンプト、プロジェクトの内容を取り除いてください。
 
+<a id="development"></a>
+
 ## 開発ガイド
 
-`npm run build` は、[プロトコルの型とスキーマ][protocol]、[コネクター][connector]、デスクトップアプリの順にビルドします。デスクトップ側では TypeScript のメインプロセスをコンパイルし、esbuild でプリロードスクリプトをバンドルしてから、Vite で React の画面をビルドします。
+`npm run build` は、[プロトコルの型とスキーマ][protocol]とデスクトップアプリの順にビルドします。デスクトップ側では TypeScript のメインプロセスをコンパイルし、esbuild でプリロードスクリプトをバンドルしてから、Vite で React の画面をビルドします。
 
 | コマンド | 用途 |
 | --- | --- |
+| `npm run build` | `@iipark/protocol` と Community デスクトップアプリをビルドします。 |
 | `npm run typecheck` | メインプロセス、プリロード、レンダラーを含む各ワークスペースの型をチェックします。 |
 | `npm test` | Node のテストランナーと `tsx` でデスクトップアプリのテストを実行します。 |
+| `npm run check:boundary` | クローズドソースや削除済みパッケージへの参照が Community に混入していないか検証します。 |
+| `npm start` | ローカルの IIPark Community デスクトップアプリを起動します。 |
 
 **変更箇所の探し方。** 会社の操作を追加する場合は、[`CompanyCommand`][types] から[サービス層][service]の処理を追い、[レンダラーのストア][store]に接続します。エージェントを追加する場合は[プロバイダーの定義][providers]と [ACP 設定][acp]を確認します。言語対応を変更する場合は [`SUPPORTED_LOCALES`][locales] と[メッセージカタログ][messages]が出発点です。
 
 ## ライセンス
 
-デスクトップアプリおよび本プロジェクト独自のコードには [AGPL-3.0-only][license] が適用されます。ただし、[protocol][protocol-license] と [connector][connector-license] には Apache-2.0 が適用されます。サードパーティーのライセンスについては、[ORCA][orca] と [agent-browser][agent-browser] の表記をご確認ください。
+**IIPark Community** はオープンソースソフトウェアです。
+
+- [AGPL-3.0-only][license] は、`IIPark-Community` デスクトップアプリ（`apps/desktop`）および本リポジトリ独自のコードに適用されます。
+- [Apache-2.0][protocol-license] は [`@iipark/protocol`][protocol] に適用されます。
+- サードパーティーのライセンス表記は [ORCA][orca] および [agent-browser][agent-browser] をご確認ください。
+
+別途配布される商用版 **IIPark** は独自の商用ライセンスに従う別製品であり、この AGPL-3.0-only のコミュニティリポジトリとは区別されます。
 
 [bridge]: ../../apps/desktop/src/preload/index.ts
 [ipc]: ../../apps/desktop/src/main/company/ipc.ts
@@ -213,7 +211,6 @@ company/
 [git]: ../../apps/desktop/src/main/workspace/git-review.ts
 [notes]: ../../apps/desktop/src/main/company/notebook-repo.ts
 [protocol]: ../../packages/protocol/src
-[connector]: ../../packages/connector/src
 [service]: ../../apps/desktop/src/main/company/service-base.ts
 [store]: ../../apps/desktop/src/renderer/state/store.ts
 [providers]: ../../apps/desktop/src/main/agents/providers.ts
@@ -222,6 +219,5 @@ company/
 [messages]: ../../apps/desktop/src/shared/messages
 [license]: ../../LICENSE
 [protocol-license]: ../../packages/protocol/LICENSE
-[connector-license]: ../../packages/connector/LICENSE
 [orca]: ../../apps/desktop/ORCA-LICENSE
 [agent-browser]: ../../apps/desktop/AGENT-BROWSER-LICENSE

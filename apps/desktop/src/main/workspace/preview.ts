@@ -19,6 +19,7 @@ const assets: Record<string, string> = {
 type Grant = { file: string; directory: string; html: boolean; authorize: () => Promise<void> }
 const grants = new Map<string, Grant>()
 export function releasePreview(url: string) {
+  if (typeof url !== 'string' || !URL.canParse(url)) return
   grants.delete(new URL(url).hostname)
 }
 export function clearPreviews() {

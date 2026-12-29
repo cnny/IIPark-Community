@@ -3,6 +3,7 @@ import type { IpcMain, SystemPreferences } from 'electron'
 import { IIPARK_IPC, type LanguageSnapshot } from '../shared/iipark-api.js'
 import type { LanguagePreference } from '../shared/types.js'
 import { setMainLocale, t } from './i18n.js'
+import { createTrustedIpc, type MainFrameGuard } from './ipc-guard.js'
 import type { SettingsStore } from './settings/store.js'
 
 // Only the main process chooses the effective language. Keep windows on the
@@ -37,9 +38,10 @@ export function createMainLanguage(
   return {
     refresh: () => refresh(),
     dispose,
-    register(ipc: Pick<IpcMain, 'handle'>) {
-      ipc.handle(IIPARK_IPC.LANGUAGE_GET, () => refresh())
-      ipc.handle(IIPARK_IPC.LANGUAGE_SET, async (_, input: unknown) => {
+    register(ipc: Pick<IpcMain, 'handle'>, isMainFrame?: MainFrameGuard) {
+      const guarded = isMainFrame ? createTrustedIpc(ipc, isMainFrame) : ipc
+      guarded.handle(IIPARK_IPC.LANGUAGE_GET, () => refresh())
+      guarded.handle(IIPARK_IPC.LANGUAGE_SET, async (_, input: unknown) => {
         const value = input === 'system' ? input : LocaleSchema.safeParse(input).data
         if (!value) throw new Error(t('language.saveError'))
         await settings.update({ language: value })
@@ -49,18 +51,20 @@ export function createMainLanguage(
   }
 }
 
-// macOS posts a local locale notification. Focus and renderer languagechange
-// cover active windows, while the timer also covers a tray-only application.
+// macOS posts a local locale notification; skip the 5s polling timer when
+// native subscription is active so macOS idle/App Nap is not woken unnecessarily.
+// Focus and renderer languagechange cover active windows; non-macOS falls back
+// to an unref'd polling timer to cover tray-only applications.
 export function watchSystemLanguage(
   refresh: () => void,
   mac?: Pick<SystemPreferences, 'subscribeLocalNotification' | 'unsubscribeLocalNotification'>
 ) {
-  const timer = setInterval(refresh, 5000)
-  timer.unref()
   const id = mac?.subscribeLocalNotification('NSCurrentLocaleDidChangeNotification', refresh)
+  const timer = id !== undefined ? undefined : setInterval(refresh, 5000)
+  timer?.unref()
   refresh()
   return () => {
-    clearInterval(timer)
+    if (timer) clearInterval(timer)
     if (id !== undefined) mac?.unsubscribeLocalNotification(id)
   }
 }

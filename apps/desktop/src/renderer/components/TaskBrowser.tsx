@@ -1,8 +1,9 @@
 import { useLanguage, t } from '../state/i18n.js'
 import { ArrowLeft, ArrowRight, ChevronDown, Globe2, LoaderCircle, Maximize2, Minimize2, MousePointer2, Plus, RefreshCw, X } from 'lucide-react'
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { BrowserAction, BrowserPage } from '../../shared/browser.js'
 import { ipcError, useLocalizedError } from '../state/useLocalizedError.js'
+import { normalizeBrowserUrl } from './previewLogic.js'
 import { useIIParkState, useIIParkStore } from '../state/store.js'
 import { useWorkspacePanel } from './workspaceContext.js'
 import { DialogLayer } from './DialogLayer.js'
@@ -92,7 +93,11 @@ export function BossBrowser({ taskId, expanded, onClose }: { taskId: string; exp
   function navigate() {
     const value = input.current?.value.trim()
     if (!value) return
-    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : 'https://' + value
+    const url = normalizeBrowserUrl(value)
+    if (!url) {
+      setError(tr => tr('browser.address') + ' · HTTP / HTTPS')
+      return
+    }
     void run(async () => {
       if (page) {
         if (!page.owner) await api.action(page.id, 'take')
@@ -193,6 +198,7 @@ function GuestHost({ pages, current }: { pages: BrowserPage[]; current?: Browser
       if (!guest.parentNode) {
         guest.id = id
         guest.setAttribute('partition', page.partition)
+        guest.setAttribute('webpreferences', 'contextIsolation=yes,sandbox=yes,nodeIntegration=no')
         guest.setAttribute('src', 'about:blank')
         container.appendChild(guest)
       }
@@ -242,7 +248,8 @@ export function TaskBrowser({ children }: { children: ReactNode }) {
 
   const tabs = selection ? pages.filter(p => inScope(p, selection)) : []
   const page = tabs.find(p => p.id === selection?.id)
-  const open = (next: Selection) => { setError(''); select(next) }
+  const open = useCallback((next: Selection) => { setError(''); select(next) }, [setError])
+  const contextValue = useMemo(() => ({ pages, open, dock }), [pages, open])
 
   async function run(action: BrowserAction) {
     if (!page || busy) return false
@@ -266,7 +273,7 @@ export function TaskBrowser({ children }: { children: ReactNode }) {
     select(next ? { ...selection, id: next.id } : undefined)
   }
 
-  return <BrowserContext.Provider value={{ pages, open, dock }}>
+  return <BrowserContext.Provider value={contextValue}>
     {children}
     {pages.length > 0 && <DialogLayer active={!!page} inert={!page && !docked}
       className={docked ? 'task-browser is-docked' : 'iipark-backdrop task-browser'}

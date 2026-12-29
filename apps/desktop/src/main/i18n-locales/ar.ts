@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const ar: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · متصل بالمؤسسة ({{nodeName}})",
@@ -94,7 +95,7 @@ export const ar: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "لا يمكن إرسال {{method}}: عملية الوكيل مغلقة",
   "rpc.timeout": "انتهت مهلة طلب JSON-RPC: {{method}} ({{timeoutMs}}ms)",
   "rpc.sessionClosed": "تم إغلاق جلسة الوكيل",
-  "engine.newChat": "دردشة جديدة",
+  "engine.newChat": NEW_CHAT_TITLES.ar,
   "engine.roleUser": "المستخدم",
   "engine.roleAssistant": "المساعد",
   "engine.handoffHeader": "[ملخص تسليم المحادثة — واصل بسلاسة بناءً على هذا السياق]",

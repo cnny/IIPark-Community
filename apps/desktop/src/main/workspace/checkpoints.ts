@@ -1,6 +1,7 @@
 import { uiError } from '../ui-error.js'
-import { directory, runGit } from '../worktrees/helper.js'
+import { directory, regular, repository, runGit } from '../worktrees/helper.js'
 import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { chmod, lstat, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { FileCheckpoint, LocalMessageBlock, LocalSession, RewindOptions, RewindPreview } from '../../shared/types.js'
@@ -48,12 +49,33 @@ function blob(text: string | null, length = 40): string | null {
     .update('blob ' + Buffer.byteLength(text) + '\0').update(text).digest('hex')
 }
 
+async function readBranchHead(root: string, paths: string[]): Promise<string> {
+  const repo = repository(root)
+  const headFile = repo ? path.join(repo.gitDir, 'HEAD') : null
+  if (headFile && regular(headFile)) {
+    const raw = readFileSync(headFile, 'utf8').trim()
+    if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(raw)) {
+      return `# branch.oid ${raw}\n# branch.head (detached)`
+    }
+    if (raw.startsWith('ref: refs/heads/')) {
+      const branch = raw.slice('ref: refs/heads/'.length)
+      const resolved = await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], 10_000, {
+        literal: true,
+        allowExitOne: true
+      })
+      const oid = resolved.stdout.trim() || '(initial)'
+      return `# branch.oid ${oid}\n# branch.head ${branch}`
+    }
+  }
+  const status = await git(root, 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-uno', '--', ...paths)
+  return status.split('\n').filter(l => l.startsWith('# branch.oid ') || l.startsWith('# branch.head ')).join('\n')
+}
+
 async function indexInfo(root: string, paths: string[] = []) {
-  const [status, entries] = await Promise.all([
-    git(root, 'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '-uno', '--', ...paths),
+  const [head, entries] = await Promise.all([
+    readBranchHead(root, paths),
     git(root, 'ls-files', '--stage', '-z', '--', ...paths)
   ])
-  const head = status.split('\n').filter(l => l.startsWith('# branch.oid ') || l.startsWith('# branch.head ')).join('\n')
   if (!head) throw conflict()
   const index = new Map<string, Snapshot | null>()
   for (const item of entries.split('\0')) {

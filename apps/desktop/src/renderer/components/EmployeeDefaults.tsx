@@ -4,7 +4,7 @@ import { Archive, Bot, ChevronRight, Link2, Save, ShieldCheck, SlidersHorizontal
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AgentModelSelection, RosterEntry } from '../../shared/company.js'
-import { DEFAULT_CHAT_AUTO_ARCHIVE_DAYS, DEFAULT_EMPLOYEE_PERMISSION, employeeHireSettings, isChatAutoArchiveDays } from '../../shared/employees.js'
+import { DEFAULT_CHAT_AUTO_ARCHIVE_DAYS, DEFAULT_EMPLOYEE_PERMISSION, isChatAutoArchiveDays } from '../../shared/employees.js'
 import { PixelAvatar } from '../campus/pixels.js'
 import { useIIParkState, useIIParkStore } from '../state/store.js'
 import { useProviderChoices } from '../state/useProviderChoices.js'
@@ -44,23 +44,17 @@ function DefaultsDialog({ member, park, close }: { member: RosterEntry; park: Ag
   const [permission, setPermission] = useState(permissionOf(member))
   const [days, setDays] = useState(String(member.chatAutoArchiveDays ?? DEFAULT_CHAT_AUTO_ARCHIVE_DAYS))
   const validDays = isChatAutoArchiveDays(Number(days))
-  const [busy, setBusy] = useState(false)
+  const busy = useIIParkState(s => !!s.savingEmployeeId)
   const [error, setError] = useLocalizedError()
   const save = async () => {
-    setBusy(true)
     try {
-      const result = await store.command({
-        action: 'set_employee_defaults', botId: member.botId,
-        ...employeeHireSettings(employee, permission), workerConfig: worker, chatAutoArchiveDays: Number(days)
-      })
-      if (!result.ok) return setError(result.errors?.length
+      const result = await store.saveEmployeeDefaults(member, employee, { permission, worker, days: Number(days) })
+      if (!result.ok || result.errors?.length) return setError(result.errors?.length
         ? commandErrors(result.errors, result.errorNotices)
         : translate => translate('common.saveError'))
       close()
     } catch (err) {
       setError(err instanceof Error ? ipcError(err) : translate => translate('common.saveError'))
-    } finally {
-      setBusy(false)
     }
   }
   const picker = (robot: boolean) => {

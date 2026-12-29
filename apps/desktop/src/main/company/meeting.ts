@@ -1,11 +1,10 @@
 import { meetingLastText } from '../../shared/main-display.js'
 import { getNotice, reasonFields, uiError, uiFailure, utilityError, type FailureNotice } from '../ui-error.js'
 import { OfficeTitles, prepareFirstTitle, visibleReply, type OfficeTitleDeps, type TitlePlan } from '../agents/session-title.js'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
-import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { redactSecretsInText } from '@iipark/protocol'
 import { z } from 'zod'
+import { CompanyStoreBase } from './store-base.js'
 import {
   BOSS_ID,
   COMPANY_SCHEMA,
@@ -33,8 +32,7 @@ import { officePromptSelection, type PromptSelection } from '../../shared/employ
 import type { AgentKind, LocalAttachment } from '../../shared/types.js'
 import type { LocalAgentEngine } from '../agents/engine.js'
 import { officeTool } from '../agents/office-turn-tools.js'
-import { isValidPersistedMeetingShape } from './store.js'
-import { CAMPUS_DIALOGUE_GUIDANCE, SECRETARY_PROFILE_GUIDANCE } from './soul.js'
+import { CAMPUS_DIALOGUE_GUIDANCE, SECRETARY_PROFILE_GUIDANCE, sha256Hex } from './soul.js'
 import type { ReadLinkedTasks } from './task-detail.js'
 
 import { discussionBody } from './meeting-gesture.js'
@@ -66,19 +64,41 @@ const llmActionItemSchema = z.object({
   reason: z.string().trim().min(1).max(300).default('')
 })
 
+function readOnlyMeetingMounts(
+  mounts: readonly { projectId: string }[] | undefined,
+  allowedProjectIds: ReadonlySet<string>
+): DispatchMountSpec[] {
+  return normalizeDispatchMounts(
+    (mounts ?? [])
+      .filter(m => allowedProjectIds.has(m.projectId))
+      .map(m => ({ projectId: m.projectId, access: 'read' as const })),
+    MAX_PROJECTS_PER_MEETING
+  )
+}
+
 function proposalTool(
-  items: z.output<typeof llmActionItemSchema>[], limit: number, deps: MeetingDeps, projectIds: Set<string>
+  items: z.output<typeof llmActionItemSchema>[],
+  limit: number,
+  deps: MeetingDeps,
+  allowedProjectIds: ReadonlySet<string>,
+  allowedParticipantIds: ReadonlySet<string>
 ) {
-  return officeTool('meeting_propose', 'Propose one follow-up for an active employee. Use exact IDs. The owner must confirm before any work is dispatched.',
+  return officeTool('meeting_propose', 'Propose one follow-up for a meeting participant using projects attached to this meeting. Mount access defaults to read-only; the owner may adjust permissions on dispatch.',
     llmActionItemSchema.strict(), item => {
       const owner = deps.getParticipantInfo(item.botId)
-      if (item.botId === SECRETARY_ID || !owner || owner.role !== 'employee' || owner.retired) {
-        throw new Error('Use an active employee ID.')
+      if (item.botId === SECRETARY_ID || !allowedParticipantIds.has(item.botId) || !owner || owner.role !== 'employee' || owner.retired) {
+        throw new Error('Use an active employee participating in this meeting.')
       }
-      if (item.mounts.some(m => !projectIds.has(m.projectId))) throw new Error('Unknown project ID.')
-      if (items.some(i => i.botId === item.botId && i.goal === item.goal)) return 'Already proposed.'
+      if (item.mounts.some(m => !allowedProjectIds.has(m.projectId))) {
+        throw new Error('Use only project IDs scoped to this meeting.')
+      }
+      const normalizedItem: z.output<typeof llmActionItemSchema> = {
+        ...item,
+        mounts: readOnlyMeetingMounts(item.mounts, allowedProjectIds)
+      }
+      if (items.some(i => i.botId === normalizedItem.botId && i.goal === normalizedItem.goal)) return 'Already proposed.'
       if (items.length >= limit) throw new Error('Proposal limit reached.')
-      items.push(item)
+      items.push(normalizedItem)
       return 'Proposed for review.'
     })
 }
@@ -197,56 +217,12 @@ function mountsEqual(a: readonly DispatchMountSpec[], b: readonly DispatchMountS
 }
 
 function createDefaultMeetingStore(root: string): MeetingStorePort {
-  const dir = path.join(root, 'company', 'meetings')
-  const fileFor = (id: string) => path.join(dir, `${id}.json`)
-  const listMeetingsWithStatus = async (): Promise<MeetingListResult> => {
-    let entries: string[]
-    try {
-      entries = await readdir(dir)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { meetings: [], incomplete: false }
-      }
-      return { meetings: [], incomplete: true }
-    }
-    const list: Meeting[] = []
-    let incomplete = false
-    for (const name of entries) {
-      if (!name.endsWith('.json')) continue
-      try {
-        const parsed = JSON.parse(await readFile(path.join(dir, name), 'utf8')) as unknown
-        if (isValidPersistedMeetingShape(parsed) && name === `${parsed.id}.json`) {
-          list.push(parsed)
-        } else {
-          incomplete = true
-        }
-      } catch {
-        incomplete = true
-      }
-    }
-    list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
-    return { meetings: list, incomplete }
-  }
+  const store = new CompanyStoreBase(root)
   return {
-    async readMeeting(meetingId) {
-      try {
-        return JSON.parse(await readFile(fileFor(meetingId), 'utf8')) as Meeting
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
-        throw err
-      }
-    },
-    async writeMeeting(meeting) {
-      await mkdir(dir, { recursive: true })
-      const target = fileFor(meeting.id)
-      const tmp = `${target}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-      await writeFile(tmp, `${JSON.stringify(meeting, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-      await rename(tmp, target)
-    },
-    listMeetingsWithStatus,
-    async listMeetings() {
-      return (await listMeetingsWithStatus()).meetings
-    }
+    readMeeting: meetingId => store.readMeeting(meetingId),
+    writeMeeting: meeting => store.writeMeeting(meeting),
+    listMeetingsWithStatus: () => store.listMeetingsWithStatus(),
+    listMeetings: () => store.listMeetings()
   }
 }
 
@@ -276,24 +252,112 @@ function buildMeetingSystemPrompt(
     .join('\n')
 }
 
+function buildMeetingTools(options: {
+  mode: 'speak' | 'conclude'
+  includeDecision: boolean
+  deps: MeetingDeps
+  meeting: Meeting
+  speakerId: string
+  allowedProjectIds: ReadonlySet<string>
+  allowedParticipantIds: ReadonlySet<string>
+  proposals: z.output<typeof llmActionItemSchema>[]
+  proposalLimit: number
+  invited?: Set<string>
+  onGesture?: (body: z.output<typeof discussionBody>) => void
+  decisions?: string[]
+  details?: DecisionDetail[]
+}) {
+  const {
+    mode,
+    includeDecision,
+    deps,
+    meeting,
+    speakerId,
+    allowedProjectIds,
+    allowedParticipantIds,
+    proposals,
+    proposalLimit,
+    invited,
+    onGesture,
+    decisions,
+    details
+  } = options
+  const tools = [
+    proposalTool(proposals, proposalLimit, deps, allowedProjectIds, allowedParticipantIds),
+    officeTool(
+      'meeting_invite',
+      'Invite other participants to respond next, in order.',
+      z.object({ participantIds: z.array(z.string().trim().min(1)).min(1).max(MAX_PARTICIPANTS) }).strict(),
+      ({ participantIds }) => {
+        if (mode !== 'speak' || !invited) {
+          throw new Error('meeting_invite is only available during discussion.')
+        }
+        if (participantIds.some(id => id === speakerId || !meeting.participantIds.includes(id))) {
+          throw new Error('Use other participants’ exact IDs.')
+        }
+        for (const id of participantIds) invited.add(id)
+        return 'Invited.'
+      }
+    ),
+    officeTool(
+      'meeting_gesture',
+      'Set your own visible reaction. Look at a participant ID or the board.',
+      discussionBody.strict(),
+      body => {
+        if (mode !== 'speak' || !onGesture) {
+          throw new Error('meeting_gesture is only available during discussion.')
+        }
+        if (body.lookAt !== undefined && body.lookAt !== 'board' && !meeting.participantIds.includes(body.lookAt)) {
+          throw new Error('Unknown participant ID.')
+        }
+        onGesture(body)
+        return 'Gesture recorded.'
+      }
+    )
+  ]
+  if (includeDecision) {
+    tools.push(
+      officeTool(
+        'meeting_decision',
+        'Record one agreed decision for the meeting minutes.',
+        z.object({ decision: z.string().trim().min(1).max(400), ...decisionFields(deps, meeting) }).strict(),
+        ({ decision, ...detail }) => {
+          if (mode !== 'conclude' || !decisions || !details) {
+            throw new Error('meeting_decision is only available when concluding the meeting.')
+          }
+          if (decisions.length >= 12) throw new Error('Decision limit reached.')
+          decisions.push(redactSecretsInText(decision))
+          details.push(detail as DecisionDetail)
+          return 'Decision recorded.'
+        }
+      )
+    )
+  }
+  return tools
+}
+
 function meetingTurnInput(
   meeting: Meeting,
   speaker: MeetingParticipantInfo,
   mode: 'speak' | 'conclude',
-  details: Record<string, unknown>
+  details: Record<string, unknown>,
+  resumeDelta?: { personaNotes?: string; languageRule?: string; extra?: Record<string, unknown> },
+  freshExtra?: Record<string, unknown>
 ) {
   const speakerId = speaker.id
   const previous = meeting.speakerContexts?.[speakerId]
   const cursor = meeting.messages.findIndex(m => m.id === previous?.lastMessageId)
   // A fresh provider gets the whole visible transcript. A resumed speaker already
   // knows its own last reply, including all messages that led up to it.
-  const encode = (messages: MeetingMessage[]) => JSON.stringify({
+  const encode = (messages: MeetingMessage[], isResume = false) => JSON.stringify({
     mode,
     currentSecretary: speaker.role === 'secretary' ? { name: speaker.name, persona: speaker.persona } : undefined,
+    ...(isResume && resumeDelta?.personaNotes !== undefined ? { personaNotes: resumeDelta.personaNotes } : {}),
+    ...(isResume && resumeDelta?.languageRule ? { languageRule: resumeDelta.languageRule } : {}),
     topic: meeting.topic,
     agenda: meeting.agenda,
-    replyStyle: previous ? CAMPUS_DIALOGUE_GUIDANCE : undefined,
     ...details,
+    ...(isResume ? (resumeDelta?.extra ?? {}) : (freshExtra ?? {})),
     [mode === 'speak' ? 'recentMessages' : 'messages']: messages.flatMap(m => {
       // Whether a gesture was seen is fixed at the time of the utterance, even on resume.
       const seen = m.senderId === speakerId || m.scene?.people?.[speakerId]?.eyes !== 'closed'
@@ -313,7 +377,7 @@ function meetingTurnInput(
       }]
     })
   })
-  const prompt = encode(meeting.messages)
+  const prompt = encode(meeting.messages, false)
   const attachments = meeting.messages.flatMap(m => m.attachments ?? [])
   const unread = cursor >= 0 ? meeting.messages.slice(cursor + 1) : undefined
   // Only the addressed speaker's first response consumes the boss's selection.
@@ -325,7 +389,7 @@ function meetingTurnInput(
     office: {
       sessionKey: `meeting:${meeting.id}:${speakerId}`,
       previous,
-      resumePrompt: unread ? encode(unread) : prompt,
+      resumePrompt: unread ? encode(unread, true) : prompt,
       resumeAttachments: unread ? unread.flatMap(m => m.attachments ?? []) : attachments
     }
   }
@@ -342,6 +406,12 @@ export class MeetingService {
   private readonly dispatchingMeetings = new Set<string>()
   private readonly runtimes = new Map<string, MeetingRuntime>()
   private readonly proposedItems = new Map<string, MeetingActionItem[]>()
+  private readonly deliveredPersona = new Map<string, {
+    messageId: string
+    personaDigest: string
+    zh: boolean
+    extraDigests?: Record<string, string>
+  }>()
   private readonly inFlightTurns = new Set<Promise<void>>()
   private rescanSerial: Promise<unknown> = Promise.resolve()
 
@@ -362,6 +432,67 @@ export class MeetingService {
 
   private zh(): boolean {
     return this.deps.zh?.() ?? true
+  }
+
+  private preparePersonaDelta(
+    meeting: Meeting,
+    speakerId: string,
+    persona: string | undefined,
+    extraContext?: Record<string, unknown>
+  ) {
+    const safePersona = persona ? redactSecretsInText(persona) : ''
+    const personaDigest = sha256Hex(safePersona)
+    const zh = this.zh()
+    const sessionKey = `meeting:${meeting.id}:${speakerId}`
+    const previous = meeting.speakerContexts?.[speakerId]
+    const prev = this.deliveredPersona.get(sessionKey)
+    const matchedBaseline = Boolean(
+      prev &&
+      previous?.lastMessageId &&
+      prev.messageId === previous.lastMessageId
+    )
+    // On cold Codex thread/resume (where developerInstructions are omitted to protect Turn-1 KV
+    // cache), deliver persona/language edits as a turn delta in resumePrompt.
+    const personaChanged = matchedBaseline
+      ? prev!.personaDigest !== personaDigest
+      : Boolean(safePersona)
+    const languageChanged = matchedBaseline
+      ? prev!.zh !== zh
+      : Boolean(previous?.externalThreadId)
+    const extraDigests: Record<string, string> = {}
+    const resumeExtra: Record<string, unknown> = {}
+    const prevExtra = matchedBaseline ? prev!.extraDigests : undefined
+    for (const [key, value] of Object.entries(extraContext ?? {})) {
+      if (value === undefined) {
+        if (prevExtra?.[key]) resumeExtra[key] = null
+        continue
+      }
+      const digest = sha256Hex(JSON.stringify(value))
+      extraDigests[key] = digest
+      if (!prevExtra || prevExtra[key] !== digest) {
+        resumeExtra[key] = value
+      }
+    }
+    if (prevExtra) {
+      for (const key of Object.keys(prevExtra)) {
+        if (!(key in (extraContext ?? {}))) resumeExtra[key] = null
+      }
+    }
+    const delta = {
+      ...(personaChanged ? { personaNotes: safePersona } : {}),
+      ...(languageChanged
+        ? { languageRule: zh ? 'Use Simplified Chinese for all user-facing values.' : 'Use the language of the discussion.' }
+        : {}),
+      ...(Object.keys(resumeExtra).length ? { extra: resumeExtra } : {})
+    }
+    return { sessionKey, personaDigest, zh, extraDigests, delta }
+  }
+
+  private clearDeliveredPersonaForMeeting(meetingId: string): void {
+    const prefix = `meeting:${meetingId}:`
+    for (const key of this.deliveredPersona.keys()) {
+      if (key.startsWith(prefix)) this.deliveredPersona.delete(key)
+    }
   }
 
   private msg(zh: string, en: string): string {
@@ -1126,6 +1257,14 @@ export class MeetingService {
   }
 
   public async setRoom(meetingId: string, roomId: string, patch: Pick<MeetingScene,'lighting'|'curtains'>) {
+    await this.ensureLoaded()
+    this.assertValidMeetingId(meetingId)
+    if (patch.lighting !== undefined && (typeof patch.lighting !== 'number' || !Number.isFinite(patch.lighting) || patch.lighting < 0 || patch.lighting > 1)) {
+      throw uiError('room', new Error('Invalid room lighting value.'))
+    }
+    if (patch.curtains !== undefined && patch.curtains !== 'open' && patch.curtains !== 'closed') {
+      throw uiError('room', new Error('Invalid room curtains value.'))
+    }
     return this.withMeetingLock(meetingId, async () => {
       const live = this.meetings.get(meetingId)
       if (!live || live.archived || live.roomId !== roomId) return
@@ -1505,16 +1644,19 @@ export class MeetingService {
     try {
       const [persona, extraContext, allProjects] = await Promise.all([
         Promise.resolve(this.deps.readPersona?.(hostInfo.id, prep.snapshot.projectIds)).catch(() => undefined),
-        speakerContext(this.deps, prep.hostInfo?.id),
+        speakerContext(this.deps, hostInfo.id),
         Promise.resolve(this.deps.listProjects())
       ])
       if (!isStillCurrent()) throw cancelledError()
 
-      const validProjectIds = new Set(allProjects.map(p => p.id))
       const projectMap = new Map(allProjects.map(p => [p.id, p]))
       const meetingProjects = prep.snapshot.projectIds
         .map(id => projectMap.get(id))
         .filter((p): p is CompanyProjectEntry => Boolean(p))
+      const allowedProjectIds = new Set(meetingProjects.map(p => p.id))
+      const allowedParticipantIds = new Set(
+        prep.snapshot.participantIds.filter(id => id !== SECRETARY_ID)
+      )
 
       const sanitizeActionItems = (
         rawItems: ReadonlyArray<{ botId: string; goal: string; mounts?: DispatchMountSpec[]; reason?: string }>
@@ -1522,15 +1664,13 @@ export class MeetingService {
         const result: MeetingActionItem[] = []
         const seen = new Set<string>()
         for (const raw of rawItems) {
-          if (raw.botId === SECRETARY_ID) continue
+          if (raw.botId === SECRETARY_ID || !allowedParticipantIds.has(raw.botId)) continue
           const info = this.deps.getParticipantInfo(raw.botId)
           if (!info || info.retired || info.role !== 'employee') continue
           const goal = redactSecretsInText(raw.goal.trim())
           const reason = redactSecretsInText((raw.reason ?? '').trim()) || this.msg('会议结论行动项', 'Meeting action item')
           if (!goal) continue
-          const mounts = normalizeDispatchMounts(raw.mounts, MAX_PROJECTS_PER_MEETING).filter(m =>
-            validProjectIds.has(m.projectId)
-          )
+          const mounts = readOnlyMeetingMounts(raw.mounts, allowedProjectIds)
           const key = `${raw.botId}::${goal}`
           if (seen.has(key)) continue
           seen.add(key)
@@ -1551,43 +1691,48 @@ export class MeetingService {
         .filter((p): p is MeetingParticipantInfo => Boolean(p))
         .map(p => ({ id: p.id, role: p.role, name: p.name, title: p.title, retired: p.retired }))
 
+      const personaState = this.preparePersonaDelta(prep.snapshot, hostInfo.id, persona, extraContext as Record<string, unknown>)
       const input = meetingTurnInput(prep.snapshot, hostInfo, 'conclude', {
-        ...extraContext,
         linkedTasks: this.deps.readLinkedTasks?.(prep.snapshot.linkedTaskIds),
         extraInstruction: prompt?.trim() ? redactSecretsInText(prompt.trim().slice(0, 1000)) : undefined,
         participants: participantsContext,
         projects: meetingProjects.map(p => ({ id: p.id, name: p.name, description: p.description })),
         proposedActionItems: prep.proposed
-      })
+      }, personaState.delta, extraContext as Record<string, unknown>)
       const decisions: string[] = []
       const details: DecisionDetail[] = []
       const proposals: z.output<typeof llmActionItemSchema>[] = []
+      // A failed/aborted turn may still have reached the provider; only a committed reply updates the baseline.
+      this.deliveredPersona.delete(personaState.sessionKey)
       const turn = await this.deps.runFastUtilityTurn({
         spaceKey: this.deps.spaceKey,
         preferredAgentType: selection?.agentType,
         modelId: selection?.modelId,
         serviceTier: selection?.serviceTier,
         timeoutMs: this.deps.timeoutMs ?? MEETING_TURN_TIMEOUT_MS,
-        systemContext: buildMeetingSystemPrompt(hostInfo, persona, this.zh()),
+        systemContext: buildMeetingSystemPrompt(hostInfo, persona, personaState.zh),
         attachments: input.attachments,
         prompt: input.prompt,
         review: {
           reasoningEffort: selection?.reasoningEffort ?? null,
           signal: controller.signal,
-          conversation: false,
-          tools: [
-            proposalTool(proposals, 8, this.deps, validProjectIds),
-            officeTool('meeting_decision', 'Record one agreed decision for the meeting minutes.',
-              z.object({ decision: z.string().trim().min(1).max(400), ...decisionFields(this.deps, prep.snapshot) }).strict(), ({ decision, ...detail }) => {
-                if (decisions.length >= 12) throw new Error('Decision limit reached.')
-                decisions.push(redactSecretsInText(decision))
-                details.push(detail)
-                return 'Decision recorded.'
-              })
-          ],
+          conversation: true,
+          tools: buildMeetingTools({
+            mode: 'conclude',
+            includeDecision: true,
+            deps: this.deps,
+            meeting: prep.snapshot,
+            speakerId: hostInfo.id,
+            allowedProjectIds,
+            allowedParticipantIds,
+            proposals,
+            proposalLimit: 8,
+            decisions,
+            details
+          }),
           meetingImages: hostInfo.role === 'employee' ? 'summary' : undefined,
           office: input.office,
-          lane: `meeting-conclude:${meetingId}`
+          lane: `meeting:${meetingId}:${hostInfo.id}`
         }
       })
 
@@ -1633,6 +1778,14 @@ export class MeetingService {
         const plan = turn.ok ? this.firstTitle(draft, prep.snapshot,
           summary || visibleReply(turn.response?.blocks ?? []), prompt) : undefined
         await this.persistTurn(draft, hostInfo.id, sysMsg.id, turn.ok ? turn.office : undefined)
+        if (turn.ok && turn.office && !turn.officeCompacted) {
+          this.deliveredPersona.set(personaState.sessionKey, {
+            messageId: sysMsg.id,
+            personaDigest: personaState.personaDigest,
+            zh: personaState.zh,
+            extraDigests: personaState.extraDigests
+          })
+        }
         this.refineTitle(meetingId, plan, turn)
         this.meetings.set(meetingId, draft)
         this.emitMeeting(draft, sysMsg)
@@ -1906,6 +2059,7 @@ export class MeetingService {
         draft.roomId = null
         draft.updatedAt = this.now()
         this.proposedItems.delete(meetingId)
+        this.clearDeliveredPersonaForMeeting(meetingId)
         try {
           await this.store.writeMeeting(draft)
         } catch (err) {
@@ -2052,6 +2206,7 @@ export class MeetingService {
       const invited = new Set<string>()
       let gesture: z.output<typeof discussionBody> | undefined
       let turnResult: Awaited<ReturnType<MeetingDeps['runFastUtilityTurn']>>
+      let personaState: ReturnType<MeetingService['preparePersonaDelta']> | undefined
 
       try {
         if (setupError) throw utilityError({ error: setupError, failureNotice: setupNotice })
@@ -2075,32 +2230,37 @@ export class MeetingService {
           }
         } else {
           const projectMap = new Map(allProjects.map(p => [p.id, p]))
-          const validProjectIds = new Set(allProjects.map(p => p.id))
           const meetingProjects = snapshot.projectIds
             .map(id => projectMap.get(id))
             .filter((p): p is CompanyProjectEntry => Boolean(p))
             .map(p => ({ id: p.id, name: p.name, description: p.description }))
+          const allowedProjectIds = new Set(meetingProjects.map(p => p.id))
+          const allowedParticipantIds = new Set(
+            snapshot.participantIds.filter(id => id !== SECRETARY_ID)
+          )
 
           const participantsContext = snapshot.participantIds
             .map(id => this.deps.getParticipantInfo(id))
             .filter((p): p is MeetingParticipantInfo => Boolean(p))
             .map(p => ({ id: p.id, role: p.role, name: p.name, title: p.title }))
 
+          const isHost = speakerId === this.pickHost(snapshot.participantIds, snapshot.hostId)
+          personaState = this.preparePersonaDelta(snapshot, speakerId, persona, extraContext as Record<string, unknown>)
           const input = meetingTurnInput(snapshot, speakerInfo, 'speak', {
-            ...extraContext,
             linkedTasks: this.deps.readLinkedTasks?.(snapshot.linkedTaskIds),
             participants: participantsContext,
             projects: meetingProjects,
             hopCount: snapshot.hopCount,
             maxAutoHops: snapshot.maxAutoHops
-          })
+          }, personaState.delta, extraContext as Record<string, unknown>)
+          this.deliveredPersona.delete(personaState.sessionKey)
           turnResult = await this.deps.runFastUtilityTurn({
             spaceKey: this.deps.spaceKey,
             preferredAgentType: selection?.agentType,
             modelId: selection?.modelId,
             serviceTier: selection?.serviceTier,
             timeoutMs: this.deps.timeoutMs ?? MEETING_TURN_TIMEOUT_MS,
-            systemContext: buildMeetingSystemPrompt(speakerInfo, persona, this.zh()),
+            systemContext: buildMeetingSystemPrompt(speakerInfo, persona, personaState.zh),
             ...input.selection,
             attachments: input.attachments,
             prompt: input.prompt,
@@ -2108,26 +2268,21 @@ export class MeetingService {
               reasoningEffort: selection?.reasoningEffort ?? null,
               signal: controller.signal,
               conversation: true,
-              tools: [
-                proposalTool(proposals, 5, this.deps, validProjectIds),
-                officeTool('meeting_invite', 'Invite other participants to respond next, in order.',
-                  z.object({ participantIds: z.array(z.string().trim().min(1)).min(1).max(MAX_PARTICIPANTS) }).strict(),
-                  ({ participantIds }) => {
-                    if (participantIds.some(id => id === speakerId || !snapshot.participantIds.includes(id))) {
-                      throw new Error('Use other participants’ exact IDs.')
-                    }
-                    for (const id of participantIds) invited.add(id)
-                    return 'Invited.'
-                  }),
-                officeTool('meeting_gesture', 'Set your own visible reaction. Look at a participant ID or the board.',
-                  discussionBody.strict(), body => {
-                    if (body.lookAt !== undefined && body.lookAt !== 'board' && !snapshot.participantIds.includes(body.lookAt)) {
-                      throw new Error('Unknown participant ID.')
-                    }
-                    gesture = { ...gesture, ...body }
-                    return 'Gesture recorded.'
-                  })
-              ],
+              tools: buildMeetingTools({
+                mode: 'speak',
+                includeDecision: isHost,
+                deps: this.deps,
+                meeting: snapshot,
+                speakerId,
+                allowedProjectIds,
+                allowedParticipantIds,
+                proposals,
+                proposalLimit: 5,
+                invited,
+                onGesture: body => {
+                  gesture = { ...gesture, ...body }
+                }
+              }),
               meetingImages: speakerInfo.role === 'employee' ? 'reply' : undefined,
               office: input.office,
               lane: `meeting:${meetingId}:${speakerId}`
@@ -2212,9 +2367,12 @@ export class MeetingService {
 
         const replyText = redactSecretsInText(turnResult.text.trim())
         if (proposals.length) {
+          const allowedProjects = new Set(draft.projectIds)
+          const allowedParticipants = new Set(draft.participantIds.filter(id => id !== SECRETARY_ID))
           const bucket = this.proposedItems.get(meetingId) ?? []
           for (const item of proposals) {
             if (bucket.length >= 16) break
+            if (!allowedParticipants.has(item.botId)) continue
             const target = this.deps.getParticipantInfo(item.botId)
             if (!target || target.retired || target.role !== 'employee') continue
             const goal = redactSecretsInText(item.goal)
@@ -2223,7 +2381,7 @@ export class MeetingService {
               id: `act-${randomUUID().slice(0, 8)}`,
               botId: item.botId,
               goal,
-              mounts: normalizeDispatchMounts(item.mounts, MAX_PROJECTS_PER_MEETING),
+              mounts: readOnlyMeetingMounts(item.mounts, allowedProjects),
               reason: redactSecretsInText(item.reason) || this.msg('讨论提议', 'Proposed in discussion')
             })
           }
@@ -2259,6 +2417,16 @@ export class MeetingService {
           if (!draft.queuedSpeakerIds.includes(targetId)) draft.queuedSpeakerIds.push(targetId)
         }
 
+        const rollbackPersistFailure = () => {
+          const failed = structuredClone(live)
+          failed.activeSpeakerIds = failed.activeSpeakerIds.filter(id => id !== speakerId)
+          failed.status = 'paused'
+          failed.autoPausedReason = 'error'
+          failed.updatedAt = this.now()
+          this.meetings.set(meetingId, failed)
+          this.emitMeeting(failed)
+        }
+
         if (draft.queuedSpeakerIds.length > 0 && draft.hopCount >= draft.maxAutoHops) {
           draft.status = 'paused'
           draft.autoPausedReason = 'max_hops'
@@ -2277,9 +2445,18 @@ export class MeetingService {
           this.appendMessage(draft, pauseMsg)
           try {
             await this.persistTurn(draft, speakerId, aiMsg.id, turnResult.office)
+            if (personaState && turnResult.office && !turnResult.officeCompacted) {
+              this.deliveredPersona.set(personaState.sessionKey, {
+                messageId: aiMsg.id,
+                personaDigest: personaState.personaDigest,
+                zh: personaState.zh,
+                extraDigests: personaState.extraDigests
+              })
+            }
             this.refineTitle(meetingId, plan, turnResult)
           } catch {
-            draft.autoPausedReason = 'error'
+            rollbackPersistFailure()
+            return false
           }
           this.meetings.set(meetingId, draft)
           this.emitMeeting(draft, aiMsg)
@@ -2289,12 +2466,17 @@ export class MeetingService {
 
         try {
           await this.persistTurn(draft, speakerId, aiMsg.id, turnResult.office)
+          if (personaState && turnResult.office && !turnResult.officeCompacted) {
+            this.deliveredPersona.set(personaState.sessionKey, {
+              messageId: aiMsg.id,
+              personaDigest: personaState.personaDigest,
+              zh: personaState.zh,
+              extraDigests: personaState.extraDigests
+            })
+          }
           this.refineTitle(meetingId, plan, turnResult)
         } catch {
-          draft.status = 'paused'
-          draft.autoPausedReason = 'error'
-          this.meetings.set(meetingId, draft)
-          this.emitMeeting(draft)
+          rollbackPersistFailure()
           return false
         }
 
@@ -2324,5 +2506,6 @@ export class MeetingService {
       rt.mode = null
     }
     this.runtimes.clear()
+    this.deliveredPersona.clear()
   }
 }

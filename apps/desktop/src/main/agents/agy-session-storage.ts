@@ -2,11 +2,22 @@ import { uiError } from '../ui-error.js'
 import type { AgentProfileFile } from './edition-session.js'
 import { randomBytes } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstat, readdir, readlink } from 'node:fs/promises'
 import path from 'node:path'
 
 const info = (file: string) => lstatSync(file, { throwIfNoEntry: false, bigint: true })
 const unsafe = () => uiError('agyPath', new Error('Antigravity 账号路径或会话文件归属不明'))
 const loginFiles = ['antigravity-oauth-token', 'antigravity-oauth-token-unified', 'antigravity-oauth-token-unified-session']
+const TREE_CHECK_CONCURRENCY = 16
+
+async function infoAsync(file: string) {
+  try {
+    return await lstat(file, { bigint: true })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined
+    throw err
+  }
+}
 
 // Check each component before mkdir or inspecting any child, including missing targets
 // behind dangling links. macOS exposes the system temporary roots through these aliases.
@@ -24,6 +35,29 @@ export function checkAgyDirectory(dir: string): void {
   }
 }
 
+export async function checkAgyDirectoryAsync(dir: string, verifiedDirs?: Set<string>): Promise<void> {
+  if (!path.isAbsolute(dir) || path.resolve(dir) !== dir) throw unsafe()
+  if (verifiedDirs?.has(dir)) return
+  let current = path.parse(dir).root
+  for (const part of dir.slice(current.length).split(path.sep)) {
+    if (!part) continue
+    current = path.join(current, part)
+    if (verifiedDirs?.has(current)) continue
+    const entry = await infoAsync(current)
+    if (!entry) return
+    if (entry.isDirectory()) {
+      verifiedDirs?.add(current)
+      continue
+    }
+    if (process.platform === 'darwin' && ['/var', '/tmp'].includes(current) &&
+        (await readlink(current)) === 'private' + current) {
+      verifiedDirs?.add(current)
+      continue
+    }
+    throw unsafe()
+  }
+}
+
 export function checkAgyFile(file: string): boolean {
   checkAgyDirectory(path.dirname(file))
   const entry = info(file)
@@ -31,30 +65,71 @@ export function checkAgyFile(file: string): boolean {
   return Boolean(entry)
 }
 
+export async function checkAgyFileAsync(file: string, verifiedDirs?: Set<string>): Promise<boolean> {
+  await checkAgyDirectoryAsync(path.dirname(file), verifiedDirs)
+  const entry = await infoAsync(file)
+  if (entry && (!entry.isFile() || entry.nlink !== 1n)) throw unsafe()
+  return Boolean(entry)
+}
+
 // Check metadata only. Do not read credentials or traverse native session history.
-function checkTree(dir: string): void {
-  checkAgyDirectory(dir)
-  if (!info(dir)) return
-  for (const name of readdirSync(dir)) {
-    const child = path.join(dir, name)
-    const entry = info(child)
-    if (entry?.isDirectory()) checkTree(child)
-    else if (!entry?.isFile() || entry.nlink !== 1n) throw unsafe()
+async function checkTreeAsync(dir: string, verifiedDirs: Set<string>): Promise<void> {
+  await checkAgyDirectoryAsync(dir, verifiedDirs)
+  const rootEntry = await infoAsync(dir)
+  if (!rootEntry) return
+  if (!rootEntry.isDirectory()) throw unsafe()
+
+  const pendingDirs: string[] = [dir]
+  while (pendingDirs.length > 0) {
+    const batch = pendingDirs.splice(0, TREE_CHECK_CONCURRENCY)
+    await Promise.all(
+      batch.map(async (currentDir) => {
+        const names = await readdir(currentDir)
+        for (let i = 0; i < names.length; i += TREE_CHECK_CONCURRENCY) {
+          const slice = names.slice(i, i + TREE_CHECK_CONCURRENCY)
+          const stats = await Promise.all(
+            slice.map(async (name) => {
+              const child = path.join(currentDir, name)
+              const entry = await infoAsync(child)
+              return { child, entry }
+            })
+          )
+          for (const { child, entry } of stats) {
+            if (entry?.isDirectory()) {
+              verifiedDirs.add(child)
+              pendingDirs.push(child)
+            } else if (!entry?.isFile() || entry.nlink !== 1n) {
+              throw unsafe()
+            }
+          }
+        }
+      })
+    )
   }
 }
 
-export function checkAgyAccount(base: string, app = 'antigravity-cli', shared = base): void {
+export async function checkAgyAccount(base: string, app = 'antigravity-cli', shared = base): Promise<void> {
   if (app !== 'antigravity-cli' || !['.gemini', 'gemini'].includes(path.basename(base)) ||
       (shared !== base && shared !== path.join(path.dirname(base), 'shared-gemini'))) throw unsafe()
-  for (const root of new Set([base, shared])) {
-    checkTree(path.join(root, 'config'))
-    checkTree(path.join(root, 'skills'))
-    checkTree(path.join(root, app, 'skills'))
-    for (const name of ['brain', 'conversations', 'sessions', 'cache']) checkAgyDirectory(path.join(root, app, name))
-    for (const name of ['settings.json', ...loginFiles]) checkAgyFile(path.join(root, app, name))
-    checkAgyFile(path.join(root, 'antigravity-unified-session'))
-  }
-  for (const name of ['session-gemini', '.tmp', '.run']) checkAgyDirectory(path.join(path.dirname(base), name))
+  const verifiedDirs = new Set<string>()
+  const roots = Array.from(new Set([base, shared]))
+  await Promise.all([
+    ...roots.flatMap((root) => [
+      checkTreeAsync(path.join(root, 'config'), verifiedDirs),
+      checkTreeAsync(path.join(root, 'skills'), verifiedDirs),
+      checkTreeAsync(path.join(root, app, 'skills'), verifiedDirs),
+      ...['brain', 'conversations', 'sessions', 'cache'].map((name) =>
+        checkAgyDirectoryAsync(path.join(root, app, name), verifiedDirs)
+      ),
+      ...['settings.json', ...loginFiles].map((name) =>
+        checkAgyFileAsync(path.join(root, app, name), verifiedDirs)
+      ),
+      checkAgyFileAsync(path.join(root, 'antigravity-unified-session'), verifiedDirs)
+    ]),
+    ...['session-gemini', '.tmp', '.run'].map((name) =>
+      checkAgyDirectoryAsync(path.join(path.dirname(base), name), verifiedDirs)
+    )
+  ])
 }
 
 export function createAgyOverlay(base: string, preferred: string, skills: string | null) {
@@ -102,14 +177,32 @@ export function createAgyOverlay(base: string, preferred: string, skills: string
   // Track only entries created exclusively here. Neither a hash-shaped name
   // nor a marker in a pre-existing directory proves ownership after a restart.
   const owned = new Map<string, string>()
+  function formatIdentity(st: NonNullable<ReturnType<typeof info>>) {
+    return [st.dev, st.ino, st.birthtimeNs, st.isDirectory() ? '' : st.ctimeNs].join('/')
+  }
   function identity(file: string) {
     const st = info(file)
     if (!st) throw unsafe()
-    return [st.dev, st.ino, st.birthtimeNs, st.isDirectory() ? '' : st.ctimeNs].join('/')
+    return formatIdentity(st)
+  }
+  async function identityAsync(file: string) {
+    const st = await infoAsync(file)
+    if (!st) throw unsafe()
+    return formatIdentity(st)
   }
   function verify() {
     checkAgyDirectory(dir)
     for (const [file, id] of owned) if (identity(file) !== id) throw unsafe()
+  }
+  async function verifyAsync() {
+    const verifiedDirs = new Set<string>()
+    await checkAgyDirectoryAsync(dir, verifiedDirs)
+    const entries = Array.from(owned.entries())
+    await Promise.all(
+      entries.map(async ([file, id]) => {
+        if ((await identityAsync(file)) !== id) throw unsafe()
+      })
+    )
   }
   function cleanup() {
     try {
@@ -125,8 +218,19 @@ export function createAgyOverlay(base: string, preferred: string, skills: string
     } catch { /* A renamed or replaced overlay is no longer ours to clean. */ }
   }
   function add(rel: string, create: (file: string) => void) {
-    verify()
     const file = path.join(dir, rel)
+    // O(1) parent/root verification instead of re-statting all prior sibling entries (O(K^2)).
+    if (rel === '') {
+      checkAgyDirectory(dir)
+    } else {
+      const rootId = owned.get(dir)
+      if (!rootId || identity(dir) !== rootId) throw unsafe()
+      const parentDir = path.dirname(file)
+      if (parentDir !== dir) {
+        const parentId = owned.get(parentDir)
+        if (!parentId || identity(parentDir) !== parentId) throw unsafe()
+      }
+    }
     create(file)
     owned.set(file, identity(file))
   }
@@ -147,7 +251,7 @@ export function createAgyOverlay(base: string, preferred: string, skills: string
     for (const [name, target] of links) {
       add(name, file => symlinkSync(target, file, info(target)?.isDirectory() ? 'dir' : 'file'))
     }
-    return { dir, verify, cleanup, write }
+    return { dir, verify, verifyAsync, cleanup, write }
   } catch (error) {
     cleanup()
     throw error

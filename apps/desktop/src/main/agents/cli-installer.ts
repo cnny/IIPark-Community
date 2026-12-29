@@ -123,16 +123,23 @@ function checkExecutable(root: string, file: string) {
   fs.accessSync(resolved, fs.constants.X_OK)
 }
 
+// The same standalone installers run under a user's home or an isolated park home.
+export function standaloneBinDirectories(kind: AgentKind, home: string): string[] {
+  if (!builtin(kind) || 'npm' in recipes[kind]) return []
+  const dirs = ['bin']
+  if (kind === 'antigravity') dirs.push('.antigravity/bin', '.agy/bin')
+  if (kind === 'kimi') dirs.push('.kimi-code/bin', '.kimi/bin')
+  if (kind === 'kiro') dirs.push('.kiro/bin')
+  return dirs.map(dir => path.join(home, dir))
+}
+
 function artifact(kind: BuiltinAgentKind, root: string, createLauncher = false): string | null {
   const stage = fs.lstatSync(root)
   if (!stage.isDirectory() || stage.uid !== process.getuid?.() || (stage.mode & 0o022) || fs.realpathSync(root) !== root) throw unsafe()
   const names = [AGENT_BINARIES[kind]]
   if (kind === 'qoder') names.push('qodercli')
   if (kind === 'cursor') names.push('agent')
-  const bins = 'npm' in recipes[kind] ? ['prefix/bin'] : ['home/.local/bin', 'home/bin']
-  if (kind === 'antigravity') bins.push('home/.antigravity/bin', 'home/.agy/bin')
-  if (kind === 'kimi') bins.push('home/.kimi-code/bin', 'home/.kimi/bin')
-  if (kind === 'kiro') bins.push('home/.kiro/bin')
+  const bins = 'npm' in recipes[kind] ? ['prefix/bin'] : ['home/.local/bin', ...standaloneBinDirectories(kind, 'home')]
   for (const bin of bins) {
     for (const name of names) {
       const file = path.join(root, bin, name)
@@ -380,6 +387,18 @@ async function install(kind: BuiltinAgentKind, dataDir: string, dependency?: Cli
     if (existing && (!existing.isFile() || existing.nlink !== 1 || existing.uid !== process.getuid?.() ||
       existing.size !== 14 || (existing.mode & 0o022) || !/^install-[a-zA-Z0-9]{6}$/.test(fs.readFileSync(current, 'utf8')))) throw unsafe()
     fs.renameSync(marker, current)
+    // Best-effort prune of superseded install-* staging directories after atomic publish.
+    if (fs.realpathSync(base) === base) {
+      const keepName = path.basename(root)
+      for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+        if (!/^install-[a-zA-Z0-9]{6}$/.test(entry.name) || entry.name === keepName) continue
+        const staleDir = path.join(base, entry.name)
+        const info = fs.lstatSync(staleDir, { throwIfNoEntry: false })
+        if (info?.isDirectory()) {
+          await fs.promises.rm(staleDir, { recursive: true, force: true }).catch(() => undefined)
+        }
+      }
+    }
   } catch (error) {
     if (fs.realpathSync(base) === base) await fs.promises.rm(root, { recursive: true, force: true })
     throw error

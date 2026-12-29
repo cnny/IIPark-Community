@@ -1,17 +1,20 @@
-import { promptLabel, promptHeading, uiText, subagentTitleParts, toolHeading, type ToolHeading, uiFailure, uiException, turnFailure, withNativeErrorNotice } from '../ui-error.js'
+import { promptLabel, promptHeading, uiText, subagentTitleParts, officeToolTitleParts, toolHeading, type ToolHeading, uiFailure, uiException, turnFailure, withNativeErrorNotice } from '../ui-error.js'
 import { type ToolTitlePart, errorFromMainResult } from '../../shared/main-display.js'
 import { isolatedSession, threadContinuation } from './edition-session.js'
 import { callOfficeTool, type OfficeTurnTool } from './office-turn-tools.js'
 import { browserToolName } from '../browser/commands.js'
 import { agentExecutable, childEnvironment } from './agent-environment.js'
 import { createHash, randomUUID } from 'node:crypto'
+import { lstatSync, realpathSync } from 'node:fs'
 import { lstat, readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  CodexThreadUsage, codexUsageDelta as usageDelta, combineCodexUsage
-} from '@iipark/connector'
-import { readTokenUsage, type TokenUsage } from '@iipark/protocol'
+  CodexThreadUsage, codexUsageDelta as usageDelta, combineCodexUsage,
+  computeCacheHitRate, readTokenUsage, type TokenUsage
+} from '@iipark/protocol'
+import { clearHumanOnlyApproval, markHumanOnlyApproval } from './approval-policy.js'
+import { normalizePhysicalPath, pathContains } from './project-mount-guard.js'
 import type {
   AgentCapabilitiesSnapshot,
   AgentMcpServer,
@@ -103,7 +106,8 @@ import {
 const VALID_EFFORTS = new Set<ReasoningEffort>(EFFORT_ORDER)
 const DEFAULT_IDLE_TTL_MS = 30 * 60 * 1000
 const DEFAULT_IDLE_SWEEP_INTERVAL_MS = 5 * 60 * 1000
-const DEFAULT_MAX_RUNTIMES = 8
+const DEFAULT_MAX_RUNTIMES = 16
+const DEFAULT_MAX_IN_MEMORY_RUNTIMES = 24
 const DEFAULT_SUBAGENT_RECONCILE_RPC_TIMEOUT_MS = 5_000
 const MIN_SUBAGENT_RECONCILE_RPC_TIMEOUT_MS = 250
 const DEFAULT_STALE_SUBAGENT_TIMEOUT_MS = 5 * 60 * 1000
@@ -298,6 +302,7 @@ export interface CodexAdapterOptions {
   idleTtlMs?: number
   idleSweepIntervalMs?: number
   maxRuntimes?: number
+  maxInMemoryRuntimes?: number
   subagentReconcileRpcTimeoutMs?: number
   staleSubagentTimeoutMs?: number
   resolveCodexAccountKey?: () => string
@@ -427,6 +432,7 @@ export function encodeCodexQuestionReply(
 interface ActiveTurnState {
   officeTurnTools?: OfficeTurnTool[]
   compaction?: { completed: boolean }
+  compacted?: boolean
   sleepItemIds?: Set<string>
   goalActive?: boolean
   goalNotified?: boolean
@@ -454,6 +460,7 @@ interface ActiveTurnState {
   emittedThinkingItems: Set<string>
   emittedTextItems: Set<string>
   completedTextId?: string
+  finalAnswerId?: string
   lastAnswer?: { id: string; text: string }
   startedToolItems: Set<string>
   coveredSubagentCollabActions?: Set<string>
@@ -708,6 +715,14 @@ function codexTool(item: Record<string, unknown>, id: string): CodexTool | null 
     default:
       return null
   }
+  const mcpServer =
+    kind === 'mcpToolCall' && typeof item.server === 'string' && item.server.trim()
+      ? item.server.trim().toLowerCase()
+      : undefined
+  const toolName =
+    kind === 'mcpToolCall' && typeof item.tool === 'string' && item.tool.trim()
+      ? item.tool.trim().toLowerCase()
+      : undefined
   const state = String(item.status ?? 'completed').toLowerCase()
   const running = state === 'inprogress' || state === 'running' || state === 'pending'
   const failed = state === 'failed' || state === 'declined' || state === 'error' || Boolean(item.error) || item.success === false
@@ -715,6 +730,8 @@ function codexTool(item: Record<string, unknown>, id: string): CodexTool | null 
     type: 'tool_call', id, name, ...(heading?.title ? heading : codexToolHeading(kind, detail)),
     kind: kind === 'mcpToolCall' && item.tool === 'generate_image' ? 'image_generation'
       : kind === 'enteredReviewMode' ? 'review' : kind,
+    ...(mcpServer ? { mcpServer } : {}),
+    ...(toolName ? { toolName } : {}),
     input, status: running ? 'running' : failed ? 'failed' : 'completed',
     exitCode: typeof item.exitCode === 'number' ? item.exitCode : null,
     durationMs: typeof item.durationMs === 'number' ? item.durationMs : null
@@ -861,14 +878,28 @@ function generatedImageBlock(item: CodexImageItem, started: boolean): GeneratedI
   }
 }
 
+interface CodexProcessLease {
+  key: string
+  client: OrcaCodexConnection
+  initPromise: Promise<unknown>
+  rootsKey: string | undefined
+  accountKey: string
+  sessions: Set<CodexSessionRuntime>
+  everMultiplexed: boolean
+}
+
 interface CodexSessionRuntime {
   closing?: boolean
+  processLease?: CodexProcessLease
+  modelUnpinnedPending?: boolean
   libraryRoots?: string | null
   libraryRootsUnsupported?: boolean
   libraryCatalog?: string
   inMemoryThread: boolean
   toolApps?: Map<string, { owner: string; threadId: string; route: CodexAppRoute }>
   lastCompletedTurnId?: string
+  /** Includes interrupted, failed and intermediate goal turns, independently of warm continuation. */
+  settledTurns?: { threadId: string; ids: Set<string> }
   usageTotal?: TokenUsage | null
   sessionId: string
   client: OrcaCodexConnection
@@ -876,6 +907,8 @@ interface CodexSessionRuntime {
   codexHomeDir: string
   threadId: string | null
   threadModel: string | null
+  appliedEffort?: ReasoningEffort | null
+  appliedEffortModel?: string | null
   cwd: string
   permissionMode: AgentPermissionMode
   modelId: string | null
@@ -1004,7 +1037,7 @@ function formatComputerMcpTitle(rawDetail?: string): ToolHeading | null {
   return null
 }
 
-function formatSubagentMcpTitle(rawDetail?: string): ToolHeading | null {
+export function formatSubagentMcpTitle(rawDetail?: string): ToolHeading | null {
   if (!rawDetail) return null
   const trimmed = rawDetail.trim()
   if (!trimmed) return null
@@ -1013,32 +1046,159 @@ function formatSubagentMcpTitle(rawDetail?: string): ToolHeading | null {
     /(?:^|[:./_\s-])iipark[-_]subagent(?:$|[:./_\s-])/.test(lower) ||
     lower === 'iipark_subagent' ||
     lower === 'iipark-subagent'
-  const toolMatch = /(?:^|[:./\s]|__)(subagent_[a-z0-9_]+)/i.exec(trimmed)
-  if (!isSubagentServer && !toolMatch) return null
+  const isOfficeServer =
+    /(?:^|[:./_\s-])iipark[-_]office(?:$|[:./_\s-])/.test(lower) ||
+    lower === 'iipark_office' ||
+    lower === 'iipark-office'
+  const subagentToolMatch = /(?:^|[:./\s]|__)(subagent_[a-z0-9_]+)/i.exec(trimmed)
+  const officeToolMatch = /(?:^|[:./\s]|__)(office_[a-z0-9_]+)/i.exec(trimmed)
+  if (!isSubagentServer && !isOfficeServer && !subagentToolMatch && !officeToolMatch) return null
+
+  if (subagentToolMatch?.[1]) {
+    const toolKey = subagentToolMatch[1].toLowerCase()
+    const parts = subagentTitleParts(toolKey)
+    return parts ? toolHeading(...parts) : toolHeading({ label: 'subagent' }, ' · ', toolKey)
+  }
+  if (officeToolMatch?.[1]) {
+    const toolKey = officeToolMatch[1].toLowerCase()
+    const parts = officeToolTitleParts(toolKey)
+    return parts ? toolHeading(...parts) : toolHeading({ template: 'adapter.tool.teamSkillMcp', detail: toolKey })
+  }
+  if (isOfficeServer) {
+    const afterServer = trimmed.replace(/^.*iipark[-_]office(?:__|[.:/\s-]+)?/i, '').trim()
+    if (!afterServer) return toolHeading({ template: 'adapter.tool.teamSkillMcpPlain' })
+    const lowerAfter = afterServer.toLowerCase()
+    const officeKey = lowerAfter.startsWith('office_') ? lowerAfter : `office_${lowerAfter}`
+    const officeParts = officeToolTitleParts(officeKey)
+    if (officeParts) return toolHeading(...officeParts)
+    const subKey = lowerAfter.startsWith('subagent_') ? lowerAfter : `subagent_${lowerAfter}`
+    const subParts = subagentTitleParts(subKey)
+    if (subParts) return toolHeading(...subParts)
+    return toolHeading({ template: 'adapter.tool.teamSkillMcp', detail: afterServer })
+  }
 
   const prefix = { label: 'subagent' } as const
-  let toolKey = toolMatch?.[1]?.toLowerCase() ?? ''
-  if (!toolKey) {
-    const afterServer = trimmed.replace(/^.*iipark[-_]subagent(?:__|[.:/\s-]+)?/i, '').trim()
-    if (afterServer) {
-      toolKey = afterServer.toLowerCase().startsWith('subagent_')
-        ? afterServer.toLowerCase()
-        : `subagent_${afterServer.toLowerCase()}`
-    }
-  }
-  if (!toolKey) return toolHeading(prefix)
+  const afterServer = trimmed.replace(/^.*iipark[-_]subagent(?:__|[.:/\s-]+)?/i, '').trim()
+  if (!afterServer) return toolHeading(prefix)
+  const toolKey = afterServer.toLowerCase().startsWith('subagent_')
+    ? afterServer.toLowerCase()
+    : `subagent_${afterServer.toLowerCase()}`
   const parts = subagentTitleParts(toolKey)
   return parts ? toolHeading(...parts) : toolHeading(prefix, ' · ', toolKey)
 }
 
-function isPathWithinDir(targetPath: string | undefined, cwd: string): boolean {
-  if (!targetPath || !targetPath.trim() || !cwd || !cwd.trim()) return false
+export function isPathWithinDir(targetPath: string | undefined, cwd: string): boolean {
+  if (
+    typeof targetPath !== 'string' ||
+    !targetPath.trim() ||
+    targetPath.includes('\0') ||
+    typeof cwd !== 'string' ||
+    !cwd.trim() ||
+    cwd.includes('\0')
+  ) {
+    return false
+  }
   const resolvedRoot = path.resolve(cwd)
+  let baseDir: string
+  try {
+    baseDir = realpathSync.native(resolvedRoot)
+    const rootInfo = lstatSync(baseDir)
+    if (!rootInfo.isDirectory()) return false
+  } catch {
+    return false
+  }
+
+  const physicalRoot = normalizePhysicalPath(baseDir)
   const resolvedTarget = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
     : path.resolve(resolvedRoot, targetPath)
-  const rel = path.relative(resolvedRoot, resolvedTarget)
-  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+
+  // Verify physical containment (resolves symlinks up to the nearest existing ancestor).
+  if (!pathContains(physicalRoot, resolvedTarget)) return false
+
+  // Derive relative segments from the workspace root (handling OS aliases like /tmp -> /private/tmp)
+  // and reject any symlink, hardlink (nlink > 1), or special file along the path inside the workspace.
+  const relFromBase = path.relative(baseDir, resolvedTarget)
+  const relFromResolved = path.relative(resolvedRoot, resolvedTarget)
+  const rel =
+    !path.isAbsolute(relFromBase) && relFromBase !== '..' && !relFromBase.startsWith(`..${path.sep}`)
+      ? relFromBase
+      : !path.isAbsolute(relFromResolved) &&
+          relFromResolved !== '..' &&
+          !relFromResolved.startsWith(`..${path.sep}`)
+        ? relFromResolved
+        : null
+  if (rel === null) return false
+
+  let current = baseDir
+  const segments = rel ? rel.split(path.sep).filter(Boolean) : []
+  for (let i = 0; i < segments.length; i++) {
+    current = path.join(current, segments[i]!)
+    const entry = lstatSync(current, { throwIfNoEntry: false })
+    if (!entry) break
+    if (entry.isSymbolicLink()) return false
+    const isLeaf = i === segments.length - 1
+    if (isLeaf) {
+      if (entry.isFile()) {
+        if (entry.nlink > 1) return false
+      } else if (!entry.isDirectory()) {
+        return false
+      }
+    } else if (!entry.isDirectory()) {
+      return false
+    }
+  }
+
+  return pathContains(physicalRoot, current)
+}
+
+export function extractFileChangeApprovalPaths(
+  params: Record<string, unknown>
+): { paths: string[]; malformed: boolean } {
+  const paths: string[] = []
+  let malformed = false
+  const rawChanges = params.changes
+  if (rawChanges === undefined || rawChanges === null) {
+    return { paths, malformed }
+  }
+  const collectObjectPaths = (entry: Record<string, unknown>): number => {
+    let added = 0
+    for (const key of ['path', 'filePath', 'newPath', 'oldPath']) {
+      const value = entry[key]
+      if (typeof value === 'string' && value.trim()) {
+        paths.push(value.trim())
+        added++
+      }
+    }
+    return added
+  }
+  if (Array.isArray(rawChanges)) {
+    for (const item of rawChanges) {
+      if (typeof item === 'string' && item.trim()) {
+        paths.push(item.trim())
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        if (collectObjectPaths(item as Record<string, unknown>) === 0) {
+          malformed = true
+        }
+      } else {
+        malformed = true
+      }
+    }
+  } else if (typeof rawChanges === 'object') {
+    for (const [key, val] of Object.entries(rawChanges as Record<string, unknown>)) {
+      if (key.trim()) {
+        paths.push(key.trim())
+      } else {
+        malformed = true
+      }
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        collectObjectPaths(val as Record<string, unknown>)
+      }
+    }
+  } else {
+    malformed = true
+  }
+  return { paths, malformed }
 }
 
 function requestsWriteOrNetworkPermissions(rawPermissions: unknown): boolean {
@@ -1559,11 +1719,13 @@ function codexTurnFailure(error: unknown): { error: string; mainNotice?: string 
 export class CodexAppServerAdapter implements AgentAdapter {
   public readonly kind = 'codex' as const
   private readonly runtimes = new Map<string, CodexSessionRuntime>()
+  private readonly processLeases = new Map<string, CodexProcessLease>()
   private readonly pendingSkillReloads = new WeakMap<OrcaCodexConnection, { cwd: string }>()
   private readonly inFlightProbes = new Map<string, InFlightCodexProbe>()
   private readonly idleTtlMs: number
   private readonly idleSweepIntervalMs: number
   private readonly maxRuntimes: number
+  private readonly maxInMemoryRuntimes: number
   private readonly subagentReconcileRpcTimeoutMs: number
   private readonly staleSubagentTimeoutMs: number
   private idleSweepTimer: NodeJS.Timeout | null = null
@@ -1593,6 +1755,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       options?.idleSweepIntervalMs ?? Math.min(this.idleTtlMs, DEFAULT_IDLE_SWEEP_INTERVAL_MS)
     )
     this.maxRuntimes = Math.max(1, options?.maxRuntimes ?? DEFAULT_MAX_RUNTIMES)
+    this.maxInMemoryRuntimes = Math.max(1, options?.maxInMemoryRuntimes ?? DEFAULT_MAX_IN_MEMORY_RUNTIMES)
     this.subagentReconcileRpcTimeoutMs = Math.max(
       MIN_SUBAGENT_RECONCILE_RPC_TIMEOUT_MS,
       options?.subagentReconcileRpcTimeoutMs ?? DEFAULT_SUBAGENT_RECONCILE_RPC_TIMEOUT_MS
@@ -1674,17 +1837,35 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return evicted
   }
 
-  private async evictOverflowIdleRuntimes(excludeSessionId: string): Promise<void> {
-    // In-memory threads are released explicitly by their owner or idle timer.
-    const ordinary = Array.from(this.runtimes.values()).filter(rt => !rt.inMemoryThread)
-    const excess = ordinary.length - (this.maxRuntimes - 1)
-    if (excess <= 0) return
-    const candidates = ordinary
-      .filter((rt) => rt.sessionId !== excludeSessionId && this.isRuntimeIdle(rt))
-      .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
-      .slice(0, excess)
-    if (candidates.length > 0) {
-      await Promise.allSettled(candidates.map((rt) => this.closeSession(rt.sessionId)))
+  private async evictOverflowIdleRuntimes(excludeSessionId: string, incomingInMemory = false): Promise<void> {
+    const toClose: CodexSessionRuntime[] = []
+    if (!incomingInMemory) {
+      // In-memory threads are exempt from ordinary runtime pressure.
+      const ordinary = Array.from(this.runtimes.values()).filter(rt => !rt.inMemoryThread)
+      const excess = ordinary.length - (this.maxRuntimes - 1)
+      if (excess > 0) {
+        toClose.push(
+          ...ordinary
+            .filter((rt) => rt.sessionId !== excludeSessionId && this.isRuntimeIdle(rt))
+            .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+            .slice(0, excess)
+        )
+      }
+    }
+    // Separate hard cap on inMemoryThread runtimes so orphaned threads cannot leak unboundedly.
+    const inMemory = Array.from(this.runtimes.values()).filter(rt => rt.inMemoryThread)
+    const inMemoryLimit = incomingInMemory ? this.maxInMemoryRuntimes - 1 : this.maxInMemoryRuntimes
+    const inMemoryExcess = inMemory.length - inMemoryLimit
+    if (inMemoryExcess > 0) {
+      toClose.push(
+        ...inMemory
+          .filter((rt) => rt.sessionId !== excludeSessionId && this.isRuntimeIdle(rt))
+          .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
+          .slice(0, inMemoryExcess)
+      )
+    }
+    if (toClose.length > 0) {
+      await Promise.allSettled(toClose.map((rt) => this.closeSession(rt.sessionId)))
     }
   }
 
@@ -1712,10 +1893,31 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return catalog
   }
 
+  private cachedUnpinnedEffort(rt: CodexSessionRuntime, model?: string | null): ReasoningEffort | null {
+    if (!this.cachedCatalog || this.catalogAccountKey !== rt.accountKey) return null
+    const id = model ?? rt.threadModel ?? this.cachedCatalog.defaultModelId
+    return defaultModelEffort(this.cachedCatalog.models.find(option => option.id === id))
+  }
+
   private async unpinnedEffort(rt: CodexSessionRuntime, model?: string | null): Promise<ReasoningEffort | null> {
     const catalog = await this.turnCatalog(rt)
     const id = model ?? rt.threadModel ?? catalog?.defaultModelId
     return defaultModelEffort(catalog?.models.find(option => option.id === id))
+  }
+
+  private async resolveTurnEffort(
+    rt: CodexSessionRuntime,
+    model: string | null | undefined,
+    requested: ReasoningEffort | null | undefined
+  ): Promise<ReasoningEffort | null> {
+    if (requested) return requested
+    const effectiveModel = model ?? rt.threadModel ?? null
+    // Once a thread has established an effective effort (including omitted/null when catalog
+    // was unavailable on Turn 1), keep it stable for that model to avoid mid-session KV busts.
+    if (rt.appliedEffort !== undefined && rt.appliedEffortModel === effectiveModel) {
+      return rt.appliedEffort
+    }
+    return this.unpinnedEffort(rt, model)
   }
 
   private resolveBinary(): string {
@@ -2146,8 +2348,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
     rt.lastUsedAt = Date.now()
     // Session settings can change while an employee is waiting for a native approval.
     if (patch.permissionMode && !rt.employeeLocalOnly) rt.permissionMode = patch.permissionMode
-    if (patch.modelId !== undefined) rt.modelId = patch.modelId
-    if (patch.reasoningEffort !== undefined) rt.reasoningEffort = patch.reasoningEffort
+    if (patch.modelId !== undefined) {
+      if (patch.modelId === null && rt.modelId !== null) rt.modelUnpinnedPending = true
+      else if (patch.modelId !== null) rt.modelUnpinnedPending = false
+      rt.modelId = patch.modelId
+    }
+    if (patch.reasoningEffort !== undefined) {
+      if (patch.reasoningEffort !== rt.reasoningEffort && patch.reasoningEffort === null) {
+        rt.appliedEffort = undefined
+        rt.appliedEffortModel = undefined
+      }
+      rt.reasoningEffort = patch.reasoningEffort
+    }
     if (patch.serviceTier) rt.serviceTier = patch.serviceTier
   }
 
@@ -2333,7 +2545,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       timer.unref?.()
 
       const effectiveModel = params.modelId ?? rt.modelId ?? undefined
-      const effort = params.reasoningEffort ?? await this.unpinnedEffort(rt, effectiveModel)
+      const effort = await this.resolveTurnEffort(rt, effectiveModel, params.reasoningEffort)
       if (interrupted) await turnDone
       if (!authorized(rt)) throw uiException('resend')
       const effectiveTier = params.serviceTier ?? rt.serviceTier
@@ -2404,6 +2616,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     params: Pick<AgentSendTurnParams, 'messageId' | 'callbacks' | 'declineAllApprovals' | 'suppressCommentaryText'>
   ) {
     if (rt.activeTurn) throw uiException('turnInProgress')
+    if (rt.settledTurns?.threadId !== threadId) rt.settledTurns = { threadId, ids: new Set() }
     let resolveTurn!: () => void
     let rejectTurn!: (err: Error) => void
     const turnDone = new Promise<void>((resolve, reject) => {
@@ -2482,7 +2695,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // installation is also used when deciding whether to reuse a warm process.
     await this.waitForCodexInstall?.(params.signal)
     if (params.signal?.aborted) {
-      params.callbacks.onEvent({ type: 'turn_completed', sessionId: params.sessionId, messageId: params.messageId })
+      params.callbacks.onEvent({ type: 'turn_completed', stopped: true, sessionId: params.sessionId, messageId: params.messageId })
       return
     }
     // Codex independently advertises .agents/skills in the current project, even
@@ -2503,9 +2716,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
       rt.onEvent = params.callbacks.onEvent
     }
     // Update live per-turn preferences with zero process respawn
+    const prevModelId = rt.modelId
+    const unpinningModel =
+      !params.preserveWarmSessionMode &&
+      params.modelId === null &&
+      (prevModelId !== null || Boolean(rt.modelUnpinnedPending))
     if (!params.preserveWarmSessionMode) {
       rt.permissionMode = params.permissionMode
       rt.modelId = params.modelId
+      rt.modelUnpinnedPending = false
+      if (params.reasoningEffort !== rt.reasoningEffort && params.reasoningEffort === null) {
+        rt.appliedEffort = undefined
+        rt.appliedEffortModel = undefined
+      }
       rt.reasoningEffort = params.reasoningEffort
       rt.serviceTier = params.serviceTier
     }
@@ -2521,6 +2744,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
       try {
         await rt.client.request('skills/extraRoots/set', { extraRoots }, 2_000)
         rt.libraryRoots = rootsKey
+        if (rt.processLease && rt.processLease.rootsKey !== rootsKey) {
+          if (this.processLeases.get(rt.processLease.key) === rt.processLease) {
+            this.processLeases.delete(rt.processLease.key)
+          }
+          rt.processLease.rootsKey = rootsKey
+        }
       } catch (error) {
         if (!isCodexMethodRefusal(error)) throw error
         rt.libraryRootsUnsupported = true
@@ -2538,6 +2767,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!this.ownsRuntime(rt, params.cwd)) throw uiException('resend')
     const continuation = rt.threadId && rt.lastCompletedTurnId && !params.resetThread && !params.externalThreadId
       ? threadContinuation(params) : undefined
+    if (
+      !params.reasoningEffort &&
+      params.externalThreadId &&
+      !rt.threadId &&
+      rt.appliedEffort === undefined &&
+      (!this.cachedCatalog || this.catalogAccountKey !== rt.accountKey)
+    ) {
+      await this.turnCatalog(rt)
+      if (!this.ownsRuntime(rt, params.cwd)) throw uiException('resend')
+    }
     const threadId = await this.ensureThread(rt, params)
     if (params.employeeLocalOnly) {
       // Codex still lists disabled servers. Check the effective thread before every turn.
@@ -2554,10 +2793,26 @@ export class CodexAppServerAdapter implements AgentAdapter {
         cursor = servers.nextCursor
       } while (cursor)
     }
-    const reasoningEffort = params.reasoningEffort ?? await this.unpinnedEffort(rt, params.modelId)
+    let effectiveModelId = params.modelId
+    if (unpinningModel) {
+      const defaultModel = (await this.turnCatalog(rt))?.defaultModelId ?? null
+      if (!this.ownsRuntime(rt, params.cwd)) throw uiException('resend')
+      if (defaultModel && defaultModel !== rt.threadModel) {
+        effectiveModelId = defaultModel
+      }
+    }
+    const reasoningEffort =
+      params.preserveWarmSessionMode && !params.reasoningEffort && rt.appliedEffort !== undefined
+        ? rt.appliedEffort
+        : await this.resolveTurnEffort(rt, effectiveModelId, params.reasoningEffort)
     if (!this.ownsRuntime(rt, params.cwd)) throw uiException('resend')
     const nativePaths = rt.libraryRoots ? new Set(library.map(s => s.path)) : undefined
-    return this.sendTurnOnThread(rt, { ...params, text: continuation?.update ?? params.text, reasoningEffort }, threadId, nativePaths)
+    return this.sendTurnOnThread(
+      rt,
+      { ...params, modelId: effectiveModelId, text: continuation?.update ?? params.text, reasoningEffort },
+      threadId,
+      nativePaths
+    )
   }
 
   private async sendTurnOnThread(
@@ -2585,7 +2840,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       })
     }
     if (params.signal?.aborted) {
-      params.callbacks.onEvent({ type: 'turn_completed', sessionId: params.sessionId, messageId: params.messageId })
+      params.callbacks.onEvent({ type: 'turn_completed', stopped: true, sessionId: params.sessionId, messageId: params.messageId })
       return
     }
 
@@ -2594,6 +2849,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     activeTurn.knowledgeExtractionOnly = Boolean(params.knowledgeExtractionOnly)
     rt.activeTurn = activeTurn
 
+    const recordAppliedEffort = () => {
+      if (params.preserveWarmSessionMode && rt.appliedEffort !== undefined) return
+      if (!params.preserveWarmSessionMode && params.modelId) {
+        rt.threadModel = params.modelId
+      }
+      rt.appliedEffort = params.reasoningEffort ?? null
+      rt.appliedEffortModel = params.modelId ?? rt.threadModel ?? null
+    }
     try {
       const trimmedText = params.text.trim()
       if (goalRequest) {
@@ -2603,6 +2866,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           threadId, origin: 'user', status: 'active',
           ...(params.goalObjective ? { objective: params.goalObjective } : {})
         })
+        recordAppliedEffort()
         if (rt.activeTurn === activeTurn && !activeTurn.goalNotified) this.publishGoal(rt, result.goal)
         await turnDone
         return
@@ -2629,6 +2893,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           },
           60_000
         )) as { turn?: { id?: string } } | null
+        recordAppliedEffort()
 
         if (rt.activeTurn && !rt.activeTurn.turnId) {
           const turnId = reviewRes?.turn?.id ?? randomUUID()
@@ -2659,7 +2924,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // A resumed thread may retain a previous list even after its last skill has been removed.
       const selected = selectedSkillGuide(params)
       if (selected) input.push({ type: 'text', text: selected })
-      const catalog = params.librarySkills && (params.librarySkills.length || rt.libraryCatalog || params.externalThreadId)
+      const catalog = params.librarySkills && (params.librarySkills.length || rt.libraryCatalog)
         ? libraryGuide(params.librarySkills, nativePaths) : undefined
       if (catalog && (catalog !== rt.libraryCatalog || params.reinjectSystemContext)) {
         input.push({ type: 'text', text: catalog })
@@ -2740,7 +3005,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
         })
       }
 
-      rt.libraryCatalog = catalog
+      recordAppliedEffort()
+      if (params.librarySkills) rt.libraryCatalog = params.librarySkills.length ? catalog : undefined
       if (activeTurn.stopOnStart && rt.activeTurn === activeTurn && activeTurn.turnId) await this.abortTurn(params.sessionId)
       await turnDone
     } catch (err) {
@@ -2754,11 +3020,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
           type: 'turn_failed',
           sessionId: params.sessionId,
           messageId: params.messageId,
+          ...(activeTurn.compacted ? { compacted: true } : {}),
           ...failure
         })
       }
     } finally {
-      rt.usageTotal = activeTurn.usageEnd ?? null
+      if (activeTurn.usageEnd) rt.usageTotal = activeTurn.usageEnd
       const report = params.onUsage
       if (report) {
         const model = params.modelId ?? rt.threadModel
@@ -2844,6 +3111,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     rt.activeTurn = null
     turn.callbacks.onEvent({ type: 'turn_completed', stopped, sessionId: rt.sessionId, messageId: turn.messageId,
       completedTextId: turn.completedTextId,
+      ...(turn.finalAnswerId && { finalAnswerId: turn.finalAnswerId }),
+      ...(turn.compacted && { compacted: true }),
       turnId: turn.turnId ?? undefined, durationMs: Math.max(0, Date.now() - turn.startedAtMs) })
     turn.resolveTurn()
     void this.reconcileSubagentsAfterParentTurn(rt).catch(() => undefined)
@@ -3296,6 +3565,182 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return { ok: true }
   }
 
+  private handleRuntimeProcessExit(
+    rt: CodexSessionRuntime,
+    info: { code: number | null; stderr: string }
+  ): void {
+    const { code, stderr } = info
+    if (this.runtimes.get(rt.sessionId) === rt) {
+      this.runtimes.delete(rt.sessionId)
+      if (this.runtimes.size === 0) {
+        this.stopIdleSweepTimer()
+      }
+    }
+    for (const [approvalId, pending] of Array.from(rt.pendingApprovals.entries())) {
+      rt.pendingApprovals.delete(approvalId)
+      pending.dismissSilently()
+      try {
+        this.emitEvent(rt, {
+          type: 'approval_resolved',
+          sessionId: rt.sessionId,
+          ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
+          approvalId,
+          status: 'denied',
+          chosenOption: 'cancel'
+        })
+      } catch {
+        // ignore callback errors during exit cleanup
+      }
+    }
+    for (const [questionId, pending] of Array.from(rt.pendingQuestions.entries())) {
+      rt.pendingQuestions.delete(questionId)
+      pending.dismissSilently()
+      try {
+        this.emitEvent(rt, {
+          type: 'ask_question_resolved',
+          sessionId: rt.sessionId,
+          ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
+          questionId,
+          status: 'cancelled'
+        })
+      } catch {
+        // ignore callback errors during exit cleanup
+      }
+    }
+    for (const child of Array.from(rt.subagentThreads?.values() ?? [])) {
+      if (!isSubagentActive(child)) continue
+      this.endChildTurn(rt, child)
+      child.stopOnStart = false
+      child.closed = true
+      child.unsubscribed = true
+      child.subscribedViaResume = false
+      child.status = code === 0 ? 'interrupted' : 'errored'
+      try {
+        this.emitEvent(rt, {
+          type: 'subagent_updated',
+          sessionId: rt.sessionId,
+          messageId: child.messageId,
+          agent: {
+            id: child.id,
+            source: 'native',
+            agentType: 'codex',
+            ...(child.parentSubagentId ? { parentSubagentId: child.parentSubagentId } : {}),
+            status: child.status,
+            updatedAt: new Date().toISOString()
+          }
+        })
+      } catch {
+        // ignore callback errors during exit cleanup
+      }
+    }
+    rt.subagentThreads?.clear()
+    if (rt.activeTurn) {
+      const turn = rt.activeTurn
+      if (rt.closing) {
+        this.finishTurn(rt, turn, true)
+        return
+      }
+      rt.activeTurn = null
+      const detail = stderr.trim().slice(-300)
+      // Keep provider stderr out of application notices.
+      turn.rejectTurn(detail
+        ? new Error(tMain('adapter.error.codexExitedWithDetail', { code: code ?? 'null', detail }))
+        : uiException('codexExited', code ?? 'null'))
+    }
+  }
+
+  private routeLeaseNotification(lease: CodexProcessLease, notif: JsonRpcNotification): void {
+    const p = (notif.params ?? {}) as Record<string, unknown>
+    if (notif.method === 'account/rateLimits/updated') {
+      if (this.rateLimitsListener && lease.accountKey === this.resolveAccountKey()) {
+        try {
+          this.rateLimitsListener(p)
+        } catch {
+          // Ignore quota listener errors so active turn streaming is unaffected
+        }
+      }
+      return
+    }
+    const sessions = Array.from(lease.sessions)
+    if (sessions.length === 0) return
+    if (sessions.length === 1 && !lease.everMultiplexed) {
+      this.handleNotification(sessions[0]!, notif)
+      return
+    }
+    if (notif.method === 'thread/started') {
+      const thread = p.thread && typeof p.thread === 'object' ? (p.thread as Record<string, unknown>) : null
+      const parentId = thread ? parseCodexThreadSpawnSource(thread)?.parentThreadId ?? null : null
+      if (!parentId) return
+      for (const rt of sessions) {
+        if (rt.activeTurn?.threadId === parentId || rt.threadId === parentId || rt.subagentThreads?.has(parentId)) {
+          this.handleNotification(rt, notif)
+          return
+        }
+      }
+      return
+    }
+    const notifThreadId = extractCodexPayloadThreadId(p)
+    if (notifThreadId) {
+      for (const rt of sessions) {
+        if (
+          rt.activeTurn?.threadId === notifThreadId ||
+          rt.threadId === notifThreadId ||
+          rt.subagentThreads?.has(notifThreadId)
+        ) {
+          this.handleNotification(rt, notif)
+          return
+        }
+      }
+      return
+    }
+    if (notif.method === 'serverRequest/resolved' && p.requestId !== undefined && p.requestId !== null) {
+      for (const rt of sessions) {
+        const hasPending =
+          Array.from(rt.pendingApprovals.values()).some(item => item.rpcRequestId === p.requestId) ||
+          Array.from(rt.pendingQuestions.values()).some(item => item.rpcRequestId === p.requestId)
+        if (hasPending) {
+          this.handleNotification(rt, notif)
+          return
+        }
+      }
+      return
+    }
+    const turnId = typeof p.turnId === 'string' && p.turnId ? p.turnId : null
+    if (turnId) {
+      for (const rt of sessions) {
+        if (rt.activeTurn?.turnId === turnId) {
+          this.handleNotification(rt, notif)
+          return
+        }
+      }
+    }
+  }
+
+  private async routeLeaseServerRequest(
+    lease: CodexProcessLease,
+    req: JsonRpcServerRequest
+  ): Promise<unknown> {
+    const sessions = Array.from(lease.sessions)
+    if (sessions.length === 0) return { decision: 'decline' }
+    if (sessions.length === 1 && !lease.everMultiplexed) return this.handleServerRequest(sessions[0]!, req)
+    const p = (req.params ?? {}) as Record<string, unknown>
+    const reqThreadId = extractCodexPayloadThreadId(p)
+    if (reqThreadId) {
+      const owner = sessions.find(
+        rt =>
+          rt.activeTurn?.threadId === reqThreadId ||
+          rt.threadId === reqThreadId ||
+          rt.subagentThreads?.has(reqThreadId)
+      )
+      if (owner) return this.handleServerRequest(owner, req)
+    }
+    if (req.method === 'item/permissions/requestApproval') return { permissions: {} }
+    if (req.method === 'item/tool/call') return { success: false, errorMessage: 'Tool execution is disabled' }
+    if (req.method === 'item/tool/requestUserInput') return { answers: {} }
+    if (req.method === 'mcpServer/elicitation/request') return { action: 'decline' }
+    return { decision: 'decline' }
+  }
+
   public async closeSession(sessionId: string): Promise<void> {
     const rt = this.runtimes.get(sessionId)
     if (!rt) return
@@ -3306,7 +3751,29 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
     this.unsubscribeAllChildren(rt)
     this.cancelPendingPrompts(rt)
+    const lease = rt.processLease
+    if (lease) {
+      lease.sessions.delete(rt)
+      if (lease.sessions.size > 0) {
+        const turn = rt.activeTurn
+        if (turn) {
+          if (turn.turnId && (turn.threadId ?? rt.threadId) && lease.client.isAlive) {
+            void lease.client
+              .request('turn/interrupt', { threadId: turn.threadId ?? rt.threadId, turnId: turn.turnId }, 5_000)
+              .catch(() => undefined)
+          }
+          this.finishTurn(rt, turn, true)
+        }
+        return
+      }
+      if (this.processLeases.get(lease.key) === lease) {
+        this.processLeases.delete(lease.key)
+      }
+    }
     await rt.client.dispose()
+    if (rt.activeTurn) {
+      this.finishTurn(rt, rt.activeTurn, true)
+    }
   }
 
   public async closeIdleRuntimes(): Promise<void> {
@@ -3348,6 +3815,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
       })
     ])
+    const leftoverLeases = Array.from(this.processLeases.values())
+    this.processLeases.clear()
+    await Promise.allSettled(leftoverLeases.map((lease) => lease.client.dispose().catch(() => undefined)))
   }
 
   private async ensureRuntime(params: AgentSendTurnParams): Promise<CodexSessionRuntime> {
@@ -3373,20 +3843,44 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const desiredFp = JSON.stringify([grantFingerprint, params.additionalDirectories ?? [], params.writableAdditionalDirectories,
       Boolean(params.meetingImages), params.allowNativeMemories ?? false, continuation?.signature,
       params.libraryDisabledNames, params.libraryDisabledPaths])
+    const library = automaticSkills(params.librarySkills ?? [])
+    const rootsKey = library.length ? JSON.stringify(library.map(s => [s.path, s.revision])) : undefined
+    const processLeaseKey = JSON.stringify([
+      grantFingerprint,
+      params.cwd,
+      Boolean(params.employeeLocalOnly),
+      Boolean(params.meetingImages),
+      params.allowNativeMemories ?? false,
+      rootsKey ?? null
+    ])
     if (this.resolveAccountKey() !== accountKey || this.resolveExtraEnv().CODEX_HOME !== codexHomeDir) {
       throw uiException('resend')
     }
     const existing = this.runtimes.get(params.sessionId)
+    const leaseRootsCompatible =
+      !existing?.processLease ||
+      existing.processLease.sessions.size <= 1 ||
+      existing.processLease.rootsKey === rootsKey
+    const detachLeaseIfRootsChanged = (rt: CodexSessionRuntime) => {
+      if (rt.processLease && rt.processLease.rootsKey !== rootsKey) {
+        if (this.processLeases.get(rt.processLease.key) === rt.processLease) {
+          this.processLeases.delete(rt.processLease.key)
+        }
+        rt.processLease.rootsKey = rootsKey
+      }
+    }
     // Reuse a warm extraction process only with the same account, mounts and MCP grants.
     if (
       params.preserveWarmSessionMode &&
       existing && existing.runtimeFingerprint === desiredFp &&
+      leaseRootsCompatible &&
       !existing.employeeLocalOnly && !params.employeeLocalOnly &&
       existing.client.isAlive &&
       existing.cwd === params.cwd &&
       existing.threadId &&
       (!params.externalThreadId || existing.threadId === params.externalThreadId)
     ) {
+      detachLeaseIfRootsChanged(existing)
       existing.hasKnowledgeMcp = existing.hasKnowledgeMcp || Boolean(params.knowledgeMcp || params.mcpEnv)
       existing.hasIIParkMcp = existing.hasIIParkMcp || Boolean(params.mcpEnv)
       existing.hasBrowserMcp = existing.hasBrowserMcp || Boolean(params.browserMcp)
@@ -3403,8 +3897,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       existing.cwd === params.cwd &&
       existing.employeeLocalOnly === Boolean(params.employeeLocalOnly) &&
       existing.allowNativeMemories === (params.allowNativeMemories ?? false) &&
-      existing.runtimeFingerprint === desiredFp
+      existing.runtimeFingerprint === desiredFp &&
+      leaseRootsCompatible
     ) {
+      detachLeaseIfRootsChanged(existing)
       existing.hasKnowledgeMcp = Boolean(params.knowledgeMcp || params.mcpEnv)
       existing.hasIIParkMcp = Boolean(params.mcpEnv)
       existing.hasBrowserMcp = Boolean(params.browserMcp)
@@ -3420,8 +3916,78 @@ export class CodexAppServerAdapter implements AgentAdapter {
       await this.closeSession(params.sessionId)
     }
 
-    if (continuation) params.signal?.throwIfAborted()
-    else await this.evictOverflowIdleRuntimes(params.sessionId)
+    const inMemoryThread = Boolean(continuation)
+    if (inMemoryThread) params.signal?.throwIfAborted()
+    await this.evictOverflowIdleRuntimes(params.sessionId, inMemoryThread)
+
+    // Multiplex sessions with identical account/CODEX_HOME/env/MCP/cwd/isolation onto a
+    // shared codex app-server lease (ORCA_CODEX_SHARED_LEASE-style), isolating all notifications
+    // and server requests strictly by threadId.
+    const existingLease = this.processLeases.get(processLeaseKey)
+    if (
+      existingLease &&
+      existingLease.client.isAlive &&
+      existingLease.sessions.size < Math.max(this.maxRuntimes, this.maxInMemoryRuntimes)
+    ) {
+      params.signal?.throwIfAborted()
+      if (this.resolveAccountKey() !== accountKey || this.resolveExtraEnv().CODEX_HOME !== codexHomeDir) {
+        throw uiException('resend')
+      }
+      const rt: CodexSessionRuntime = {
+        sessionId: params.sessionId,
+        processLease: existingLease,
+        inMemoryThread,
+        client: existingLease.client,
+        codexHomeDir,
+        threadId: null,
+        threadModel: null,
+        cwd: params.cwd,
+        permissionMode: params.permissionMode,
+        modelId: params.modelId,
+        reasoningEffort: params.reasoningEffort,
+        serviceTier: params.serviceTier,
+        runtimeFingerprint: desiredFp,
+        grantFingerprint,
+        employeeLocalOnly: Boolean(params.employeeLocalOnly),
+        allowNativeMemories: params.allowNativeMemories ?? false,
+        hasKnowledgeMcp: Boolean(params.knowledgeMcp || params.mcpEnv),
+        hasIIParkMcp: Boolean(params.mcpEnv),
+        hasBrowserMcp: Boolean(params.browserMcp),
+        hasComputerMcp: Boolean(params.computerMcp),
+        hasWorkbenchMcp: Boolean(params.workbenchMcp),
+        hasSubagentMcp: Boolean(params.subagentMcp),
+        officeChat: Boolean(params.subagentMcp?.officeChat),
+        accountKey,
+        envFingerprint: desiredEnvFp,
+        lastUsedAt: Date.now(),
+        initializing: true,
+        onEvent:
+          !params.knowledgeExtractionOnly && !params.declineAllApprovals
+            ? params.callbacks.onEvent
+            : undefined,
+        activeTurn: null,
+        pendingApprovals: new Map(),
+        pendingQuestions: new Map(),
+        deniedForkThreadIds: new Set(),
+        subagentThreads: new Map()
+      }
+      existingLease.sessions.add(rt)
+      if (existingLease.sessions.size > 1) {
+        existingLease.everMultiplexed = true
+      }
+      this.runtimes.set(params.sessionId, rt)
+      this.ensureIdleSweepTimer()
+      try {
+        await existingLease.initPromise
+        params.signal?.throwIfAborted()
+        rt.initializing = false
+        rt.lastUsedAt = Date.now()
+        return rt
+      } catch (err) {
+        if (this.runtimes.get(params.sessionId) === rt) await this.closeSession(params.sessionId)
+        throw err
+      }
+    }
 
 
     const args = appServerArgs(codexHomeDir, params.allowNativeMemories)
@@ -3568,7 +4134,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
 
     params.signal?.throwIfAborted()
-    let rtRef: CodexSessionRuntime | null = null
+    let leaseRef: CodexProcessLease | null = null
     if (this.resolveAccountKey() !== accountKey || this.resolveExtraEnv().CODEX_HOME !== codexHomeDir) {
       throw uiException('resend')
     }
@@ -3578,97 +4144,43 @@ export class CodexAppServerAdapter implements AgentAdapter {
       cwd: params.cwd,
       env: childEnvironment(env, 'codex', true),
       onNotification: (notif) => {
-        if (rtRef) this.handleNotification(rtRef, notif)
+        if (leaseRef) this.routeLeaseNotification(leaseRef, notif)
       },
       onRequest: async (req) => {
-        if (!rtRef) return { decision: 'decline' }
-        return this.handleServerRequest(rtRef, req)
+        if (!leaseRef) return { decision: 'decline' }
+        return this.routeLeaseServerRequest(leaseRef, req)
       },
-      onExit: ({ code, stderr }) => {
-        if (!rtRef) return
-        if (this.runtimes.get(params.sessionId) === rtRef) {
-          this.runtimes.delete(params.sessionId)
-          if (this.runtimes.size === 0) {
-            this.stopIdleSweepTimer()
-          }
+      onExit: (info) => {
+        if (!leaseRef) return
+        if (this.processLeases.get(leaseRef.key) === leaseRef) {
+          this.processLeases.delete(leaseRef.key)
         }
-        for (const [approvalId, pending] of Array.from(rtRef.pendingApprovals.entries())) {
-          rtRef.pendingApprovals.delete(approvalId)
-          pending.dismissSilently()
-          try {
-            this.emitEvent(rtRef, {
-              type: 'approval_resolved',
-              sessionId: rtRef.sessionId,
-              ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
-              approvalId,
-              status: 'denied',
-              chosenOption: 'cancel'
-            })
-          } catch {
-            // ignore callback errors during exit cleanup
-          }
-        }
-        for (const [questionId, pending] of Array.from(rtRef.pendingQuestions.entries())) {
-          rtRef.pendingQuestions.delete(questionId)
-          pending.dismissSilently()
-          try {
-            this.emitEvent(rtRef, {
-              type: 'ask_question_resolved',
-              sessionId: rtRef.sessionId,
-              ...(pending.subagentId ? { subagentId: pending.subagentId } : {}),
-              questionId,
-              status: 'cancelled'
-            })
-          } catch {
-            // ignore callback errors during exit cleanup
-          }
-        }
-        for (const child of Array.from(rtRef.subagentThreads?.values() ?? [])) {
-          if (!isSubagentActive(child)) continue
-          this.endChildTurn(rtRef, child)
-          child.stopOnStart = false
-          child.closed = true
-          child.unsubscribed = true
-          child.subscribedViaResume = false
-          child.status = code === 0 ? 'interrupted' : 'errored'
-          try {
-            this.emitEvent(rtRef, {
-              type: 'subagent_updated',
-              sessionId: rtRef.sessionId,
-              messageId: child.messageId,
-              agent: {
-                id: child.id,
-                source: 'native',
-                agentType: 'codex',
-                ...(child.parentSubagentId ? { parentSubagentId: child.parentSubagentId } : {}),
-                status: child.status,
-                updatedAt: new Date().toISOString()
-              }
-            })
-          } catch {
-            // ignore callback errors during exit cleanup
-          }
-        }
-        rtRef.subagentThreads?.clear()
-        if (rtRef.activeTurn) {
-          const turn = rtRef.activeTurn
-          if (rtRef.closing) {
-            this.finishTurn(rtRef, turn, true)
-            return
-          }
-          rtRef.activeTurn = null
-          const detail = stderr.trim().slice(-300)
-          // Keep provider stderr out of application notices.
-          turn.rejectTurn(detail
-            ? new Error(tMain('adapter.error.codexExitedWithDetail', { code: code ?? 'null', detail }))
-            : uiException('codexExited', code ?? 'null'))
+        const attached = Array.from(leaseRef.sessions)
+        leaseRef.sessions.clear()
+        for (const rt of attached) {
+          this.handleRuntimeProcessExit(rt, info)
         }
       }
     })
 
+    const initPromise = initializeCodexAppServerConnection(client, 20_000)
+    initPromise.catch(() => undefined)
+    const lease: CodexProcessLease = {
+      key: processLeaseKey,
+      client,
+      initPromise,
+      rootsKey,
+      accountKey,
+      sessions: new Set(),
+      everMultiplexed: false
+    }
+    leaseRef = lease
+    this.processLeases.set(processLeaseKey, lease)
+
     const rt: CodexSessionRuntime = {
       sessionId: params.sessionId,
-      inMemoryThread: Boolean(continuation),
+      processLease: lease,
+      inMemoryThread,
       client,
       codexHomeDir,
       threadId: null,
@@ -3703,17 +4215,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
       deniedForkThreadIds: new Set(),
       subagentThreads: new Map()
     }
-    rtRef = rt
+    lease.sessions.add(rt)
     this.runtimes.set(params.sessionId, rt)
     this.ensureIdleSweepTimer()
 
     try {
-      await initializeCodexAppServerConnection(client, 20_000)
+      await initPromise
       rt.initializing = false
       rt.lastUsedAt = Date.now()
       return rt
     } catch (err) {
       // A cancelled session may already have been reopened on another client.
+      if (this.processLeases.get(processLeaseKey) === lease) {
+        this.processLeases.delete(processLeaseKey)
+      }
       if (this.runtimes.get(params.sessionId) === rt) await this.closeSession(params.sessionId)
       throw err
     }
@@ -3727,11 +4242,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.unsubscribeAllChildren(rt)
       rt.threadId = null
       rt.threadModel = null
+      rt.appliedEffort = undefined
+      rt.appliedEffortModel = undefined
     } else if (params.externalThreadId && rt.threadId && rt.threadId !== params.externalThreadId) {
       // Switching to a different cached thread on the same warm runtime (e.g. utility LRU switch)
       this.unsubscribeAllChildren(rt)
       rt.threadId = null
       rt.threadModel = null
+      rt.appliedEffort = undefined
+      rt.appliedEffortModel = undefined
     }
     if (rt.threadId) return rt.threadId
     rt.libraryCatalog = undefined
@@ -3797,7 +4316,25 @@ export class CodexAppServerAdapter implements AgentAdapter {
       configObj['shell_environment_policy.set.IIPARK_WORKBENCH_TOKEN'] = params.workbenchMcp.token
     }
     // Intentionally omit IIPARK_SUBAGENT_TOKEN from shell_environment_policy so shell commands cannot spoof iipark_subagent MCP calls.
-    const config = Object.keys(configObj).length > 0 ? configObj : undefined
+    const initialEffort =
+      params.reasoningEffort ??
+      (rt.appliedEffort !== undefined
+        ? rt.appliedEffort
+        : (rt.reasoningEffort ?? this.cachedUnpinnedEffort(rt, params.modelId)))
+    // On cold thread/resume with unpinned reasoningEffort (null), omit config.model_reasoning_effort
+    // so Codex preserves and reports its own persisted rollout effort (falling back to catalog default
+    // only when resumed.reasoningEffort is null).
+    const resumeConfigObj: Record<string, unknown> = { ...configObj }
+    if (params.reasoningEffort) {
+      resumeConfigObj.model_reasoning_effort = params.reasoningEffort
+    }
+    const resumeConfig = Object.keys(resumeConfigObj).length > 0 ? resumeConfigObj : undefined
+
+    const startConfigObj: Record<string, unknown> = { ...configObj }
+    if (initialEffort) {
+      startConfigObj.model_reasoning_effort = initialEffort
+    }
+    const config = Object.keys(startConfigObj).length > 0 ? startConfigObj : undefined
     // runtimeWorkspaceRoots replaces the entire list; an explicitly cleared
     // list must also drop roots retained by an earlier thread/resume.
     const roots = params.additionalDirectories
@@ -3817,17 +4354,26 @@ export class CodexAppServerAdapter implements AgentAdapter {
             approvalPolicy,
             sandbox,
             excludeTurns: true,
-            // Resumed employee threads must follow the current coordinator instructions.
-            ...((params.subagentMcp?.officeChat || params.meetingImages || params.officeTurnTools) && developerInstructions ? { developerInstructions } : {}),
+            // Preserve persisted Turn-1 developerInstructions on thread/resume to protect KV prefix cache;
+            // SOUL/MEMORY and secretaryNotes updates are delivered as turn deltas.
             ...(params.modelId ? { model: params.modelId } : {}),
-            ...(config ? { config } : {})
+            ...(resumeConfig ? { config: resumeConfig } : {})
           },
           20_000
-        )) as { thread?: { id?: string }; model?: string } | null
+        )) as { thread?: { id?: string }; model?: string; reasoningEffort?: string | null } | null
         const id = resumed?.thread?.id || params.externalThreadId
         rt.threadId = id
         if (typeof resumed?.model === 'string' && resumed.model.trim()) {
           rt.threadModel = resumed.model.trim()
+        }
+        const resumedEffort =
+          typeof resumed?.reasoningEffort === 'string' && VALID_EFFORTS.has(resumed.reasoningEffort as ReasoningEffort)
+            ? (resumed.reasoningEffort as ReasoningEffort)
+            : null
+        const lockedEffort = params.reasoningEffort ?? resumedEffort ?? initialEffort
+        if (lockedEffort) {
+          rt.appliedEffort = lockedEffort
+          rt.appliedEffortModel = params.modelId ?? rt.threadModel ?? null
         }
         params.callbacks.onExternalThreadId(id)
         return id
@@ -3842,6 +4388,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
     }
 
+    const isolated = isolatedSession(params) || params.namingOnly
     const started = (await rt.client.request(
       'thread/start',
       {
@@ -3854,13 +4401,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
           dynamicTools: params.officeTurnTools.map(({ name, description, inputSchema }) =>
             ({ type: 'function', name, description, inputSchema, deferLoading: false }))
         } : {}),
-        ...(isolatedSession(params) ? {
+        ...(isolated ? {
           // Strict dynamic-only mode removes the native image tool as well.
           ephemeral: true, isolatedDynamicTools: !params.meetingImages,
           environments: [], selectedCapabilityRoots: [],
-          baseInstructions: params.officeTurnTools
-            ? 'Use only the supplied meeting context and meeting actions. Write public speech naturally.' +
-              (params.meetingImages ? ' Native image generation is allowed.' : '')
+          baseInstructions: params.namingOnly ? 'Name this conversation.' : params.officeTurnTools
+            ? (params.meetingImages
+                ? 'Use only the supplied meeting context and meeting actions. Write public speech naturally. Native image generation is allowed.'
+                : 'Use only the supplied context and allowed turn tools.')
             : 'You are a text-only participant in IIPark. Use only the supplied context and return the requested JSON.'
         } : {}),
         ...(params.modelId ? { model: params.modelId } : {}),
@@ -3873,7 +4421,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     const id = started?.thread?.id
     if (!id) throw uiException('codexNoThreadId')
-    if (isolatedSession(params) && (!started.thread?.ephemeral || (!params.meetingImages && !started.isolatedDynamicTools))) {
+    if (isolated && (!started.thread?.ephemeral || (!params.meetingImages && !started.isolatedDynamicTools))) {
       throw uiException('codexIsolation')
     }
     rt.threadId = id
@@ -4625,6 +5173,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       this.emitEvent(rt, {
         type: 'tool_call_started', ...owner, blockId,
         name: tool.name, title: tool.title, kind: tool.kind, input: tool.input,
+        ...(tool.mcpServer ? { mcpServer: tool.mcpServer } : {}),
+        ...(tool.toolName ? { toolName: tool.toolName } : {}),
         ...(tool.titleNotice && { titleNotice: tool.titleNotice })
       })
     }
@@ -4663,6 +5213,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // The completed review may also have arrived as an ordinary streamed answer.
     // Attach the label to that same answer instead of printing the review twice.
     const existing = target.lastAnswer?.text.trim() === text ? target.lastAnswer.id : undefined
+    if (!('id' in target)) target.completedTextId = existing ?? id
     this.emitEvent(rt, {
       type: 'text_delta', sessionId: rt.sessionId, messageId: target.messageId, review: true,
       ...('id' in target ? { subagentId: target.id } : {}),
@@ -5182,13 +5733,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Usage & plan notifications can arrive right around turn boundaries
     if (notif.method === 'thread/tokenUsage/updated') {
       const tu = (p.tokenUsage ?? p) as Record<string, unknown>
-      if (turn && p.turnId && turn.turnId && p.turnId !== turn.turnId) return
-      const snapshot = readTokenUsage(tu.total)
+      const notifTurnId = typeof p.turnId === 'string' && p.turnId ? p.turnId : null
+      if (turn && notifTurnId) {
+        const settledIds = rt.settledTurns?.threadId === turn.threadId ? rt.settledTurns?.ids : undefined
+        if (notifTurnId === rt.lastCompletedTurnId || settledIds?.has(notifTurnId)) return
+        if (turn.turnId && notifTurnId !== turn.turnId) return
+      }
+      const snapshot = readTokenUsage(tu.total, { inputIncludesCached: true })
+      const lastUsage = readTokenUsage(tu.last, { inputIncludesCached: true })
       if (snapshot && turn) {
         // A resumed or forked thread can already have a long history. Its first
-        // update for this specific turn gives us a baseline of total minus last.
-        if (!turn.usageEnd && !turn.usageBaseline && turn.turnId && p.turnId === turn.turnId) {
-          turn.usageBaseline = usageDelta(snapshot, readTokenUsage(tu.last))
+        // update for this specific turn gives us a baseline of total minus last,
+        // even when it arrives before turn/start returns turnId.
+        if (!turn.usageEnd && !turn.usageBaseline && (!turn.turnId || !notifTurnId || notifTurnId === turn.turnId)) {
+          if (lastUsage) {
+            turn.usageBaseline = usageDelta(snapshot, lastUsage)
+          }
         }
         turn.usageEnd = snapshot
       } else if (snapshot && notifThreadId && notifThreadId === rt.threadId) {
@@ -5216,12 +5776,32 @@ export class CodexAppServerAdapter implements AgentAdapter {
       })
       if (usedTokens > 0 && turn) {
         const effectiveWindow = resolvedContextWindow ?? 0
+        const cacheHitRate =
+          computeCacheHitRate(
+            snapshot
+              ? {
+                  inputTokens: snapshot.inputTokens,
+                  cachedTokens: snapshot.cachedTokens,
+                  inputIncludesCached: true
+                }
+              : {
+                  inputTokens: lastInput,
+                  cachedTokens: lastCached,
+                  inputIncludesCached: true
+                },
+            { inputIncludesCached: true }
+          ) ?? undefined
         const usage: SessionUsage = {
           usedTokens,
           contextWindow: effectiveWindow,
           inputTokens: lastInput ?? undefined,
           outputTokens: typeof last?.outputTokens === 'number' ? last.outputTokens : undefined,
           cachedTokens: lastCached ?? undefined,
+          inputIncludesCached: true,
+          ...(typeof snapshot?.inputTokens === 'number' ? { cumulativeInputTokens: snapshot.inputTokens } : {}),
+          ...(typeof snapshot?.cachedTokens === 'number' ? { cumulativeCachedTokens: snapshot.cachedTokens } : {}),
+          ...(typeof snapshot?.outputTokens === 'number' ? { cumulativeOutputTokens: snapshot.outputTokens } : {}),
+          ...(cacheHitRate !== undefined ? { cacheHitRate } : {}),
           percent:
             effectiveWindow > 0
               ? Math.min(100, Math.max(0, Math.round((usedTokens / effectiveWindow) * 100)))
@@ -5236,8 +5816,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return
     }
 
+    if (!turn) return
+
+    // A warm thread can replay a settled turn before the next turn/started.
+    // Check ownership before changing blocks, closing thinking or settling a request.
+    const lifecycle = notif.method === 'turn/started' || notif.method === 'turn/completed'
+    const nativeId = lifecycle ? (p.turn as { id?: string } | undefined)?.id ?? p.turnId : p.turnId
+    const settled = rt.settledTurns?.threadId === turn.threadId ? rt.settledTurns?.ids : undefined
+    if (lifecycle || notif.method.startsWith('item/') || notif.method === 'turn/plan/updated') {
+      if (typeof nativeId === 'string' && nativeId) {
+        if (nativeId === rt.lastCompletedTurnId || settled?.has(nativeId)) return
+        if (turn.turnId && nativeId !== turn.turnId &&
+            !(turn.waitingForGoalTurn && notif.method === 'turn/started')) return
+      }
+    }
+
     if (notif.method === 'turn/plan/updated') {
-      if (!turn) return
       const rawPlan = Array.isArray(p.plan) ? (p.plan as Array<Record<string, unknown>>) : []
       const planSteps: PlanStep[] = rawPlan
         .filter((s) => typeof s.step === 'string' && s.step.trim())
@@ -5265,12 +5859,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return
     }
 
-    if (!turn) return
-
     if (notif.method === 'item/started' || notif.method === 'item/completed') {
       const image = p.item as CodexImageItem | undefined
       if ((image?.type === 'imageGeneration' || image?.type === 'imageView') && image.id) {
-        if (turn.turnId && p.turnId && p.turnId !== turn.turnId) return
         this.handleImageItem(rt, turn, image, notif.method === 'item/started')
         return
       }
@@ -5295,13 +5886,21 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
         return
       }
-      if (turn.compaction && item?.type === 'contextCompaction' && typeof p.turnId === 'string') {
-        turn.turnId ??= p.turnId
-        if (p.turnId === turn.turnId && notif.method === 'item/completed') turn.compaction.completed = true
+      if (item?.type === 'contextCompaction') {
+        if (turn.compaction && typeof p.turnId === 'string') {
+          turn.turnId ??= p.turnId
+          if (p.turnId === turn.turnId && notif.method === 'item/completed') {
+            turn.compaction.completed = true
+            turn.compacted = true
+          }
+          return
+        }
+        if (!turn.turnId || !p.turnId || p.turnId === turn.turnId) {
+          turn.compacted = true
+        }
         return
       }
       if (item?.type === 'collabAgentToolCall' || item?.type === 'subAgentActivity') {
-        if (turn.turnId && p.turnId && p.turnId !== turn.turnId) return
         const trackTurn = this.canTrackSubagents(rt)
         if (trackTurn) {
           this.handleCollabOrSubagentActivityItem(
@@ -5323,9 +5922,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
       case 'turn/started': {
         const turnObj = p.turn as { id?: string } | undefined
         if (turnObj?.id && (!turn.turnId || turn.waitingForGoalTurn)) {
+          // The first plan or answer can precede turn/started. Only a continuation
+          // reuses this request's message across different native turns.
+          if (turn.turnId) {
+            turn.completedTextId = undefined
+            turn.finalAnswerId = undefined
+            turn.lastAnswer = undefined
+          }
           turn.waitingForGoalTurn = false
           turn.turnId = turnObj.id
-          turn.completedTextId = undefined
           if (turn.stopOnStart) {
             turn.stopOnStart = false
             void this.abortTurn(rt.sessionId).catch(err => {
@@ -5466,7 +6071,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // Its text is a Markdown copy of the same questions.
           if (itemType === 'agentMessage' && item.delivery === 'async' &&
               Array.isArray(item.questions) && item.questions.length && !turn.declineAllApprovals) {
-            if (turn.turnId && p.turnId && p.turnId !== turn.turnId) return
             const questions = item.questions as { title: string; options: string[] | null }[]
             questions.forEach((q, index) => {
               const questionId = JSON.stringify(['request_user_input_async', itemId, index])
@@ -5489,9 +6093,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           if (text && !commentary && itemType === 'agentMessage') turn.lastAnswer = { id: itemId, text }
           // A streamed item may finish without another delta. Preserve the completion
           // separately, including a delivered plan but never a progress update.
-          if (text.trim() && !commentary && (!itemPhase || itemPhase === 'final_answer') &&
-              item.delivery !== 'async' && (!p.turnId || !turn.turnId || p.turnId === turn.turnId)) {
+          if (text.trim() && !commentary && (!itemPhase || itemPhase === 'final_answer') && item.delivery !== 'async') {
             turn.completedTextId = itemId
+            if (itemPhase === 'final_answer') turn.finalAnswerId = itemId
           }
           const delta = turn.emittedTextItems.has(itemId) ? '' : text
           if (delta || resources?.length) {
@@ -5512,15 +6116,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
         return
       }
       case 'turn/completed': {
+        const turnObj = (p.turn ?? {}) as { id?: string; status?: string; error?: unknown }
+        const finished = turn
+        if (finished.compaction && (!finished.turnId || turnObj.id !== finished.turnId)) return
+        // Even a very short turn can complete before its start notification.
+        const completedId = finished.turnId ?? nativeId
+        if (typeof completedId === 'string' && completedId) settled?.add(completedId)
         this.closeActiveThinking(rt)
         rt.lastUsedAt = Date.now()
-        const turnObj = (p.turn ?? {}) as { id?: string; status?: string; error?: unknown }
-        const finished = rt.activeTurn
-        if (!finished || (finished.turnId && turnObj.id && finished.turnId !== turnObj.id)) return
-        if (finished.compaction && (!finished.turnId || turnObj.id !== finished.turnId)) return
         const status = String(turnObj.status ?? 'completed').toLowerCase()
         if (finished.goalActive && status === 'completed') {
           // Native continuation belongs to this request until the goal changes state.
+          if (typeof completedId === 'string') finished.turnId = completedId
           finished.waitingForGoalTurn = true
           if (finished.currentDiff) finished.previousDiff = (finished.previousDiff ?? '') + finished.currentDiff + '\n'
           finished.currentDiff = undefined
@@ -5535,6 +6142,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             sessionId: rt.sessionId,
             turnId: turnObj.id ?? finished.turnId ?? undefined,
             messageId: finished.messageId,
+            ...(finished.compacted ? { compacted: true } : {}),
             ...failure
           })
           void this.reconcileSubagentsAfterParentTurn(rt).catch(() => undefined)
@@ -5578,8 +6186,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
           ] }
         }
         if (p.tool === browserToolName && (p.arguments as {action?: unknown})?.action === 'screenshot') {
-          const { image } = JSON.parse(result)
-          return { success: true, contentItems: [{ type: 'inputImage', imageUrl: 'data:image/png;base64,' + image }] }
+          const { image, mimeType } = JSON.parse(result) as { image: string; mimeType?: string }
+          const mediaType =
+            typeof mimeType === 'string' && /^image\/[a-z0-9.+-]+$/i.test(mimeType.trim())
+              ? mimeType.trim()
+              : 'image/jpeg'
+          return { success: true, contentItems: [{ type: 'inputImage', imageUrl: `data:${mediaType};base64,${image}` }] }
         }
         return { success: true, contentItems: [{ type: 'inputText', text: result }] }
       } catch (error) {
@@ -5790,6 +6402,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const decisionPromise = new Promise<
         ApprovalPromptDecision | typeof SILENT_SERVER_REQUEST_DISMISS
       >((resolve) => {
+        markHumanOnlyApproval(approvalId, 'interactive_form')
         rt.pendingApprovals.set(approvalId, {
           approvalId,
           subagentId,
@@ -5797,17 +6410,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
           rpcRequestId: req.id,
           formFields: fields.length ? fields : undefined,
           resolve: (decision, content) => {
+            clearHumanOnlyApproval(approvalId)
             submitted = content
             resolve(decision)
           },
-          dismissSilently: () => resolve(SILENT_SERVER_REQUEST_DISMISS)
+          dismissSilently: () => {
+            clearHumanOnlyApproval(approvalId)
+            resolve(SILENT_SERVER_REQUEST_DISMISS)
+          }
         })
       })
 
+      const toolDetail = typeof p.toolName === 'string' ? `${serverName}.${p.toolName}`
+        : typeof p.tool === 'string' ? `${serverName}.${p.tool}` : serverName
       const heading = formatBrowserMcpTitle(serverName) ||
-        formatComputerMcpTitle(typeof p.toolName === 'string' ? `${serverName}.${p.toolName}` :
-          typeof p.tool === 'string' ? `${serverName}.${p.tool}` : serverName) ||
-        formatSubagentMcpTitle(serverName)
+        formatComputerMcpTitle(toolDetail) ||
+        formatSubagentMcpTitle(toolDetail)
       const appendUrl = mode === 'url' && elicitationUrl && !message.includes(elicitationUrl)
       const summaryNotice = supplied ? undefined : appendUrl
         ? promptHeading(toolHeading({ label: 'approveSummary' }, '\n' + elicitationUrl)).titleNotice
@@ -5910,12 +6528,18 @@ export class CodexAppServerAdapter implements AgentAdapter {
       }
       return { decision: 'accept' }
     }
+    const { paths: changePaths, malformed: hasMalformedChanges } = extractFileChangeApprovalPaths(p)
+    const allFileChangePaths = [
+      ...(rawGrantRoot ? [rawGrantRoot] : []),
+      ...(rawFilePath ? [rawFilePath] : []),
+      ...changePaths
+    ]
     if (
       rt.permissionMode === 'accept_edits' &&
       req.method === 'item/fileChange/requestApproval' &&
-      Boolean(filePath) &&
-      (!rawGrantRoot || isPathWithinDir(rawGrantRoot, workspaceRoot)) &&
-      (!rawFilePath || isPathWithinDir(rawFilePath, workspaceRoot))
+      !hasMalformedChanges &&
+      allFileChangePaths.length > 0 &&
+      allFileChangePaths.every((candidate) => isPathWithinDir(candidate, workspaceRoot))
     ) {
       return { decision: 'accept' }
     }
@@ -5995,16 +6619,30 @@ export class CodexAppServerAdapter implements AgentAdapter {
       { optionId: 'deny', ...promptLabel('deny'), kind: 'reject_once' }
     ]
 
+    const humanOnlyReason = isComputerMcpApproval
+      ? 'computer_use'
+      : isDestructiveMcpKnowledge
+        ? 'destructive_knowledge'
+        : isPermissionsReq
+          ? 'permission_escalation'
+          : null
     const decisionPromise = new Promise<
       ApprovalPromptDecision | typeof SILENT_SERVER_REQUEST_DISMISS
     >((resolve) => {
+      if (humanOnlyReason) markHumanOnlyApproval(approvalId, humanOnlyReason)
       rt.pendingApprovals.set(approvalId, {
         approvalId,
         subagentId,
         threadId: effectiveThreadId,
         rpcRequestId: req.id,
-        resolve,
-        dismissSilently: () => resolve(SILENT_SERVER_REQUEST_DISMISS)
+        resolve: (value) => {
+          clearHumanOnlyApproval(approvalId)
+          resolve(value)
+        },
+        dismissSilently: () => {
+          clearHumanOnlyApproval(approvalId)
+          resolve(SILENT_SERVER_REQUEST_DISMISS)
+        }
       })
     })
 

@@ -2,7 +2,7 @@ import { useLanguage } from '../state/i18n.js'
 import { actionError, sessionActionError, ipcError, sessionErrorText, useLocalizedError } from '../state/useLocalizedError.js'
 import { WorkspaceHost, WorkspaceButton } from './WorkspacePanel.js'
 import { ArrowDown, Folder, Monitor, Plus, RotateCw, Settings, Square, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject, type RefObject } from 'react'
 import type { LocalSession, LocalSessionSummary } from '../../shared/types.js'
 import { BotMark, engineColor, engineLabel } from '../campus/pixels.js'
 import { bossChatStatus } from '../state/bossChats.js'
@@ -13,6 +13,7 @@ import { ChatComposer, type ChatDraft } from './ChatComposer.js'
 import { DialogLayer } from './DialogLayer.js'
 import { IIParkSelect } from './IIParkSelect.js'
 import { BossBrowser, BossBrowserButton } from './TaskBrowser.js'
+import { VirtualList } from './VirtualList.js'
 import { hasWorkContent, SessionProgress, WorkMessage, type AnswerPrompt } from './WorkTrace.js'
 import '../styles/workflow.css'
 
@@ -25,9 +26,61 @@ interface Props {
   onClose: () => void
 }
 
+const EMPTY_COMMANDS: ComponentProps<typeof ChatComposer>['commands'] = []
+
+function BossChatComposer({
+  sessionId,
+  draftsRef,
+  memory,
+  inputRef,
+  session,
+  onFork,
+  disabled,
+  sendDisabled,
+  label,
+  placeholder,
+  tools,
+  onSend
+}: {
+  sessionId: string
+  draftsRef: MutableRefObject<Map<string, string>>
+  memory?: ChatDraft
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  session: LocalSession
+  onFork: (session: LocalSession) => void
+  disabled?: boolean
+  sendDisabled?: boolean
+  label: string
+  placeholder: string
+  tools: ComponentProps<typeof ChatComposer>['tools']
+  onSend: ComponentProps<typeof ChatComposer>['onSend']
+}) {
+  const [value, setValue] = useState(() => draftsRef.current.get(sessionId) ?? '')
+  const onChange = useCallback((text: string) => {
+    draftsRef.current.set(sessionId, text)
+    setValue(text)
+  }, [draftsRef, sessionId])
+  return <ChatComposer
+    memory={memory}
+    inputRef={inputRef}
+    session={session}
+    commands={EMPTY_COMMANDS}
+    onFork={onFork}
+    value={value}
+    onChange={onChange}
+    disabled={disabled}
+    sendDisabled={sendDisabled}
+    label={label}
+    placeholder={placeholder}
+    tools={tools}
+    onSend={onSend}
+  />
+}
+
 export function BossChatModal({ sessions, listError, refresh, initialId, onSettings, onClose }: Props) {
   const { spaceKey } = useIIParkStore()
-  const projects = useIIParkState(s => s.projects).filter(p => !p.archived)
+  const rawProjects = useIIParkState(s => s.projects)
+  const projects = useMemo(() => rawProjects.filter(p => !p.archived), [rawProjects])
   const { selection, kinds } = useProviderChoices()
   const [id, setId] = useState(initialId ?? sessions?.[0]?.id)
   const [browserOpen, setBrowserOpen] = useState(false)
@@ -36,7 +89,7 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
   const [operationError, setError] = useLocalizedError()
   const { native, reload, sessionError, readError } = useChatSession(id, 'boss')
   const error = operationError || readError
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const textDrafts = useRef(new Map<string, string>())
   const attachments = useRef(new Map<string, ChatDraft>())
   const feed = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -44,14 +97,16 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
   const opening = useRef(false)
   const api = window.iipark.sessions
 
-  const action = async (run: () => Promise<void>) => {
-    if (busy) return
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  const action = useCallback(async (run: () => Promise<void>) => {
+    if (busyRef.current) return
     setBusy(true)
     setError('')
     try { await run() }
     catch (err) { setError(ipcError(err)) }
     finally { setBusy(false) }
-  }
+  }, [setError])
   const select = (session: LocalSession) => {
     setId(session.id)
     void refresh()
@@ -98,7 +153,7 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
     }
   }, [id, latest, atBottom, active?.bossUnread, active?.status, native?.status, api, refresh])
 
-  const answer: AnswerPrompt = (prompt, optionId, freeText, optionIds, formValues) => {
+  const answer = useCallback<AnswerPrompt>((prompt, optionId, freeText, optionIds, formValues) => {
     if (!id) return
     void action(async () => {
       const result = prompt.type === 'approval'
@@ -107,13 +162,13 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
       if (!result.ok) throw actionError(tr => tr('main.submit') + ' · ' + tr('common.failed'), result)
       reload.current()
     })
-  }
+  }, [id, action, api, reload])
 
   const working = native?.status === 'running' || native?.status === 'waiting_approval'
   const waiting = native?.status === 'waiting_approval' || active?.hasPendingPrompt
   const unavailable = native ? !kinds.includes(native.agentType) : !selection
   const project = projects.find(p => p.id === native?.projectId)
-  const messages = native?.messages.filter(hasWorkContent) ?? []
+  const messages = useMemo(() => native?.messages.filter(hasWorkContent) ?? [], [native?.messages])
   if (id && !attachments.current.has(id)) attachments.current.set(id, {})
 
   return <DialogLayer className="iipark-backdrop" onClick={e => { if (e.target === e.currentTarget) onClose() }}
@@ -172,9 +227,14 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
             const el = e.currentTarget
             setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 56)
           }}>
-          {native && messages.map(message => <div key={message.id}>
-            <WorkMessage sessionId={native.id} message={message} answer={answer} busy={busy} />
-          </div>)}
+          {native && <VirtualList
+            items={messages}
+            scrollRef={feed}
+            estimateHeight={140}
+            pinLast
+            getKey={message => message.id}
+            renderItem={message => <WorkMessage sessionId={native.id} message={message} answer={answer} busy={busy} />}
+          />}
           {!messages.length && !error && !listError && <div className="employee-welcome">
             <BotMark color={engineColor(native?.agentType)} />
             {!selection ? <>
@@ -200,9 +260,8 @@ export function BossChatModal({ sessions, listError, refresh, initialId, onSetti
           <button type="button" className="small" onClick={onSettings}><Settings size={15} />{t('common.settings') + ' · ' + t('providers.engine')}</button>
         </div>}
         {native && <div className="chat-bottom">
-          <ChatComposer key={native.id} memory={attachments.current.get(native.id)} inputRef={input}
-            session={native} commands={[]} onFork={select} value={drafts[native.id] ?? ''}
-            onChange={text => setDrafts(prev => ({ ...prev, [native.id]: text }))}
+          <BossChatComposer key={native.id} sessionId={native.id} draftsRef={textDrafts} memory={attachments.current.get(native.id)} inputRef={input}
+            session={native} onFork={select}
             disabled={busy || waiting} sendDisabled={unavailable || (working && !native.backgroundTaskCount)}
             label={t('settings.send') + ' · AI'} placeholder={t('chat.prompt')}
             tools={<div className="boss-project" title={project?.folderPath || t('chat.temporary')}>

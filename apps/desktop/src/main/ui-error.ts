@@ -161,11 +161,36 @@ export function subagentTitleParts(tool: string): ToolTitlePart[] | undefined {
     case 'subagent_deny_approval': return [{ label: 'subagent' }, ' · ', { template: 'adapter.approval.deny' }]
     case 'subagent_approve_once': return [{ label: 'subagent' }, ' · ', { template: 'adapter.approval.allowOnce' }]
     case 'subagent_keep_open': return [{ label: 'keep' }]
+    case 'subagent_release': return [{ template: 'adapter.tool.subagentCollab.closeAgentPlain' }]
   }
 }
 
 export function subagentLabel(tool: string) {
   const parts = subagentTitleParts(tool)
+  return parts && renderToolTitle(getMainLocale(), parts)
+}
+
+export function officeToolTitleParts(tool: string): ToolTitlePart[] | undefined {
+  switch (tool) {
+    case 'office_item': return [{ label: 'steps' }]
+    case 'office_models': return [{ label: 'engines' }]
+    case 'office_history': return [{ label: 'searchMemory' }]
+    case 'office_watch_pr': return [{ label: 'status' }, ' · ', 'PR']
+    case 'office_look_around': return [{ label: 'reload' }]
+    case 'office_suggest': return [{ label: 'question' }]
+    case 'office_colleagues': return [{ label: 'agents' }]
+    case 'office_reassign_item': return [{ template: 'adapter.tool.subagentCollab.followupTaskPlain' }]
+    case 'office_learn': return [{ label: 'updateMemory' }]
+    case 'office_read_topic': return [{ label: 'readMemory' }]
+    case 'office_praise': return [{ label: 'status' }]
+    case 'office_criticize': return [{ label: 'status' }]
+    case 'office_accept_delivery': return [{ template: 'adapter.tool.subagentCollab.completedPlain' }]
+    case 'office_return_delivery': return [{ label: 'reload' }]
+  }
+}
+
+export function officeToolLabel(tool: string) {
+  const parts = officeToolTitleParts(tool)
   return parts && renderToolTitle(getMainLocale(), parts)
 }
 

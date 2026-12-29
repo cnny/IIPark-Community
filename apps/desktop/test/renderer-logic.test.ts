@@ -3,7 +3,6 @@ import { describe, it } from 'node:test'
 import { nextOption, placeMenu } from '../src/renderer/components/selectLogic.js'
 import type {
   AgentModelSelection,
-  BriefingCard,
   CompanyCommandResult,
   CompanyProjectEntry,
   EscalationItem,
@@ -23,7 +22,6 @@ import {
   dispatchPlanItemLocked,
   dispatchRecovery,
   dispatchRows,
-  draftFor,
   effectiveModel,
   formatReviewText,
   groupTurnChanges,
@@ -62,9 +60,9 @@ const makeTask = (overrides: Partial<TaskSummary> = {}): TaskSummary => ({
 
 const makeQueueItem = (overrides: Partial<EscalationItem> = {}): EscalationItem => ({
   id: 'q1',
-  kind: 'decision',
+  chatSessionId: 't1',
+  kind: 'approval',
   tone: 'gold',
-  taskIds: ['t1'],
   botIds: ['b1'],
   count: 1,
   title: 'Need decision',
@@ -80,34 +78,34 @@ describe('IIPark renderer pure logic (state/logic.ts)', () => {
       taskId: 't1',
       botId: 'b1',
       state: 'running',
-      mounts: [{ projectId: 'p1', access: 'write', mountedBy: 'boss' }]
+      mounts: [{ projectId: 'p1', access: 'write' }]
     })
     const tDeliveredPending = makeTask({
       taskId: 't2',
       botId: 'b2',
       state: 'delivered',
-      mounts: [{ projectId: 'p1', access: 'read', mountedBy: 'secretary' }]
+      mounts: [{ projectId: 'p1', access: 'read' }]
     })
     const tDeliveredAck = makeTask({
       taskId: 't3',
       botId: 'b3',
       state: 'delivered',
-      mounts: [{ projectId: 'p1', access: 'read', mountedBy: 'boss' }]
+      mounts: [{ projectId: 'p1', access: 'read' }]
     })
-    const tStopped = makeTask({
+    const tCompleted = makeTask({
       taskId: 't4',
       botId: 'b4',
-      state: 'stopped',
-      mounts: [{ projectId: 'p1', access: 'write', mountedBy: 'boss' }]
+      state: 'completed',
+      mounts: [{ projectId: 'p1', access: 'write' }]
     })
 
     assert.equal(linked(tRun, 'p1'), true)
     assert.equal(linked(tRun, 'p2'), false)
 
     const activity = projectActivity(
-      [tRun, tDeliveredPending, tDeliveredAck, tStopped],
+      [tRun, tDeliveredPending, tDeliveredAck, tCompleted],
       'p1',
-      [makeQueueItem({ taskIds: ['t2'], botIds: ['b2'] })]
+      [makeQueueItem({ chatSessionId: 't2', botIds: ['b2'] })]
     )
     assert.deepEqual(
       activity.tasks.map((t) => t.taskId),
@@ -352,8 +350,8 @@ describe('IIPark renderer pure logic (state/logic.ts)', () => {
         kind: 'direct',
         botId: 'b2',
         mounts: [
-          { projectId: 'p2', access: 'read' },
-          { projectId: 'p1', access: 'read' }
+          { projectId: 'p2', access: 'write' },
+          { projectId: 'p1', access: 'write' }
         ],
         text: '优化图标'
       }
@@ -398,23 +396,22 @@ describe('IIPark renderer pure logic (state/logic.ts)', () => {
     const tRun = makeTask({ taskId: 't1', botId: 'b1', state: 'running' })
     const tDelQueued = makeTask({ taskId: 't2', botId: 'b1', state: 'delivered' })
     const tDelDone = makeTask({ taskId: 't3', botId: 'b1', state: 'delivered' })
-    const tStopped = makeTask({ taskId: 't4', botId: 'b1', state: 'stopped' })
-    const queue = [makeQueueItem({ taskIds: ['t2'], botIds: ['b1'], kind: 'delivered', tone: 'green' })]
+    const tCompleted = makeTask({ taskId: 't4', botId: 'b1', state: 'completed' })
+    const queue = [makeQueueItem({ chatSessionId: 't2', botIds: ['b1'], kind: 'delivered', tone: 'green' })]
 
-    const inStudio = studioTasks([tDelQueued, tRun, tDelDone, tStopped], 'b1', queue)
+    const inStudio = studioTasks([tDelQueued, tRun, tDelDone, tCompleted], 'b1', queue)
     assert.deepEqual(
       inStudio.map((t) => t.taskId),
       ['t1', 't2']
     )
 
-    const groups = opsGroups([tRun, tDelQueued], [tDelDone, tStopped], queue)
+    const groups = opsGroups([tRun, tDelQueued], [tDelDone, tCompleted], queue)
     assert.deepEqual(
       groups.map((g) => [g.key, g.rows.map((r) => r.taskId)]),
       [
         ['waiting', ['t2']],
         ['work', ['t1']],
-        ['recentDelivery', ['t3']],
-        ['stopped', ['t4']]
+        ['recentDelivery', ['t3', 't4']]
       ]
     )
 
@@ -554,19 +551,6 @@ describe('IIPark renderer pure logic (state/logic.ts)', () => {
 
     assert.equal(nextMerged(['t1', 't2', 't3'], 't1', new Set(['t2'])), 't3')
     assert.equal(nextMerged(['t1', 't2'], 't1', new Set(['t1', 't2'])), undefined)
-
-    const drafts = new Map()
-    const cardV1: Pick<BriefingCard, 'taskId' | 'updatedAt' | 'approval'> = {
-      taskId: 't1',
-      updatedAt: '2026-12-24T00:00:00Z'
-    }
-    const d1 = draftFor(drafts, cardV1)
-    drafts.set('t1', { ...d1, chat: '问一句', choice: 0, answer: 'yes' })
-    // Version change clears choice & answer while keeping chat text
-    const d2 = draftFor(drafts, { taskId: 't1', updatedAt: '2026-12-24T00:05:00Z' })
-    assert.equal(d2.chat, '问一句')
-    assert.equal(d2.choice, undefined)
-    assert.equal(d2.answer, '')
   })
 
   it('shows the enabled fallback agent and only advertises supported fast tiers', () => {

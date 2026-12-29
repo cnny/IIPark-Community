@@ -1,9 +1,40 @@
-import { SUPPORTED_LOCALE_CODES } from '@iipark/protocol'
+import { SUPPORTED_LOCALE_CODES } from '@iipark/protocol/i18n'
 import { captureMainMessage, displayMainMessage, mainErrorName } from '../../shared/main-display.js'
 import type { EmployeePersona, SecretaryMessage, SecretaryThread } from '../../shared/company.js'
 import type { Translate } from '../../shared/i18n.js'
 import { ipcError } from '../state/useLocalizedError.js'
 import { getLanguage, t, type Locale } from '../state/i18n.js'
+
+export const CONVERSATION_KEYS = {
+  chat: 'app.chat',
+  unread: 'campus.unread',
+  approval: 'common.approval',
+  cancel: 'common.cancel',
+  close: 'common.close',
+  failed: 'common.failed',
+  rename: 'common.rename',
+  retry: 'common.retry',
+  save: 'common.save',
+  archived: 'people.archived',
+  background: 'people.background',
+  delete: 'people.delete',
+  deleteChat: 'people.deleteChat',
+  empty: 'people.empty',
+  home: 'people.home',
+  manage: 'people.manage',
+  name: 'people.name',
+  newChat: 'people.newChat',
+  pin: 'people.pin',
+  processing: 'people.processing',
+  readFailed: 'people.readFailed',
+  replying: 'people.replying',
+  required: 'people.required',
+  separate: 'people.separate',
+  startChat: 'people.startChat',
+  unpin: 'people.unpin',
+  archive: 'work.archive',
+  restore: 'work.restore'
+} as const
 
 // Only for command error fields, never for a message or user-authored card text.
 // ipcError keeps the source for displayMainMessage and hides unknown IPC types.

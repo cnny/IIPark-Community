@@ -1,8 +1,10 @@
 import { uiError } from '../ui-error.js'
 import { directory, runGit } from '../worktrees/helper.js'
-import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { AgentKindSchema, ReasoningEffortSchema } from '@iipark/protocol'
+import { z } from 'zod'
 import type {
   CreateProjectInput,
   Project,
@@ -12,8 +14,49 @@ import type {
   UpdateProjectPatch
 } from '../../shared/types.js'
 import { resolvePermissionMode } from '../../shared/types.js'
+import { readSafeText, writeAtomicFile } from '../company/store-base.js'
 import { getMainLocale } from '../i18n.js'
 import { normalizeSpaceKey, PERSONAL_SPACE_KEY, SpaceManager } from '../spaces/manager.js'
+
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const persistedWorktreeSetupSchema = z.object({
+  copyFiles: z.array(z.string().max(512)).max(100).default([]),
+  setupCommand: z.string().max(4000).nullable().optional()
+})
+
+const persistedProjectSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  spaceKey: z.string().max(256).optional(),
+  name: z.string().trim().min(1).max(200),
+  description: z.unknown().optional(),
+  folderPath: z.string().max(4096).refine(v => !v.includes('\0')).nullable().default(null),
+  icon: z.string().trim().min(1).max(64).default('folder'),
+  color: z.string().trim().min(1).max(32).default('#2563EB'),
+  instructions: z.string().max(100_000).default(''),
+  worktreeSetup: persistedWorktreeSetupSchema.nullable().optional(),
+  disabledSkills: z.record(z.string().max(128), z.boolean()).optional(),
+  defaultAgentType: AgentKindSchema.optional(),
+  defaultModelId: z.string().max(256).nullable().optional(),
+  defaultReasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  defaultPermissionMode: z.unknown().optional(),
+  pinned: z.boolean().default(false),
+  archived: z.boolean().default(false),
+  createdAt: z.string().min(1).max(64).optional(),
+  updatedAt: z.string().min(1).max(64)
+})
+
+const persistedProjectListSchema = z.array(persistedProjectSchema)
+
+function sanitizeDisabledSkills(raw?: Record<string, boolean>): Record<string, boolean> | undefined {
+  if (!raw) return undefined
+  const out: Record<string, boolean> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k || FORBIDDEN_RECORD_KEYS.has(k) || v !== true) continue
+    out[k] = true
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
 
 async function isGitDirectory(dirPath: string): Promise<boolean> {
   try {
@@ -115,13 +158,8 @@ export class ProjectStore {
     }
   }
 
-  private async projectSource(filePath: string): Promise<string | null> {
-    try {
-      return await readFile(filePath, 'utf8')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-      throw error
-    }
+  private async projectSource(filePath: string, rootDir: string): Promise<string | null> {
+    return readSafeText(filePath, { rootDir })
   }
 
   private async ensureSpaceLoaded(spaceKey: string): Promise<Project[]> {
@@ -130,22 +168,45 @@ export class ProjectStore {
       return this.projectsBySpace.get(normalized) ?? []
     }
     await this.spaceManager.init()
-    const filePath = this.spaceManager.getPaths(normalized).projectsFile
+    const spacePaths = this.spaceManager.getPaths(normalized)
+    const filePath = spacePaths.projectsFile
     let list: Project[]
     let raw: string | null
     try {
-      raw = await this.projectSource(filePath)
-      const parsed: unknown = JSON.parse(raw ?? '[]')
-      if (!Array.isArray(parsed) || !parsed.every(p => p && typeof p.id === 'string' &&
-          typeof p.name === 'string' && typeof p.updatedAt === 'string')) {
+      raw = await this.projectSource(filePath, spacePaths.sharedRootDir)
+      const parsedJson: unknown = JSON.parse(raw ?? '[]')
+      const parsed = persistedProjectListSchema.safeParse(parsedJson)
+      if (!parsed.success) {
         throw new Error('Invalid project list')
       }
-      list = parsed.map(p => {
-        const entry: Project = { ...p, spaceKey: normalized }
-        if (p.defaultPermissionMode !== undefined) entry.defaultPermissionMode = resolvePermissionMode(p.defaultPermissionMode)
+      list = parsed.data.map(p => {
         const description = normalizeDescription(p.description)
-        if (description) entry.description = description
-        else delete entry.description
+        const worktreeSetup = normalizeWorktreeSetup(p.worktreeSetup)
+        const disabledSkills = sanitizeDisabledSkills(p.disabledSkills)
+        const defaultPermissionMode =
+          p.defaultPermissionMode !== undefined
+            ? resolvePermissionMode(p.defaultPermissionMode)
+            : undefined
+        const entry: Project = {
+          id: p.id,
+          spaceKey: normalized,
+          name: p.name,
+          ...(description ? { description } : {}),
+          folderPath: p.folderPath,
+          icon: p.icon,
+          color: p.color,
+          instructions: p.instructions,
+          ...(worktreeSetup ? { worktreeSetup } : {}),
+          ...(disabledSkills ? { disabledSkills } : {}),
+          ...(p.defaultAgentType !== undefined ? { defaultAgentType: p.defaultAgentType } : {}),
+          ...(p.defaultModelId !== undefined ? { defaultModelId: p.defaultModelId } : {}),
+          ...(p.defaultReasoningEffort !== undefined ? { defaultReasoningEffort: p.defaultReasoningEffort } : {}),
+          ...(defaultPermissionMode !== undefined ? { defaultPermissionMode } : {}),
+          pinned: p.pinned,
+          archived: p.archived,
+          createdAt: p.createdAt ?? p.updatedAt,
+          updatedAt: p.updatedAt
+        }
         return entry
       })
     } catch (cause) {
@@ -309,7 +370,19 @@ export class ProjectStore {
     return { ok: true }
   }
 
-  public async transferProject(
+  public transferProject(
+    id: string,
+    targetSpaceKey: string,
+    mode: SpaceTransferMode = 'move'
+  ): Promise<{
+    project: Project
+    sourceSpaceKey: string
+    targetSpaceKey: string
+  } | null> {
+    return this.edit(() => this.transferProjectUnlocked(id, targetSpaceKey, mode))
+  }
+
+  private async transferProjectUnlocked(
     id: string,
     targetSpaceKey: string,
     mode: SpaceTransferMode = 'move'
@@ -322,7 +395,8 @@ export class ProjectStore {
     const normalizedTarget = normalizeSpaceKey(targetSpaceKey)
     if (normalizedTarget !== this.spaceManager.getEnterpriseSpaceKey()) return null
     const sourceSpaceKey = PERSONAL_SPACE_KEY
-    const sourceProject = this.getSync(id, sourceSpaceKey)
+    const sourceList = await this.ensureSpaceLoaded(sourceSpaceKey)
+    const sourceProject = sourceList.find((p) => p.id === id)
     if (!sourceProject) return null
 
     const targetList = await this.ensureSpaceLoaded(normalizedTarget)
@@ -336,7 +410,7 @@ export class ProjectStore {
     await this.persistSpace(normalizedTarget, [...targetList, transferred])
 
     if (mode === 'move') {
-      const remaining = (this.projectsBySpace.get(sourceSpaceKey) ?? []).filter((p) => p.id !== id)
+      const remaining = sourceList.filter((p) => p.id !== id)
       await this.persistSpace(sourceSpaceKey, remaining)
     }
 
@@ -404,27 +478,21 @@ export class ProjectStore {
 
   private async persistSpace(spaceKey: string, list: Project[]): Promise<void> {
     const normalized = normalizeSpaceKey(spaceKey)
-    const filePath = this.spaceManager.getPaths(normalized).projectsFile
-    await mkdir(path.dirname(filePath), { recursive: true })
-    const tmp = path.join(
-      path.dirname(filePath),
-      `.projects.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-    )
-    try {
-      const data = `${JSON.stringify(list, null, 2)}\n`
-      await writeFile(tmp, data, 'utf8')
-      const current = await this.projectSource(filePath).catch(() => undefined)
-      if (!this.projectSources.has(normalized) || current !== this.projectSources.get(normalized)) {
-        throw uiError('listSave', new ProjectListReadError(getMainLocale().startsWith('zh')
-          ? `项目清单已在外部更改或无法读取，本次修改未保存。请检查文件后重启园区。\n${filePath}`
-          : `The project list changed or is unreadable. Changes were not saved. Check the file and restart.\n${filePath}`), filePath)
+    const spacePaths = this.spaceManager.getPaths(normalized)
+    const filePath = spacePaths.projectsFile
+    const data = `${JSON.stringify(list, null, 2)}\n`
+    await writeAtomicFile(filePath, data, {
+      rootDir: spacePaths.sharedRootDir,
+      beforeRename: async () => {
+        const current = await this.projectSource(filePath, spacePaths.sharedRootDir).catch(() => undefined)
+        if (!this.projectSources.has(normalized) || current !== this.projectSources.get(normalized)) {
+          throw uiError('listSave', new ProjectListReadError(getMainLocale().startsWith('zh')
+            ? `项目清单已在外部更改或无法读取，本次修改未保存。请检查文件后重启园区。\n${filePath}`
+            : `The project list changed or is unreadable. Changes were not saved. Check the file and restart.\n${filePath}`), filePath)
+        }
       }
-      await rename(tmp, filePath)
-      this.projectSources.set(normalized, data)
-      this.projectsBySpace.set(normalized, list)
-    } catch (error) {
-      await rm(tmp, { force: true }).catch(() => undefined)
-      throw error
-    }
+    })
+    this.projectSources.set(normalized, data)
+    this.projectsBySpace.set(normalized, list)
   }
 }

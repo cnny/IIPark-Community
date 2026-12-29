@@ -23,7 +23,7 @@
   -webkit-app-region: no-drag;
 }
 .campus-guide[open] { display: grid; place-items: center; }
-.campus-guide::backdrop { background: transparent; }
+.campus-guide::backdrop { background: #0409168f; }
 .campus-guide .guide-target {
   position: fixed;
   top: clamp(4px, calc(anchor(top) - 4px), 100%);
@@ -33,16 +33,15 @@
   padding: 0;
   border-radius: 9px;
   border: 2px solid #ffda89;
-  background: transparent;
-  box-shadow: 0 0 0 100vmax #040916a6, 0 0 22px 3px #ffa8419c, inset 0 0 12px #ffc4641f;
+  background: #ffda8914;
+  box-shadow: 0 0 22px 3px #ffa8419c, inset 0 0 12px #ffc4642e;
 }
-.campus-guide .guide-target:hover { border-color: #fff6cc; background: #ffda891a; }
+.campus-guide .guide-target:hover { border-color: #fff6cc; background: #ffda8926; }
 .guide-hand {
   position: absolute;
   width: 48px;
   left: calc(50% - 22px);
   top: 100%;
-  filter: drop-shadow(0 3px 2px #02061288);
   animation: guide-point 1.25s steps(5) infinite;
 }
 .guide-target[data-bottom=true] .guide-hand {
@@ -73,7 +72,6 @@
   width: 100%;
   height: 100%;
   image-rendering: pixelated;
-  filter: drop-shadow(0 3px #101522) drop-shadow(0 0 20px #ffcb7730);
 }
 .guide-speech {
   position: relative;

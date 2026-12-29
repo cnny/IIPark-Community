@@ -1,7 +1,31 @@
 import { z } from 'zod';
-import { AgentKindSchema, IdSchema, IsoDateTimeSchema } from './common.js';
+import {
+  AgentKindSchema,
+  HttpUrlSchema,
+  IdSchema,
+  IsoDateTimeSchema,
+  SKILL_SLUG_REGEX,
+} from './common.js';
 import { CanonicalRunEventSchema } from './events.js';
 import { SessionModeSchema } from './sessions.js';
+
+export const AGENT_TURN_PROMPT_MAX_CHARS = 512 * 1024;
+export const WORKSPACE_PATH_MAX_LENGTH = 4096;
+export const EXTERNAL_SESSION_REF_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+const NO_CONTROL_CHARS_RE = /^[^\x00-\x1f\x7f]*$/;
+
+export const ExternalSessionRefSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(
+    EXTERNAL_SESSION_REF_REGEX,
+    'externalSessionRef must start with an alphanumeric character and contain only A-Za-z0-9._-',
+  )
+  .refine((value) => !value.includes('..'), {
+    message: 'externalSessionRef must not contain ".."',
+  });
 
 export const DispatchJobTypeSchema = z.enum(['agent_turn']);
 export type DispatchJobType = z.infer<typeof DispatchJobTypeSchema>;
@@ -18,11 +42,11 @@ export type DispatchJobStatus = z.infer<typeof DispatchJobStatusSchema>;
 
 export const MandatorySkillRefSchema = z.object({
   id: IdSchema,
-  slug: z.string().min(1),
-  name: z.string().min(1),
+  slug: z.string().regex(SKILL_SLUG_REGEX),
+  name: z.string().min(1).max(200),
   version: z.number().int().positive(),
-  contentHash: z.string().min(1),
-  bundleHash: z.string().nullable().optional(),
+  contentHash: z.string().min(1).max(128),
+  bundleHash: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
 });
 export type MandatorySkillRef = z.infer<typeof MandatorySkillRefSchema>;
 
@@ -37,15 +61,23 @@ export const AgentTurnJobPayloadSchema = z.object({
   departmentId: IdSchema.nullable().optional(),
   requestedByUserId: IdSchema.nullable().optional(),
   agentKind: AgentKindSchema,
-  workspacePath: z.string().min(1),
+  workspacePath: z
+    .string()
+    .min(1)
+    .max(WORKSPACE_PATH_MAX_LENGTH)
+    .regex(NO_CONTROL_CHARS_RE, 'workspacePath must not contain control characters'),
   workspaceExplicit: z.boolean().optional(),
-  externalSessionRef: z.string().nullable().optional(),
+  externalSessionRef: ExternalSessionRefSchema.nullable().optional(),
   sessionMode: SessionModeSchema,
-  prompt: z.string().min(1),
-  mandatorySkills: z.array(MandatorySkillRefSchema).default([]),
-  stageName: z.string().nullable().optional(),
-  mcpGatewayUrl: z.string().url(),
-  mcpAuthToken: z.string().min(1),
+  prompt: z.string().min(1).max(AGENT_TURN_PROMPT_MAX_CHARS),
+  mandatorySkills: z.array(MandatorySkillRefSchema).max(50).default([]),
+  stageName: z.string().max(200).nullable().optional(),
+  mcpGatewayUrl: HttpUrlSchema,
+  mcpAuthToken: z
+    .string()
+    .min(1)
+    .max(4096)
+    .regex(NO_CONTROL_CHARS_RE, 'mcpAuthToken must not contain control characters'),
   privateKnowledgeAllowed: z.boolean().default(false),
 });
 export type AgentTurnJobPayload = z.infer<typeof AgentTurnJobPayloadSchema>;
@@ -55,12 +87,12 @@ const DispatchJobBaseSchema = z.object({
   teamId: IdSchema,
   nodeId: IdSchema,
   status: DispatchJobStatusSchema,
-  leaseToken: z.string().nullable().optional(),
+  leaseToken: z.string().min(1).max(512).nullable().optional(),
   leaseExpiresAt: IsoDateTimeSchema.nullable().optional(),
-  attempts: z.number().int().nonnegative().default(0),
-  maxAttempts: z.number().int().positive().default(3),
+  attempts: z.number().int().nonnegative().max(100).default(0),
+  maxAttempts: z.number().int().positive().max(100).default(3),
   result: z.record(z.unknown()).nullable().optional(),
-  errorMessage: z.string().nullable().optional(),
+  errorMessage: z.string().max(16_384).nullable().optional(),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });
@@ -87,7 +119,7 @@ export const LeaseJobsResponseSchema = z.object({
 export type LeaseJobsResponse = z.infer<typeof LeaseJobsResponseSchema>;
 
 export const RenewJobLeaseRequestSchema = z.object({
-  leaseToken: z.string().min(1),
+  leaseToken: z.string().min(1).max(512),
   extendSeconds: z.number().int().min(15).max(600).default(60),
 });
 export type RenewJobLeaseRequest = z.infer<typeof RenewJobLeaseRequestSchema>;
@@ -99,7 +131,7 @@ export const RenewJobLeaseResponseSchema = z.object({
 export type RenewJobLeaseResponse = z.infer<typeof RenewJobLeaseResponseSchema>;
 
 export const JobEventBatchRequestSchema = z.object({
-  leaseToken: z.string().min(1),
+  leaseToken: z.string().min(1).max(512),
   events: z.array(CanonicalRunEventSchema).min(1).max(200),
 });
 export type JobEventBatchRequest = z.infer<typeof JobEventBatchRequestSchema>;
@@ -111,14 +143,14 @@ export const JobEventBatchResponseSchema = z.object({
 export type JobEventBatchResponse = z.infer<typeof JobEventBatchResponseSchema>;
 
 export const CompleteJobRequestSchema = z.object({
-  leaseToken: z.string().min(1),
+  leaseToken: z.string().min(1).max(512),
   result: z.record(z.unknown()).optional(),
 });
 export type CompleteJobRequest = z.infer<typeof CompleteJobRequestSchema>;
 
 export const FailJobRequestSchema = z.object({
-  leaseToken: z.string().min(1),
-  error: z.string().min(1),
+  leaseToken: z.string().min(1).max(512),
+  error: z.string().min(1).max(16_384),
   retryable: z.boolean().default(false),
 });
 export type FailJobRequest = z.infer<typeof FailJobRequestSchema>;

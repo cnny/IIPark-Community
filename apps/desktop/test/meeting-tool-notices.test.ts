@@ -580,7 +580,7 @@ async function reception(t: TestContext, chat: LocalSession) {
   t.after(() => projection.dispose())
   const service: CompanyServiceBase = Object.assign(Object.create(CompanyServiceBase.prototype), {
     projection, deps: { spaceKey: store.spaceKey }, ensureLoaded: async () => {}, nowMs: Date.now,
-    refreshProjectsCache: async () => [], secretary: { listThreadSummaries: async () => [] },
+    refreshProjectsCache: async () => [], secretary: { snapshotThreads: () => [] },
     config: { ui: { soundEnabled: false } }, people: { getLayout: () => ({}) },
     buildRoster: () => [], buildSecretaryEntry: () => ({}), meetings: { listSummaries: () => [] },
     snapshotFields: () => ({}), recentSoul: []

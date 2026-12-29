@@ -179,6 +179,15 @@ export interface SessionUsage {
   inputTokens?: number
   outputTokens?: number
   cachedTokens?: number
+  cacheWriteTokens?: number
+  /** True when `inputTokens` already includes `cachedTokens` (OpenAI/Codex); false when uncached-only (Anthropic/AGY). */
+  inputIncludesCached?: boolean
+  cumulativeInputTokens?: number
+  cumulativeCachedTokens?: number
+  cumulativeCacheWriteTokens?: number
+  cumulativeOutputTokens?: number
+  /** Prompt cache hit rate percentage in `[0, 100]` (integer or 1-decimal). */
+  cacheHitRate?: number
   percent: number
 }
 
@@ -203,6 +212,7 @@ export interface QueuedMessage {
   text: string
   deliveryReply?: DeliveryReply
   automated?: boolean
+  fromSecretary?: boolean
   knowledgeDomain?: string | null
   attachments?: LocalAttachment[]
   skills?: PromptSkillRef[]
@@ -382,6 +392,8 @@ export type LocalMessageBlock =
       title: string
       titleNotice?: import('./main-display.js').ToolTitleNotice
       kind?: string
+      mcpServer?: string
+      toolName?: string
       input?: string
       output?: string
       resources?: ResponseResource[]
@@ -449,6 +461,19 @@ export interface ThreadGoal {
 
 export type GoalAction = 'pause' | 'resume' | 'clear' | 'refresh'
 
+export type SubagentResourceState = 'active' | 'reclaimable' | 'retained' | 'released'
+
+export interface PersistedParentQuestion {
+  questionId: string
+  subagentId: string
+  parentSessionId: string
+  question: string
+  options: string[]
+  createdAt: string
+  answeredAt?: string
+  answer?: string
+}
+
 /** Metadata linking a IIPark-managed child subagent session to its parent session. */
 export interface SubagentMeta {
   /** Original brief label used for work allocation, independent of the chat title. */
@@ -460,7 +485,13 @@ export interface SubagentMeta {
   role?: string | null
   isolation: 'shared' | 'worktree'
   createdByToolCallId?: string | null
+  resourceState?: SubagentResourceState
+  autoReleaseAt?: string
+  keepOpen?: boolean
+  pendingParentQuestion?: PersistedParentQuestion | null
 }
+
+export type SubagentMetadata = SubagentMeta
 
 /** Persisted structured completion/failure report from `subagent_report_done`. */
 export interface SubagentReportDone {
@@ -552,6 +583,8 @@ export interface LocalMessage {
   deliveryReply?: DeliveryReply
   /** Workflow and scheduler prompts also use the model's user role. */
   automated?: boolean
+  /** True when the message was sent by a secretary on behalf of the owner. */
+  fromSecretary?: boolean
   queuedAt?: string
   /** Group message that invoked this local requirement bot reply. */
   botReplyToMessageId?: string
@@ -633,7 +666,11 @@ export interface SetRequirementProjectsInput {
   projectIds: string[]
 }
 
+export const SESSION_TOOL_OUTPUT_MAX_CHARS = 40_000
+
 export interface LocalSession {
+  /** Monotonic in-process state revision incremented on every session mutation for incremental renderer patching. */
+  revision?: number
   /** The private provider profile that owns the native thread, never a credential. */
   threadAccountId?: string | null
   additionalProjects?: ProjectMount[]
@@ -651,7 +688,10 @@ export interface LocalSession {
   employeeHomeChat?: boolean
   /** Opening an independent chat resets its archive clock without changing message order. */
   employeeChatLastFocusedAt?: number
+  closedAt?: string
   employeeRequestKey?: string
+  /** Digest of the employee conversation guide already delivered on this thread; cleared on compaction. */
+  deliveredEmployeeGuideDigest?: string
   workItems?: import('./employees.js').EmployeeWorkItem[]
   unreadReplyCount?: number
   /** History brought from another space is excluded from automated extraction. */
@@ -700,6 +740,8 @@ export interface LocalSession {
   botProtocolVersion?: number
   /** Role distinguishing standard dev sessions vs hidden local group/bot/subagent threads */
   sessionRole?: LocalSessionRole
+  /** Explicit hint that this session/worker requires browser tooling at thread start. */
+  needsBrowser?: boolean
   /** Linkage metadata when this session is a IIPark-managed subagent child session */
   subagentMeta?: SubagentMeta | null
   /** Read-only provenance preserved after a subagent child is promoted to a standalone session */
@@ -756,6 +798,7 @@ export interface LocalSessionSummary {
   employeeHomeChat?: boolean
   /** Milliseconds since epoch. Absent while this chat or one of its workers needs attention. */
   employeeChatIdleSince?: number
+  closedAt?: string
   unreadReplyCount?: number
   bossChat?: LocalSession['bossChat']
   bossUnread?: boolean
@@ -783,6 +826,7 @@ export interface LocalSessionSummary {
   lastSyncedGroupSeq?: number
   botProtocolVersion?: number
   sessionRole?: LocalSessionRole
+  needsBrowser?: boolean
   subagentMeta?: SubagentMeta | null
   promotedFromSubagentMeta?: SubagentMeta | null
   requirementGroupSessionId?: string | null
@@ -837,6 +881,7 @@ export interface CreateLocalSessionInput {
   lastSyncedGroupSeq?: number
   botProtocolVersion?: number
   sessionRole?: LocalSessionRole
+  needsBrowser?: boolean
   subagentMeta?: SubagentMeta | null
   requirementGroupSessionId?: string | null
   lastSyncedRequirementGroupSeq?: number
@@ -874,6 +919,7 @@ export interface UpdateLocalSessionPatch {
   lastSyncedGroupSeq?: number
   botProtocolVersion?: number
   sessionRole?: LocalSessionRole
+  needsBrowser?: boolean
   subagentMeta?: SubagentMeta | null
   promotedFromSubagentMeta?: SubagentMeta | null
   subagentReportDone?: SubagentReportDone | null
@@ -897,6 +943,7 @@ export interface SwitchSessionConfigPatch {
 export interface SendMessageInput {
   deliveryReply?: DeliveryReply
   automated?: boolean
+  fromSecretary?: boolean
   steer?: boolean
   queuedId?: string
   goalAction?: GoalAction
@@ -1003,6 +1050,12 @@ export type AgentStreamEventBase = {
   parentSessionId?: string
   /** Root top-level ancestor session ID so depth>=2 grandchildren bubble sidebar prompts directly to root. */
   rootSessionId?: string
+  /** Monotonic session state revision AFTER applying this event (or coalesced delta batch). */
+  revision?: number
+  /** Monotonic session state revision immediately BEFORE applying this event (or coalesced delta batch). */
+  prevRevision?: number
+  /** Session `updatedAt` ISO timestamp after applying this event. */
+  sessionUpdatedAt?: string
 }
 
 export type AgentStreamEvent = AgentStreamEventBase & (
@@ -1010,6 +1063,11 @@ export type AgentStreamEvent = AgentStreamEventBase & (
   | {
       type: 'work_items_updated'
       sessionId: string
+    }
+  | {
+      type: 'session_updated'
+      sessionId: string
+      closedAt?: string | null
     }
   | {
       type: 'compaction_updated'
@@ -1095,6 +1153,8 @@ export type AgentStreamEvent = AgentStreamEventBase & (
       title: string
       titleNotice?: import('./main-display.js').ToolTitleNotice
       kind?: string
+      mcpServer?: string
+      toolName?: string
       input?: string
     }
   | {
@@ -1112,6 +1172,8 @@ export type AgentStreamEvent = AgentStreamEventBase & (
       subagentId?: string
       blockId: string
       kind?: string
+      mcpServer?: string
+      toolName?: string
       resources?: ResponseResource[]
       structuredOutput?: string
       status: 'completed' | 'failed'
@@ -1125,6 +1187,7 @@ export type AgentStreamEvent = AgentStreamEventBase & (
       messageId: string
       subagentId?: string
       blockId: string
+      checkpoint?: FileCheckpoint
       change: FileChangeRecord
     }
   | {
@@ -1211,8 +1274,14 @@ export type AgentStreamEvent = AgentStreamEventBase & (
       type: 'turn_completed'
       /** Codex confirms the parent message or plan separately from its stream. */
       completedTextId?: string
+      /** Only an explicit final_answer can be identified behind trailing tool events. */
+      finalAnswerId?: string
       /** ACP ended at a token or request limit, without confirming the trailing text. */
       acpLimitReached?: boolean
+      /** A checklist or focus tool followed the last parent text without adding a visible block. */
+      acpQuietToolAfterText?: boolean
+      /** True when the provider performed context compaction during this turn. */
+      compacted?: boolean
       silent?: boolean
       scheduled?: boolean
       stopped?: boolean
@@ -1225,6 +1294,8 @@ export type AgentStreamEvent = AgentStreamEventBase & (
   | {
       type: 'turn_failed'
       mainNotice?: string
+      /** True when the provider performed context compaction before the turn failed. */
+      compacted?: boolean
       scheduled?: boolean
       sessionId: string
       turnId?: string

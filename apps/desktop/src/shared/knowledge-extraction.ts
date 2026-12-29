@@ -139,11 +139,17 @@ export const SUBAGENT_MCP_TOOL_NAMES = [
   'subagent_report_done',
   'subagent_deny_approval',
   'subagent_approve_once',
-  'subagent_keep_open'
+  'subagent_keep_open',
+  'subagent_release'
 ] as const
 
+const TURN_ONLY_OFFICE_TOOLS = new Set<string>([
+  OFFICE_TOOLS.suggest,
+  OFFICE_TOOLS.reassignItem
+])
+
 export const BOT_MCP_TOOL_NAMES = [
-  ...Object.values(OFFICE_TOOLS),
+  ...Object.values(OFFICE_TOOLS).filter(name => !TURN_ONLY_OFFICE_TOOLS.has(name)),
   ...SUBAGENT_MCP_TOOL_NAMES.filter(name => name !== 'subagent_ask_parent' && name !== 'subagent_report_done')
 ]
 const OFFICE_TOOL_NAMES = new Set<string>(BOT_MCP_TOOL_NAMES)
@@ -185,7 +191,7 @@ const DISALLOWED_SUBAGENT_NON_WRAPPER_KINDS = new Set<string>([
   'shell'
 ])
 
-const SUBAGENT_SERVER_KEYS = ['ServerName', 'serverName', 'server', 'mcpServer'] as const
+export const SUBAGENT_SERVER_KEYS = ['ServerName', 'serverName', 'server', 'mcpServer'] as const
 
 const DIRECT_OFFICE_TOOL_RE =
   /^(?:mcp(?:__|_|:|\/))?iipark[-_]office(?:__|_|:|\/|\.)([a-z0-9_]+)$/i
@@ -229,13 +235,98 @@ function hasDisallowedInputKey(obj: Record<string, unknown> | undefined): boolea
   return false
 }
 
-function hasDisallowedSubagentInputKey(obj: Record<string, unknown> | undefined): boolean {
+export function hasDisallowedSubagentInputKey(obj: Record<string, unknown> | undefined): boolean {
   if (!obj) return false
   for (const [key, val] of Object.entries(obj)) {
     if (!DISALLOWED_SUBAGENT_INPUT_KEYS.has(key.toLowerCase())) continue
     if (val !== undefined && val !== null && val !== '') return true
   }
   return false
+}
+
+export function readConsistentNonEmptyString(
+  obj: Record<string, unknown> | undefined,
+  keys: readonly string[],
+  normalize?: (value: string) => string
+): { ok: true; value: string | null } | { ok: false } {
+  if (!obj) return { ok: true, value: null }
+  let found: string | null = null
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) continue
+    const raw = obj[key]
+    if (raw === undefined || raw === null) continue
+    if (typeof raw !== 'string') return { ok: false }
+    const val = normalize ? normalize(raw) : raw.trim()
+    if (!val) continue
+    if (found !== null && found.toLowerCase() !== val.toLowerCase()) {
+      return { ok: false }
+    }
+    if (found === null) found = val
+  }
+  return { ok: true, value: found }
+}
+
+export function parseToolCallInputObject(
+  toolCall: Record<string, unknown>,
+  keys: readonly string[] = ['rawInput', 'arguments', 'args']
+): { ok: true; args: Record<string, unknown> | undefined } | { ok: false } {
+  let found: Record<string, unknown> | undefined
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(toolCall, key)) continue
+    const parsed = parseOptionalArgsObject(toolCall[key])
+    if (!parsed.ok) return { ok: false }
+    if (parsed.args !== undefined) {
+      if (found !== undefined) return { ok: false }
+      found = parsed.args
+    }
+  }
+  return { ok: true, args: found }
+}
+
+export const WRAPPER_SERVER_KEYS = new Set<string>(['ServerName', 'serverName', 'server', 'mcpServer'])
+export const WRAPPER_TOOL_KEYS = new Set<string>(['ToolName', 'toolName', 'tool'])
+export const WRAPPER_ARGS_KEYS = new Set<string>(['Arguments', 'arguments', 'args'])
+
+export function parseStrictMcpWrapperInput(
+  rawInput: Record<string, unknown> | undefined,
+  options?: { requireArgs?: boolean }
+): { serverName: string; toolName: string; args: Record<string, unknown> } | null {
+  if (!rawInput) return null
+  const serverKeys: string[] = []
+  const toolKeys: string[] = []
+  const argsKeys: string[] = []
+  for (const key of Object.keys(rawInput)) {
+    if (WRAPPER_SERVER_KEYS.has(key)) serverKeys.push(key)
+    else if (WRAPPER_TOOL_KEYS.has(key)) toolKeys.push(key)
+    else if (WRAPPER_ARGS_KEYS.has(key)) argsKeys.push(key)
+    else return null
+  }
+  if (serverKeys.length !== 1 || toolKeys.length !== 1) return null
+  if (options?.requireArgs ? argsKeys.length !== 1 : argsKeys.length > 1) return null
+
+  const rawServer = rawInput[serverKeys[0]!]
+  const rawTool = rawInput[toolKeys[0]!]
+  if (typeof rawServer !== 'string' || !rawServer.trim()) return null
+  if (typeof rawTool !== 'string' || !rawTool.trim()) return null
+
+  let parsedArgs: Record<string, unknown> = {}
+  if (argsKeys.length === 1) {
+    const rawArgs = rawInput[argsKeys[0]!]
+    if (options?.requireArgs) {
+      const obj = parseJsonObjectIfString(rawArgs)
+      if (!obj) return null
+      parsedArgs = obj
+    } else {
+      const parsed = parseOptionalArgsObject(rawArgs)
+      if (!parsed.ok) return null
+      parsedArgs = parsed.args ?? {}
+    }
+  }
+  return {
+    serverName: rawServer.trim(),
+    toolName: rawTool.trim(),
+    args: parsedArgs
+  }
 }
 
 function hasConflictingSubagentServerField(obj: Record<string, unknown> | undefined, server: RegExp): boolean {
@@ -271,12 +362,12 @@ function isSubagentToolBlockedByPermissionMode(
   if (toolName === 'subagent_spawn') {
     const workspace =
       typeof args.workspace === 'string' ? args.workspace.trim().toLowerCase() : ''
-    if (workspace === 'worktree') return true
+    if (workspace !== 'shared') return true
   }
   return false
 }
 
-function parseOptionalArgsObject(
+export function parseOptionalArgsObject(
   source: unknown
 ): { ok: true; args: Record<string, unknown> | undefined } | { ok: false } {
   if (source === undefined || source === null || source === '') {
@@ -287,9 +378,144 @@ function parseOptionalArgsObject(
   return { ok: true, args: parsed }
 }
 
+export interface TrustedAcpToolMetaOptions {
+  meta?: Record<string, unknown>
+  fallbackMeta?: Record<string, unknown>
+  agentKind?: string
+  trustedToolName?: string
+  trustedServerName?: string
+}
+
+export interface TrustedAcpToolMeta {
+  toolName: string | null
+  serverName: string | null
+  hasKiroIdentity: boolean
+  invalid?: boolean
+}
+
+/**
+ * Single canonical extractor for trusted protocol-level ACP tool metadata across
+ * Claude (`claudeCode.{toolName,tool_name}`), WorkBuddy (`codebuddy.ai/toolName`),
+ * Kiro (`kiro.mcpTool` v1 `identity.{serverName,toolName}`), and explicit caller overrides.
+ */
+export function extractTrustedAcpToolMeta(
+  toolCall: Record<string, unknown>,
+  options?: TrustedAcpToolMetaOptions
+): TrustedAcpToolMeta {
+  const metas: Record<string, unknown>[] = []
+  const pushMeta = (candidate: unknown) => {
+    if (isPlainObject(candidate) && !metas.includes(candidate)) {
+      metas.push(candidate)
+    }
+  }
+  pushMeta(options?.meta)
+  pushMeta(toolCall._meta)
+  pushMeta(options?.fallbackMeta)
+
+  const kind =
+    typeof options?.agentKind === 'string' && options.agentKind.trim()
+      ? options.agentKind.trim().toLowerCase()
+      : null
+  const allowKiro = !kind || kind === 'kiro'
+  const allowWorkbuddy = !kind || kind === 'workbuddy'
+  const allowClaude = !kind || kind === 'claude'
+
+  let invalid = false
+  let hasKiroIdentity = false
+  let kiroToolName: string | null = null
+  let kiroServerName: string | null = null
+  let workbuddyToolName: string | null = null
+  let claudeToolName: string | null = null
+  const seenToolNames = new Set<string>()
+  const seenServerNames = new Set<string>()
+
+  const recordToolName = (candidate: string | null): string | null => {
+    if (!candidate) return null
+    const normalized = stripRunPrefix(candidate)
+    if (!normalized) return null
+    seenToolNames.add(normalized.toLowerCase())
+    return normalized
+  }
+
+  if (allowKiro) {
+    for (const meta of metas) {
+      const kiroMeta = isPlainObject(meta.kiro) ? meta.kiro : undefined
+      if (!kiroMeta || !Object.prototype.hasOwnProperty.call(kiroMeta, 'mcpTool')) continue
+      const rawKiroMcp = kiroMeta.mcpTool
+      if (rawKiroMcp === undefined || rawKiroMcp === null) continue
+      if (!isPlainObject(rawKiroMcp) || rawKiroMcp.version !== 1 || !isPlainObject(rawKiroMcp.identity)) {
+        invalid = true
+        continue
+      }
+      hasKiroIdentity = true
+      const identity = rawKiroMcp.identity
+      const t = recordToolName(readFirstNonEmptyString(identity, ['toolName']))
+      if (t && !kiroToolName) kiroToolName = t
+      const s = readFirstNonEmptyString(identity, ['serverName'])
+      if (s) {
+        seenServerNames.add(s.toLowerCase())
+        if (!kiroServerName) kiroServerName = s
+      }
+    }
+  }
+
+  if (allowWorkbuddy) {
+    for (const meta of metas) {
+      const found = recordToolName(readFirstNonEmptyString(meta, ['codebuddy.ai/toolName']))
+      if (found && !workbuddyToolName) workbuddyToolName = found
+    }
+  }
+
+  if (allowClaude) {
+    for (const meta of metas) {
+      const claudeMeta = isPlainObject(meta.claudeCode) ? meta.claudeCode : undefined
+      if (!claudeMeta) continue
+      const consistent = readConsistentNonEmptyString(claudeMeta, ['toolName', 'tool_name'], stripRunPrefix)
+      if (!consistent.ok) {
+        invalid = true
+        continue
+      }
+      if (consistent.value) {
+        seenToolNames.add(consistent.value.toLowerCase())
+        if (!claudeToolName) claudeToolName = consistent.value
+      }
+    }
+  }
+
+  if (invalid || seenToolNames.size > 1 || seenServerNames.size > 1) {
+    return {
+      toolName: null,
+      serverName: null,
+      hasKiroIdentity: false,
+      invalid: true
+    }
+  }
+
+  const rawToolName =
+    (typeof options?.trustedToolName === 'string' && options.trustedToolName.trim()
+      ? options.trustedToolName.trim()
+      : null) ??
+    kiroToolName ??
+    workbuddyToolName ??
+    claudeToolName
+
+  const rawServerName =
+    (typeof options?.trustedServerName === 'string' && options.trustedServerName.trim()
+      ? options.trustedServerName.trim()
+      : null) ?? kiroServerName
+
+  const normalizedToolName = rawToolName ? stripRunPrefix(rawToolName) : ''
+  return {
+    toolName: normalizedToolName || null,
+    serverName: rawServerName,
+    hasKiroIdentity
+  }
+}
+
 function extractIIParkSubagentCall(
   toolCall: Record<string, unknown>,
-  officeChat: boolean
+  officeChat: boolean,
+  trusted?: TrustedAcpToolMetaOptions
 ): { toolName: CoordinationToolName; args: Record<string, unknown> } | null {
   const server = officeChat ? OFFICE_SERVER_RE : SUBAGENT_SERVER_RE
   const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId.trim() : ''
@@ -298,61 +524,87 @@ function extractIIParkSubagentCall(
   const rawKind = typeof toolCall.kind === 'string' ? toolCall.kind.trim().toLowerCase() : ''
   if (rawKind && DISALLOWED_SUBAGENT_NON_WRAPPER_KINDS.has(rawKind)) return null
 
-  const rawInputSource =
-    toolCall.rawInput !== undefined
-      ? toolCall.rawInput
-      : toolCall.arguments !== undefined
-        ? toolCall.arguments
-        : toolCall.args
-  const parsedRawInput = parseOptionalArgsObject(rawInputSource)
+  const parsedRawInput = parseToolCallInputObject(toolCall, ['rawInput', 'arguments', 'args'])
   if (!parsedRawInput.ok) return null
   const rawInput = parsedRawInput.args
 
   if (hasDisallowedSubagentInputKey(rawInput)) return null
-  if (hasConflictingSubagentServerField(toolCall, server) || hasConflictingSubagentServerField(rawInput, server)) {
+  const topLevelServer = readConsistentNonEmptyString(toolCall, SUBAGENT_SERVER_KEYS)
+  if (!topLevelServer.ok) return null
+  if (topLevelServer.value && !server.test(topLevelServer.value)) return null
+  if (hasConflictingSubagentServerField(rawInput, server)) {
     return null
   }
 
-  const explicitName = readFirstNonEmptyString(toolCall, ['name', 'toolName', 'tool'])
-  const normalizedExplicitName = explicitName ? explicitName.replace(/^Run\s+/i, '').trim() : ''
-  const title = readFirstNonEmptyString(toolCall, ['title'])
-  const normalizedTitle = title ? title.replace(/^Run\s+/i, '').trim() : ''
-
-  // Shape A: ACP 1.5 `call_mcp_tool` wrapper (handled BEFORE rejecting kind === 'execute')
-  const nestedServer = readFirstNonEmptyString(rawInput, SUBAGENT_SERVER_KEYS)
-  const nestedTool = readFirstNonEmptyString(rawInput, ['ToolName', 'toolName', 'tool'])
-  const hasExplicitNestedArgsKey = Boolean(
-    rawInput && ('Arguments' in rawInput || 'arguments' in rawInput || 'args' in rawInput)
-  )
-  const isWrapperCall =
-    normalizedExplicitName.toLowerCase() === 'call_mcp_tool' ||
-    (!normalizedExplicitName &&
-      (normalizedTitle.toLowerCase() === 'call_mcp_tool' ||
-        (Boolean(nestedServer && nestedTool) &&
-          (rawKind === 'execute' || hasExplicitNestedArgsKey || !normalizedTitle))))
-
-  if (isWrapperCall) {
-    if (!nestedServer || !server.test(nestedServer) || !nestedTool) return null
-    const nestedArgs = parseJsonObjectIfString(
-      rawInput?.Arguments ?? rawInput?.arguments ?? rawInput?.args
-    )
-    if (!nestedArgs || hasDisallowedSubagentInputKey(nestedArgs)) return null
-    const matched = matchCoordinationTool(nestedTool, true, officeChat)
-    if (!matched) return null
-    return { toolName: matched, args: nestedArgs }
+  const trustedMeta = extractTrustedAcpToolMeta(toolCall, trusted)
+  if (trustedMeta.invalid) return null
+  if (trustedMeta.serverName && !server.test(trustedMeta.serverName)) {
+    return null
+  }
+  if (
+    trustedMeta.hasKiroIdentity &&
+    (!trustedMeta.toolName || !trustedMeta.serverName || !server.test(trustedMeta.serverName))
+  ) {
+    return null
+  }
+  if (
+    topLevelServer.value &&
+    trustedMeta.serverName &&
+    topLevelServer.value.toLowerCase() !== trustedMeta.serverName.toLowerCase()
+  ) {
+    return null
   }
 
-  // Shape B: Direct / prefixed `iipark-subagent` tool call
+  const explicitNameRes = readConsistentNonEmptyString(toolCall, ['name', 'toolName', 'tool'], stripRunPrefix)
+  if (!explicitNameRes.ok) return null
+  const normalizedExplicitName = explicitNameRes.value ?? ''
+  const normalizedTrustedName = trustedMeta.toolName ?? ''
+  if (
+    normalizedExplicitName &&
+    normalizedTrustedName &&
+    normalizedExplicitName.toLowerCase() !== normalizedTrustedName.toLowerCase()
+  ) {
+    return null
+  }
+  const title = readFirstNonEmptyString(toolCall, ['title'])
+  const normalizedTitle = title ? stripRunPrefix(title) : ''
+
+  // Shape A: ACP 1.5 `call_mcp_tool` wrapper (handled BEFORE rejecting kind === 'execute')
+  // Reject any non-empty title other than `call_mcp_tool`, forbid heuristic entry on `officeChat`,
+  // and enforce a strict 3-group key whitelist with no duplicate aliases or extra keys.
+  const hasExplicitWrapperName =
+    normalizedExplicitName.toLowerCase() === 'call_mcp_tool' ||
+    normalizedTrustedName.toLowerCase() === 'call_mcp_tool'
+  const titleIsWrapper = normalizedTitle.toLowerCase() === 'call_mcp_tool'
+  const titleAllowsWrapper = !normalizedTitle || titleIsWrapper
+  const strictWrapper = parseStrictMcpWrapperInput(rawInput, { requireArgs: true })
+  const isWrapperCall =
+    titleAllowsWrapper &&
+    (hasExplicitWrapperName ||
+      (!officeChat &&
+        !normalizedExplicitName &&
+        !normalizedTrustedName &&
+        (titleIsWrapper || (!normalizedTitle && Boolean(strictWrapper)))))
+
+  if (isWrapperCall) {
+    if (!strictWrapper || !server.test(strictWrapper.serverName)) return null
+    if (hasDisallowedSubagentInputKey(strictWrapper.args)) return null
+    const matched = matchCoordinationTool(strictWrapper.toolName, true, officeChat)
+    if (!matched) return null
+    return { toolName: matched, args: strictWrapper.args }
+  }
+
+  // Shape B: Direct / prefixed `iipark-subagent` or `iipark-office` tool call
   // NEVER accept kind === 'execute' here (shell commands).
   if (rawKind === 'execute') return null
 
-  // If `name` (or `toolName`/`tool`) is present, NEVER fall back to approving via `title`.
-  const callName = normalizedExplicitName || (officeChat ? '' : normalizedTitle)
+  // If `name` (or `toolName`/`tool`) or trusted protocol metadata is present, NEVER fall back to
+  // approving via untrusted `title`; for `officeChat`, NEVER fall back to `title` at all.
+  const callName = normalizedExplicitName || normalizedTrustedName || (officeChat ? '' : normalizedTitle)
   if (!callName) return null
 
-  const explicitServer =
-    readFirstNonEmptyString(toolCall, SUBAGENT_SERVER_KEYS) ??
-    readFirstNonEmptyString(rawInput, SUBAGENT_SERVER_KEYS)
+  // Never trust model-controlled `rawInput.server*` to verify bare tool names in Shape B.
+  const explicitServer = trustedMeta.serverName ?? topLevelServer.value
 
   const matched = matchCoordinationTool(callName, Boolean(explicitServer), officeChat)
   if (!matched) return null
@@ -367,16 +619,22 @@ function extractIIParkSubagentCall(
  *
  * - Requires `hasSubagentMcp !== false`.
  * - Rejects `interaction_*`, destructive kinds, shell/file input keys (while permitting `workspace_path`),
- *   unverified bare `subagent_*` names, and `title` fallback when `name` is present.
+ *   unverified bare `subagent_*` names, and untrusted `title` fallback on `officeChat`.
+ * - Accepts trusted protocol-level tool/server metadata (Claude `claudeCode.toolName`, WorkBuddy
+ *   `codebuddy.ai/toolName`, Kiro `kiro.mcpTool.identity`) without weakening title spoofing guards.
  * - Handles ACP 1.5 `call_mcp_tool` wrappers (including `kind: 'execute'`) with mandatory valid `Arguments`.
  * - In `plan` mode, blocks `subagent_spawn({ workspace: 'worktree' })` and `subagent_approve_once`.
  */
 export function isSafeAutoApproveSubagentMcpToolCall(
   toolCall: Record<string, unknown>,
-  options?: { permissionMode?: AgentPermissionMode; hasSubagentMcp?: boolean; officeChat?: boolean }
+  options?: TrustedAcpToolMetaOptions & {
+    permissionMode?: AgentPermissionMode
+    hasSubagentMcp?: boolean
+    officeChat?: boolean
+  }
 ): boolean {
   if (options?.hasSubagentMcp === false || (options?.officeChat && !options.hasSubagentMcp)) return false
-  const extracted = extractIIParkSubagentCall(toolCall, options?.officeChat === true)
+  const extracted = extractIIParkSubagentCall(toolCall, options?.officeChat === true, options)
   if (!extracted) return false
   if (
     isSubagentToolBlockedByPermissionMode(

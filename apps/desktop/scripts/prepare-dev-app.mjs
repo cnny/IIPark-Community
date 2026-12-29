@@ -1,8 +1,38 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
-import { constants, copyFileSync, cpSync, mkdirSync, utimesSync } from 'node:fs'
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, realpathSync, utimesSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
+import { hardenMacPlists } from './macos-bundle.mjs'
 import metadata from '../package.json' with { type: 'json' }
+
+function findNodeIncludeDir() {
+  const candidates = []
+  if (process.env.IIPARK_NODE_INCLUDE_DIR) candidates.push(process.env.IIPARK_NODE_INCLUDE_DIR)
+  try {
+    const req = createRequire(import.meta.url)
+    const headersPkg = req('node-api-headers')
+    if (headersPkg?.include_dir) candidates.push(headersPkg.include_dir)
+  } catch {
+    // Optional dependency; fall through to Node installation headers.
+  }
+  candidates.push(path.resolve(path.dirname(process.execPath), '../include/node'))
+  try {
+    candidates.push(path.resolve(path.dirname(realpathSync(process.execPath)), '../include/node'))
+  } catch {
+    // Ignore realpath failure on exotic launchers.
+  }
+  const nodePrefix = process.config?.variables?.node_prefix
+  if (nodePrefix) candidates.push(path.join(nodePrefix, 'include/node'))
+  candidates.push('/usr/local/include/node', '/opt/homebrew/include/node')
+
+  for (const dir of candidates) {
+    if (dir && existsSync(path.join(dir, 'node_api.h'))) return dir
+  }
+  throw new Error(
+    `Could not locate node_api.h (checked: ${[...new Set(candidates)].join(', ')}). Set IIPARK_NODE_INCLUDE_DIR to your Node headers directory.`
+  )
+}
 
 // The Dock looks up the bundle on disk for the label and minimized-window badge.
 // Electron needs its frameworks inside that bundle. Only the live app code is linked.
@@ -16,10 +46,11 @@ if (process.platform === 'darwin') {
   const executable = path.join(contents, 'MacOS', productName)
   const resources = path.join(contents, 'Resources')
 
+  const nodeIncludeDir = findNodeIncludeDir()
   execFileSync('/usr/bin/xcrun', [
     'clang', '-fobjc-arc', '-bundle', '-undefined', 'dynamic_lookup',
     '-framework', 'Foundation', '-framework', 'CoreLocation',
-    '-I', path.resolve(path.dirname(process.execPath), '../include/node'),
+    '-I', nodeIncludeDir,
     path.join(desktop, 'native/location.m'), '-o', path.join(desktop, 'build/location.node')
   ])
 
@@ -41,13 +72,13 @@ if (process.platform === 'darwin') {
     CFBundleName: productName,
     CFBundleDisplayName: productName,
     CFBundleExecutable: productName,
-    CFBundleIdentifier: metadata.appId + '.dev',
     NSLocationUsageDescription: locationUsage,
     NSLocationWhenInUseUsageDescription: locationUsage,
     CFBundleIconFile: iconFileName
   })) {
     execFileSync('/usr/bin/plutil', ['-replace', key, '-string', value, plist])
   }
+  hardenMacPlists(contents, { appId: metadata.appId + '.dev' })
 
   // Launch Services checks the outer bundle's modification time for icon changes.
   const now = new Date()

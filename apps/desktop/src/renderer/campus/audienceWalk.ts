@@ -1,7 +1,7 @@
 import { getLanguage, t as tr } from '../state/i18n.js'
 import type { EscalationItem, EscalationTone } from '../../shared/company.js'
 import { GATE_JUNCTION, OFFICE_JUNCTION, OFFICE_AISLE_U, type CampusCell, type LandmarkPaths } from '../../shared/landmarkPaths.js'
-import type { PublicStop } from './publicWalk.js'
+import type { buildPublicWalks, PublicStop } from './publicWalk.js'
 import {
   BOSS_GUEST_V, BOSS_SEAT, GATE, SECRETARY_SEAT, SOFA_SEATS, OFFICE_DOOR, STUDIO_SEAT_X, easeSmooth, project
 } from './pixels.js'
@@ -175,6 +175,32 @@ export function publicBoss(stop: PublicStop, paths?: LandmarkPaths): Route {
   return { roomId: stop.landmarkId ?? 'public', points, length: points.at(-1)!.distance, publicStop: stop }
 }
 
+type Park = ReturnType<typeof buildPublicWalks>
+type WalkProgram = { readonly paused: boolean; pick(x: number, y: number): string | undefined }
+
+export function pickCampusEntity<P extends WalkProgram>(program: P | undefined, x: number, y: number) {
+  if (!program || program.paused) return null
+  const id = program.pick(x, y)
+  return id ? { type: 'entity' as const, program, id, x, y } : null
+}
+
+// Both the live canvas and a play session resolve a tap on the same roads.
+// Elevated landmarks and entrances keep their normal walk-to-door behavior.
+export function pickCampusWalk<P extends WalkProgram>(program: P | undefined, park: Park,
+  x: number, y: number, landmarkId?: string, pixelX = x, pixelY = y) {
+  const stop = program?.paused ? undefined : park.pick(x, y, landmarkId)
+  if (!landmarkId && !stop?.landmarkId) {
+    const hit = pickCampusEntity(program, pixelX, pixelY)
+    if (hit) return hit
+  }
+  return { type: 'walk' as const, stop }
+}
+
+export function reroutePublicStop(previous: PublicStop, park: Park, paths?: LandmarkPaths) {
+  const stop = previous.landmarkId ? park.pick(previous.x, previous.y, previous.landmarkId) : park.routeAt(previous)
+  return stop && { stop, route: publicBoss(stop, paths) }
+}
+
 export function bossSpaceRoute(roomId: string, entrance: PublicStop, standing: Point, paths?: LandmarkPaths): Route {
   const points = fromOffice([...entrance.points, standing], paths)
   // The public route ends exactly at the threshold. Only the last leg is indoors.
@@ -215,18 +241,26 @@ function commonDistance(a: Route, b: Route) {
 export type TravelStep = number | ((remainingSeconds: number) => number)
 
 export function advanceBoss(walk: BossWalk, target: Route | undefined, dt: TravelStep, reduced: boolean) {
-  if (reduced || !walk.route) {
+  // Reduced motion skips animation, but public walks still traverse the
+  // resolved route, including a shortcut or a return to a shared junction.
+  const instantWalk = reduced && !!target?.publicStop
+  if ((reduced && !instantWalk) || !walk.route) {
     walk.route = target
-    walk.distance = reduced && target ? target.length : 0
+    walk.distance = reduced && !instantWalk && target ? target.length : 0
   }
-  if (target && !reduced && walk.route && walk.target !== target && walk.distance >= walk.route.points[officeLanding].distance) {
+  if (target && (!reduced || instantWalk) && walk.route && walk.target !== target && walk.distance >= walk.route.points[officeLanding].distance) {
     shortcut(walk, target)
   }
   walk.target = target
   if (!walk.route) return
   let goal = 0
+  let firstLeg: { points: Route['points']; fromDistance: number; distance: number } | undefined
   if (target) {
     const fork = walk.route === target ? target.length : commonDistance(walk.route, target)
+    if (instantWalk && walk.distance > fork) {
+      firstLeg = { points: walk.route.points, fromDistance: walk.distance, distance: fork }
+      walk.distance = fork
+    }
     if (walk.distance <= fork) walk.route = target
     goal = walk.route === target ? target.length : fork
   }
@@ -241,7 +275,10 @@ export function advanceBoss(walk: BossWalk, target: Route | undefined, dt: Trave
   const speed = returning && !target?.publicStop ? WALK_SPEED
     : publicStop && walk.distance >= landing ? Math.max(175, Math.min((length - landing) / 2.5, Math.abs(delta) * 2))
     : inHall ? Math.max(145, (entry - landing) / 1.7) : 103
-  const step = speed * (typeof dt === 'number' ? dt : dt(!target || walk.route === target ? Math.abs(delta) / speed : Infinity))
+  const step = instantWalk ? Infinity
+    : speed * (typeof dt === 'number' ? dt : dt(!target || walk.route === target ? Math.abs(delta) / speed : Infinity))
+  // Distances refer to the resolved route, including any shortcut taken this frame.
+  const fromDistance = walk.distance
   walk.distance = Math.abs(delta) <= step ? goal : walk.distance + Math.sign(delta) * step
   if (!target && !walk.distance) {
     walk.route = undefined
@@ -251,7 +288,7 @@ export function advanceBoss(walk: BossWalk, target: Route | undefined, dt: Trave
   const distance = walk.distance
   return {
     ...sample(points, distance, returning ? -1 : 1),
-    roomId, distance, returning,
+    roomId, distance, fromDistance, firstLeg, returning,
     public: !!publicStop,
     arrived: walk.route === target && distance === length,
     remaining: length - distance,
@@ -337,12 +374,19 @@ export function landmarkRoute(roomId: string, paths: LandmarkPaths, edgeIndex = 
 }
 
 // The fixed station is outside the regular door graph. Follow the two
-// rear edges from the current network origin to its inner landing.
-export function facilityRoute(site: { x: number; y: number }, paths?: LandmarkPaths) {
+// rear edges from the current network origin to its inner landing, projected
+// onto the active terrain surface so the worker follows slopes instead of clipping.
+export function facilityRoute(site: { x: number; y: number; z?: number }, paths?: LandmarkPaths) {
   const edge = GATE_JUNCTION[0]
-  return visitRoute('meeting', 'deck:power', path([
-    paths?.access ? entry : junction, project(edge, edge), project(GATE.v, edge), [site.x - 42, site.y + 21]
-  ]))
+  const groundWaypoints: CampusCell[] = [
+    paths?.access ? GATE_JUNCTION : OFFICE_JUNCTION,
+    [edge, edge],
+    [GATE.v, edge]
+  ]
+  const projected = projectRoute(groundWaypoints, paths)
+  const landingX = site.x - 42, landingY = site.y + 21
+  const landingZ = site.z ?? projected.at(-1)?.[2] ?? 0
+  return visitRoute('meeting', 'deck:power', path([...projected, [landingX, landingY, landingZ]]))
 }
 
 export function gateApproach(authored = false) {

@@ -1,7 +1,6 @@
 import { t, useLanguage, subscribeLanguage } from './state/i18n.js'
 import type { Translate } from '../shared/i18n.js'
 import { FolderOpen, MessageCircle, MessagesSquare, UserRoundPlus } from 'lucide-react'
-import { OfficeQueue } from './components/OfficeQueue.js'
 import { BossAccountEntry, BossAccountPanel, BossAccountProvider } from './components/editionBossAccount.js'
 import { useBossChats } from './state/bossChats.js'
 import { shortcutActions } from '../shared/shortcuts.js'
@@ -9,22 +8,27 @@ import { shortcutFromEvent, useShortcuts } from './state/shortcuts.js'
 import { useCampusEdition } from './editionCampus.js'
 import { pendingMeeting } from './state/editionEvents.js'
 import './styles/edition.css'
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Component, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MEETING_ROOM_ID, type EscalationItem } from '../shared/company.js'
 import { LIBRARY_ID } from '../shared/campusLayout.js'
 import { CampusCanvas, type CampusCanvasHandle } from './campus/CampusCanvas.js'
-import type { AgentKind } from '../shared/types.js'
+import type { AgentKind, LocalSessionSummary } from '../shared/types.js'
 import type { ArrivalSequence } from './campus/arrivals.js'
 import { CampusEnvironmentProvider } from './campus/environment.js'
 import { brandLogo, engineLabel, IIParkIcon } from './campus/pixels.js'
 import { useCampusQuotas } from './components/PowerStation.js'
-import { SecretaryPicker } from './components/SecretaryPicker.js'
-import { CampusGuide } from './components/CampusGuide.js'
-import { HireModal } from './components/HireModal.js'
-import { EmployeeChatModal } from './components/EmployeeChatModal.js'
 import { SecretaryReminders, SoulToast, type ParkNotice } from './components/SoulToast.js'
-import { ipcMessage, playIIParkCue, useIIParkState, useIIParkStore } from './state/store.js'
+import { SurfaceErrorBoundary } from './components/SurfaceErrorBoundary.js'
+import { ipcMessage, playIIParkCue, useHud, useIIParkState, useIIParkStore } from './state/store.js'
 
+const MemoCampusCanvas = memo(CampusCanvas)
+const EMPTY_BOSS_SESSIONS: LocalSessionSummary[] = []
+
+const OfficeQueue = lazy(() => import('./components/OfficeQueue.js').then(module => ({ default: module.OfficeQueue })))
+const SecretaryPicker = lazy(() => import('./components/SecretaryPicker.js').then(module => ({ default: module.SecretaryPicker })))
+const CampusGuide = lazy(() => import('./components/CampusGuide.js').then(module => ({ default: module.CampusGuide })))
+const HireModal = lazy(() => import('./components/HireModal.js').then(module => ({ default: module.HireModal })))
+const EmployeeChatModal = lazy(() => import('./components/EmployeeChatModal.js').then(module => ({ default: module.EmployeeChatModal })))
 const StudioDrawer = lazy(() => import('./components/StudioDrawer.js').then(module => ({ default: module.StudioDrawer })))
 const BossChatModal = lazy(() => import('./components/BossChatModal.js').then(module => ({ default: module.BossChatModal })))
 const SecretaryModal = lazy(() => import('./components/SecretaryModal.js').then(module => ({ default: module.SecretaryModal })))
@@ -125,7 +129,7 @@ export function App() {
     )
   }
 
-  if (choosingSecretary) return <section className="secretary-welcome"><SecretaryPicker /></section>
+  if (choosingSecretary) return <section className="secretary-welcome"><Suspense fallback={null}><SecretaryPicker /></Suspense></section>
   return <BossAccountProvider><CampusApp guideOpen={guideOpen} setGuideOpen={setGuideOpen} /></BossAccountProvider>
 }
 
@@ -141,7 +145,15 @@ export function createParkNotice(message: NoticeSource): ParkNotice {
 function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOpen: (open: boolean) => void }) {
   const store = useIIParkStore()
   const error = useIIParkState(s => s.error)
-  const hud = useIIParkState((s) => s.hud)
+  const meetings = useHud('meetings')
+  const threads = useHud('threads')
+  const roster = useHud('roster')
+  const queue = useHud('queue')
+  const config = useHud('config')
+  const hudProjects = useHud('projects')
+  const rooms = useIIParkState(s => s.hud?.layout.rooms)
+  const secretaryName = useIIParkState(s => s.hud?.secretary.name)
+  const lastCompletion = useIIParkState(s => s.hud?.recentCompleted[0]?.updatedAt)
   const appInfo = useIIParkState((s) => s.appInfo)
   const update = useIIParkState(s => s.desktopUpdate)
   const readyVersion = update?.phase === 'ready' ? update.version : null
@@ -150,7 +162,7 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
     : t('common.settings')
   const { shortcuts, label: shortcutLabel, title: shortcutTitle } = useShortcuts()
   const accounts = useIIParkState(s => s.accounts)
-  const unavailableAccounts = Object.values(accounts?.providers ?? {}).filter(a => a.loadError)
+  const unavailableAccounts = useMemo(() => Object.values(accounts?.providers ?? {}).filter(a => a.loadError), [accounts])
   const destination = useIIParkState((s) => s.destination)
 
   const canvasRef = useRef<CampusCanvasHandle | null>(null)
@@ -166,9 +178,9 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
   const [meetingId, setMeetingId] = useState<string>()
   const [newMeeting, setNewMeeting] = useState(false)
   const lastMeeting = useRef<string | undefined>(undefined)
-  const selectedMeeting = hud?.meetings.find(m => m.id === meetingId)
-  const waitingMeeting = pendingMeeting(hud?.meetings)
-  const openTabs = hud?.meetings.filter(m => !m.archived) ?? []
+  const selectedMeeting = meetings.find(m => m.id === meetingId)
+  const waitingMeeting = pendingMeeting(meetings)
+  const openTabs = meetings.filter(m => !m.archived)
   const awaitingDispatch = openTabs.filter(m => m.status === 'concluded' && m.undispatchedActionCount > 0)
   const dispatchCount = awaitingDispatch.reduce((sum, m) => sum + m.undispatchedActionCount, 0)
   const { intlLocale } = useLanguage()
@@ -189,7 +201,7 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
   const [secretaryMentionBotId, setSecretaryMentionBotId] = useState<string | undefined>(undefined)
   const replies = useIIParkState(s => s.secretaryReplies)
   const previousReplies = useRef(replies)
-  const unreadThreads = hud?.threads.filter(t => replies.get(t.id)?.unread) ?? []
+  const unreadThreads = threads.filter(t => replies.get(t.id)?.unread)
   const firstUnreadId = unreadThreads[0]?.id
   // Keep the report and its visitor together when reading clears the queue entry.
   const [audience, setAudience] = useState<EscalationItem>()
@@ -200,13 +212,13 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [hireOpen, setHireOpen] = useState<false | 'menu' | 'quick'>(false)
   const [watchingThreadId, setWatchingThreadId] = useState<string>()
-  const interview = hud?.threads.find(thread => thread.recruitment)
+  const interview = threads.find(thread => thread.recruitment)
   const [settingsOpen, setSettingsOpen] = useState<false | 'providers' | 'campus' | 'boss' | AgentKind>(false)
   const [profileBotId, setProfileBotId] = useState<string | null>(null)
   const [notebookBotId, setNotebookBotId] = useState<string | null>(null)
   const [employeeChat, setEmployeeChat] = useState<{ botId: string; sessionId?: string; fromWalk?: boolean; newHire?: boolean; workItemId?: string }>()
-  const chatMember = employeeChat && hud?.roster.find(r => r.botId === employeeChat.botId)
-  const openEmployeeChat = (botId: string, sessionId?: string) => setEmployeeChat({ botId, sessionId })
+  const chatMember = employeeChat && roster.find(r => r.botId === employeeChat.botId)
+  const openEmployeeChat = useCallback((botId: string, sessionId?: string) => setEmployeeChat({ botId, sessionId }), [])
   const [sessionTarget, setSessionTarget] = useState<SessionDialogTarget | null>(null)
   const [notice, setNotice] = useState<ParkNotice | null>(null)
 
@@ -221,16 +233,18 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
     if (readyVersion) notify(translate => translate('updates.ready', { version: readyVersion }))
   }, [notify, readyVersion])
 
-  const quotas = useCampusQuotas(hud?.secretary.name, notify)
+  const quotas = useCampusQuotas(secretaryName, notify)
   const projects = useIIParkState(s => s.projects)
-  const rosterKey = hud?.roster.filter(r => !r.retired).map(r => r.botId).join(',')
-  const lastCompletion = hud?.recentCompleted[0]?.updatedAt
+  const rosterKey = useMemo(() => roster.filter(r => !r.retired).map(r => r.botId).join(','), [roster])
   useEffect(() => {
+    void store.refreshLibrary()
+  }, [store, projects, rosterKey, lastCompletion])
+  useEffect(() => {
+    if (!libraryOpen) return
     const refresh = () => { void store.refreshLibrary() }
-    refresh()
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
-  }, [store, projects, rosterKey, lastCompletion])
+  }, [store, libraryOpen])
 
   useEffect(() => {
     return () => {
@@ -252,14 +266,14 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
       canvasRef.current?.fit()
     } else setSecretaryOpen(false)
   }, [])
-  const edition = useCampusEdition({ active: onCampus && !watchingThreadId && !guideOpen, quotas, queued: !!hud?.queue.length, arrivals, notify, showOverview })
+  const edition = useCampusEdition({ active: onCampus && !watchingThreadId && !guideOpen, quotas, queued: !!queue.length, arrivals, notify, showOverview })
   const { dismiss, closePanel, escape, modalOpen } = edition
   const guideOnCampus = guideOpen && onCampus && !watchingThreadId && !modalOpen && !edition.panel && !edition.focusedRoom
 
   // Follow store.destination (e.g. after hiring or external navigation)
   useEffect(() => {
-    if (!destination || !hud) return
-    const member = hud.roster.find((r) => r.botId === destination.botId && !r.retired)
+    if (!destination) return
+    const member = roster.find((r) => r.botId === destination.botId && !r.retired)
     if (member) {
       dismiss()
       const roomId = member.studioId ?? `studio-${member.botId}`
@@ -272,11 +286,11 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
     }
     if (destination.line) notify(destination.line)
     store.clearDestination()
-  }, [destination, hud, notify, store, dismiss])
+  }, [destination, roster, notify, store, dismiss])
 
   const activeRoster = useMemo(
-    () => (hud?.roster ?? []).filter((r) => !r.retired),
-    [hud?.roster]
+    () => roster.filter((r) => !r.retired),
+    [roster]
   )
   const previousRoster = useRef(activeRoster)
   useEffect(() => {
@@ -288,32 +302,32 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
       const kind = stats.praised > prior.praised ? 'approve' : stats.revised > prior.revised ? 'revise' : null
       if (!kind) continue
       canvasRef.current?.celebrate(botId, kind)
-      playIIParkCue(kind, hud?.config.ui.soundEnabled)
+      playIIParkCue(kind, config.ui.soundEnabled)
     }
-  }, [activeRoster, hud?.config.ui.soundEnabled])
+  }, [activeRoster, config.ui.soundEnabled])
 
-  const projectCount = hud?.projects.length ?? 0
+  const projectCount = hudProjects.length
 
   const selectedRoom = useMemo(() => {
-    if (!selectedRoomId || !hud) return undefined
-    return hud.layout.rooms.find((r) => r.id === selectedRoomId)
-  }, [selectedRoomId, hud])
+    if (!selectedRoomId || !rooms) return undefined
+    return rooms.find((r) => r.id === selectedRoomId)
+  }, [selectedRoomId, rooms])
 
   const selectedMember = useMemo(() => {
-    if (!selectedRoomId || !hud) return undefined
+    if (!selectedRoomId) return undefined
     return activeRoster.find(
       (r) => r.studioId === selectedRoomId || `studio-${r.botId}` === selectedRoomId
     )
-  }, [selectedRoomId, hud, activeRoster])
+  }, [selectedRoomId, activeRoster])
 
   useEffect(() => {
-    if (!selectedRoomId || !hud || selectedMember || selectedRoom || selectedRoomId === 'boss') return
+    if (!selectedRoomId || selectedMember || selectedRoom || selectedRoomId === 'boss') return
     setSelectedRoomId(undefined)
     setSelectedTaskId(undefined)
     setSelectedRobotId(undefined)
-  }, [selectedRoomId, selectedMember, selectedRoom, hud])
+  }, [selectedRoomId, selectedMember, selectedRoom])
 
-  const officeId = hud?.layout.rooms.find(room => room.kind === 'boss_office')?.id ?? 'boss'
+  const officeId = rooms?.find(room => room.kind === 'boss_office')?.id ?? 'boss'
 
   const openMeeting = useCallback((id: string) => {
     dismiss()
@@ -367,13 +381,13 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
     const previous = previousReplies.current
     previousReplies.current = replies
     if (secretaryOpen || previous === replies) return
-    const thread = hud?.threads.find(t => {
+    const thread = threads.find(t => {
       const reply = replies.get(t.id)
       return reply?.unread && reply.id !== previous.get(t.id)?.id
     })
     if (!thread || thread.openCards > 0 || (watchingInterview && thread.id === interview?.id)) return
     notify({ kind: 'reply', threadId: thread.id, text: thread.title })
-  }, [replies, hud?.threads, secretaryOpen, watchingInterview, interview?.id, notify])
+  }, [replies, threads, secretaryOpen, watchingInterview, interview?.id, notify])
 
   const previousInterview = useRef(interview)
   useEffect(() => {
@@ -389,14 +403,14 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
 
   const openAudience = useCallback(
     (taskId?: string) => {
-      const entry = taskId ? hud?.queue.find(item => item.id === taskId) : hud?.queue[0]
+      const entry = taskId ? queue.find(item => item.id === taskId) : queue[0]
       if (!entry) {
         notify(translate => translate(taskId ? 'app.handled' : 'app.empty'))
         return
       }
       setAudience(entry)
     },
-    [hud?.queue, notify]
+    [queue, notify]
   )
 
   const focusStudioByBot = useCallback(
@@ -474,12 +488,9 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
           setSessionTarget(null)
         } else if (employeeChat) {
           setEmployeeChat(undefined)
-        } else if (notebookBotId) {
-          // The notebook checks both drafts before closing.
-          return
         } else if (profileBotId) {
           setProfileBotId(null)
-        } else if (settingsOpen) {
+        } else if (settingsOpen === 'boss') {
           setSettingsOpen(false)
         } else if (hireOpen) {
           setHireOpen(false)
@@ -561,8 +572,36 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
     openAudience
   ])
 
-  const config = hud!.config
   const reply = notice?.kind === 'reply' && replies.get(notice.threadId)?.unread ? notice : undefined
+
+  const handleOverviewReady = useCallback(() => setWaitingForOverview(false), [])
+  const handleWalkChat = useCallback((botId: string) => setEmployeeChat({ botId, fromWalk: true }), [])
+  const handleOpenSettings = useCallback((kind?: AgentKind) => setSettingsOpen(kind ?? 'providers'), [])
+  const handleOpenCampusSettings = useCallback(() => setSettingsOpen('campus'), [])
+  const handleOpenBossComputer = useCallback((sessionId?: string) => setBossComputer({ sessionId }), [])
+  const handleOpenSecretaryCanvas = useCallback(() => openSecretary(undefined, firstUnreadId), [openSecretary, firstUnreadId])
+  const handleOpenProjects = useCallback(() => setProjectsOpen(true), [])
+  const handleOpenHire = useCallback(() => setHireOpen('menu'), [])
+  const handleQuickHire = useCallback(() => setHireOpen('quick'), [])
+
+  // Pause the background 2D campus simulation/rAF loop whenever a full-viewport modal
+  // or overlay covers the campus. Keep it live for side drawers and campus tools.
+  const canvasPaused = Boolean(
+    meetingId ||
+    newMeeting ||
+    bossComputer ||
+    secretaryOpen ||
+    audienceOpen ||
+    libraryOpen ||
+    projectsOpen ||
+    hireOpen ||
+    settingsOpen ||
+    profileBotId ||
+    notebookBotId ||
+    employeeChat ||
+    sessionTarget ||
+    modalOpen
+  )
 
   return (
     <CampusEnvironmentProvider city={config.ui.city}>
@@ -592,7 +631,7 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
             {firstUnreadId ? <b aria-label={t('app.unreadChats', { value: number(unreadThreads.length) })}>{number(unreadThreads.length)}</b> :
               !showReview && shortcuts.secretary && <kbd>{shortcutLabel('secretary')}</kbd>}
           </button>
-          <button type="button" data-guide="hire" aria-label={t('app.staff')} title={shortcutTitle('hire', t('app.staff'))} onClick={() => setHireOpen('menu')}>
+          <button type="button" data-guide="hire" aria-label={t('app.staff')} title={shortcutTitle('hire', t('app.staff'))} onClick={handleOpenHire}>
             <UserRoundPlus size={17} />{t('app.staff')}
           </button>
           {edition.toolbar}
@@ -605,31 +644,32 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
       </header>
 
       <main>
-        <CampusCanvas
+        <MemoCampusCanvas
           ref={canvasRef}
+          paused={canvasPaused}
           arrivals={arrivals}
           canWalk={edition.canWalk || guideOnCampus}
-          onOverviewReady={waitingForOverview ? () => setWaitingForOverview(false) : undefined}
+          onOverviewReady={waitingForOverview ? handleOverviewReady : undefined}
           {...edition.canvasProps}
           walkChatId={employeeChat?.fromWalk ? chatMember?.botId : undefined}
-          onWalkChat={botId => setEmployeeChat({ botId, fromWalk: true })}
+          onWalkChat={handleWalkChat}
           onOpenChat={openEmployeeChat}
           quotas={quotas}
-          onOpenSettings={kind => setSettingsOpen(kind ?? 'providers')}
-          onOpenCampusSettings={() => setSettingsOpen('campus')}
+          onOpenSettings={handleOpenSettings}
+          onOpenCampusSettings={handleOpenCampusSettings}
           meetingId={roomMeeting?.id}
           selectedRoomId={audienceOpen ? officeId : edition.focusedRoom ?? selectedMeeting?.roomId ?? selectedRoomId}
           selectedTaskId={selectedTaskId}
           highlightProjectId={highlightProjectId}
           audience={audience}
           onSelectRoom={handleSelectRoom}
-          bossSessions={bossChats.sessions ?? []}
-          onOpenBossComputer={sessionId => setBossComputer({ sessionId })}
-          onOpenSecretary={() => openSecretary(undefined, firstUnreadId)}
+          bossSessions={bossChats.sessions ?? EMPTY_BOSS_SESSIONS}
+          onOpenBossComputer={handleOpenBossComputer}
+          onOpenSecretary={handleOpenSecretaryCanvas}
           onOpenAudience={openAudience}
-          onOpenProjects={() => setProjectsOpen(true)}
-          onOpenHire={() => setHireOpen('menu')}
-          onQuickHire={() => setHireOpen('quick')}
+          onOpenProjects={handleOpenProjects}
+          onOpenHire={handleOpenHire}
+          onQuickHire={handleQuickHire}
           onDirectoryChange={guideOpen ? setDirectoryOpen : undefined}
           interview={interview}
           watchingInterview={watchingInterview}
@@ -639,35 +679,41 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
 
         {edition.dialogue}
         {edition.panel ?? (meetingId ? (
-          <Suspense fallback={<aside className="meeting-drawer"><div className="scroll">{t('app.meeting') + ' · ' + t('common.loading')}</div></aside>}>
-            <MeetingDrawer meetingId={meetingId} onSelect={openMeeting} onNew={() => setNewMeeting(true)}
-              onClose={() => handleSelectRoom(undefined)} onNotify={notify} />
-          </Suspense>
+          <SurfaceErrorBoundary variant="inline" resetKey={meetingId} title={t('app.meeting')} onClose={() => handleSelectRoom(undefined)}>
+            <Suspense fallback={<aside className="meeting-drawer"><div className="scroll">{t('app.meeting') + ' · ' + t('common.loading')}</div></aside>}>
+              <MeetingDrawer meetingId={meetingId} onSelect={openMeeting} onNew={() => setNewMeeting(true)}
+                onClose={() => handleSelectRoom(undefined)} onNotify={notify} />
+            </Suspense>
+          </SurfaceErrorBoundary>
         ) : selectedMember ? (
-          <Suspense fallback={<section className="studio-profile" role="status">{t('app.studio') + ' · ' + t('common.loading')}</section>}>
-            <StudioDrawer
-              key={selectedMember.botId}
-              member={selectedMember}
-              onNavigateMeeting={openMeeting}
-              selectedTaskId={selectedTaskId}
-              initialRobotId={selectedRobotId}
-              chatOpen={!!employeeChat}
-              onClose={() => handleSelectRoom(undefined)}
-              onOpenProfile={(botId) => setProfileBotId(botId)}
-              onOpenNotebook={(botId) => setNotebookBotId(botId)}
-              onOpenChat={openEmployeeChat}
-              onOpenSession={(sessionId, taskId, employeeName, taskTitle, robotId) =>
-                setSessionTarget({ sessionId, taskId, employeeName, taskTitle, robotId })
-              }
-              onNotify={notify}
-            />
-          </Suspense>
+          <SurfaceErrorBoundary variant="inline" resetKey={selectedMember.botId} title={t('app.studio')} onClose={() => handleSelectRoom(undefined)}>
+            <Suspense fallback={<section className="studio-profile" role="status">{t('app.studio') + ' · ' + t('common.loading')}</section>}>
+              <StudioDrawer
+                key={selectedMember.botId}
+                member={selectedMember}
+                onNavigateMeeting={openMeeting}
+                selectedTaskId={selectedTaskId}
+                initialRobotId={selectedRobotId}
+                chatOpen={!!employeeChat}
+                onClose={() => handleSelectRoom(undefined)}
+                onOpenProfile={(botId) => setProfileBotId(botId)}
+                onOpenNotebook={(botId) => setNotebookBotId(botId)}
+                onOpenChat={openEmployeeChat}
+                onOpenSession={(sessionId, taskId, employeeName, taskTitle, robotId) =>
+                  setSessionTarget({ sessionId, taskId, employeeName, taskTitle, robotId })
+                }
+                onNotify={notify}
+              />
+            </Suspense>
+          </SurfaceErrorBoundary>
         ) : selectedRoomId === officeId ? (
           <>
             {edition.bossDetails}
-            <OfficeQueue key={store.spaceKey} queue={hud!.queue} roster={activeRoster} onSelect={openAudience}
-              onOpenTask={item => setEmployeeChat({ botId: item.botId, sessionId: item.sessionId, workItemId: item.id })}
-              onClose={() => handleSelectRoom(undefined)} />
+            <Suspense fallback={null}>
+              <OfficeQueue key={store.spaceKey} queue={queue} roster={activeRoster} onSelect={openAudience}
+                onOpenTask={item => setEmployeeChat({ botId: item.botId, sessionId: item.sessionId, workItemId: item.id })}
+                onClose={() => handleSelectRoom(undefined)} />
+            </Suspense>
           </>
         ) : null)}
       </main>
@@ -675,171 +721,202 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
       {/* Modals & Drawers */}
       {edition.modal}
       {newMeeting && (
-        <Suspense fallback={<div className="iipark-backdrop" role="status">{t('app.meeting') + ' · ' + t('common.loading')}</div>}>
-          <NewMeetingModal onClose={() => setNewMeeting(false)}
-            onCreated={openMeeting} onHistory={openMeeting} />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey="new-meeting" title={t('app.meeting')} onClose={() => setNewMeeting(false)}>
+          <Suspense fallback={<div className="iipark-backdrop" role="status">{t('app.meeting') + ' · ' + t('common.loading')}</div>}>
+            <NewMeetingModal onClose={() => setNewMeeting(false)}
+              onCreated={openMeeting} onHistory={openMeeting} />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {bossComputer && (
-        <Suspense fallback={null}>
-          <BossChatModal
-            {...bossChats}
-            initialId={bossComputer.sessionId}
-            onSettings={() => setSettingsOpen('providers')}
-            onClose={() => setBossComputer(undefined)}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={bossComputer.sessionId ?? 'boss-chat'} onClose={() => setBossComputer(undefined)}>
+          <Suspense fallback={null}>
+            <BossChatModal
+              {...bossChats}
+              initialId={bossComputer.sessionId}
+              onSettings={() => setSettingsOpen('providers')}
+              onClose={() => setBossComputer(undefined)}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
       {secretaryOpen && (
-        <Suspense fallback={<div className="iipark-backdrop" role="status">{t('app.secretary') + ' · ' + t('common.loading')}</div>}>
-          <SecretaryModal
-            {...edition.secretaryProps}
-            initialThreadId={secretaryTarget?.threadId}
-            focusPending={secretaryTarget?.pending}
-            onSettings={() => setSettingsOpen('providers')}
-            onRecruited={chatWithNewHire}
-            onInterview={watchInterview}
-            initialMentionBotId={secretaryMentionBotId}
-            initialFile={dispatchFile}
-            onClose={() => setSecretaryOpen(false)}
-            onNavigateMeeting={openMeeting}
-            onNavigateStudio={(botId, taskId) => focusStudioByBot(botId, taskId)}
-            onOpenNotebook={(botId) => setNotebookBotId(botId)}
-            onNotify={notify}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={secretaryTarget?.threadId ?? 'secretary'} title={t('app.secretary')} onClose={() => setSecretaryOpen(false)}>
+          <Suspense fallback={<div className="iipark-backdrop" role="status">{t('app.secretary') + ' · ' + t('common.loading')}</div>}>
+            <SecretaryModal
+              {...edition.secretaryProps}
+              initialThreadId={secretaryTarget?.threadId}
+              focusPending={secretaryTarget?.pending}
+              onSettings={() => setSettingsOpen('providers')}
+              onRecruited={chatWithNewHire}
+              onInterview={watchInterview}
+              initialMentionBotId={secretaryMentionBotId}
+              initialFile={dispatchFile}
+              onClose={() => setSecretaryOpen(false)}
+              onNavigateMeeting={openMeeting}
+              onNavigateStudio={(botId, taskId) => focusStudioByBot(botId, taskId)}
+              onOpenNotebook={(botId) => setNotebookBotId(botId)}
+              onNotify={notify}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {audienceOpen && (
-        <Suspense fallback={null}>
-          <AudienceModal
-            selected={audience}
-            onClose={() => setAudience(undefined)}
-            onSelect={setAudience}
-            onOpenChat={(botId, sessionId, workItemId) => {
-              setAudience(undefined)
-              setEmployeeChat({ botId, sessionId, workItemId })
-            }}
-            onOpenSession={(sessionId, taskId, employeeName, taskTitle, robotId, workItemId) =>
-              setSessionTarget({ sessionId, taskId, employeeName, taskTitle, robotId, workItemId })
-            }
-            onNotify={notify}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={audience?.id ?? 'audience'} title={t('app.audience')} onClose={() => setAudience(undefined)}>
+          <Suspense fallback={null}>
+            <AudienceModal
+              selected={audience}
+              onClose={() => setAudience(undefined)}
+              onSelect={setAudience}
+              onOpenChat={(botId, sessionId, workItemId) => {
+                setAudience(undefined)
+                setEmployeeChat({ botId, sessionId, workItemId })
+              }}
+              onOpenSession={(sessionId, taskId, employeeName, taskTitle, robotId, workItemId) =>
+                setSessionTarget({ sessionId, taskId, employeeName, taskTitle, robotId, workItemId })
+              }
+              onNotify={notify}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
-      {libraryOpen && <Suspense fallback={null}>
-        <SkillLibrary roster={activeRoster} onClose={() => setLibraryOpen(false)} />
-      </Suspense>}
+      {libraryOpen && (
+        <SurfaceErrorBoundary variant="dialog" resetKey="skill-library" title={t('app.library')} onClose={() => setLibraryOpen(false)}>
+          <Suspense fallback={null}>
+            <SkillLibrary roster={activeRoster} onClose={() => setLibraryOpen(false)} />
+          </Suspense>
+        </SurfaceErrorBoundary>
+      )}
 
       {projectsOpen && (
-        <Suspense fallback={null}>
-          <ProjectLibraryDrawer
-            onDispatch={(path, project, botId) => {
-              setProjectsOpen(false)
-              openSecretary(botId)
-              setDispatchFile({ path, project })
-            }}
-            highlightProjectId={highlightProjectId}
-            onHighlightProject={setHighlightProjectId}
-            onClose={() => setProjectsOpen(false)}
-            onNotify={notify}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey="projects" title={t('app.projects')} onClose={() => setProjectsOpen(false)}>
+          <Suspense fallback={null}>
+            <ProjectLibraryDrawer
+              onDispatch={(path, project, botId) => {
+                setProjectsOpen(false)
+                openSecretary(botId)
+                setDispatchFile({ path, project })
+              }}
+              highlightProjectId={highlightProjectId}
+              onHighlightProject={setHighlightProjectId}
+              onClose={() => setProjectsOpen(false)}
+              onNotify={notify}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {hireOpen && (
-        <HireModal
-          initialMode={hireOpen}
-          onClose={() => setHireOpen(false)}
-          onQuickHired={name => {
-            setHireOpen(false)
-            notify(translate => translate('app.joined', { value: name }))
-          }}
-          interview={interview}
-          onInterview={watchInterview}
-          onReview={reviewInterview}
-          onRehired={botId => {
-            setHireOpen(false)
-            store.visit(botId, undefined, () => t('app.welcome'))
-          }}
-        />
+        <SurfaceErrorBoundary variant="dialog" resetKey={hireOpen} title={t('app.staff')} onClose={() => setHireOpen(false)}>
+          <Suspense fallback={null}>
+            <HireModal
+              initialMode={hireOpen}
+              onClose={() => setHireOpen(false)}
+              onQuickHired={name => {
+                setHireOpen(false)
+                notify(translate => translate('app.joined', { value: name }))
+              }}
+              interview={interview}
+              onInterview={watchInterview}
+              onReview={reviewInterview}
+              onRehired={botId => {
+                setHireOpen(false)
+                store.visit(botId, undefined, () => t('app.welcome'))
+              }}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {settingsOpen === 'boss' ? (
-        <BossAccountPanel onClose={() => setSettingsOpen(false)} />
+        <SurfaceErrorBoundary variant="dialog" resetKey="boss-account" onClose={() => setSettingsOpen(false)}>
+          <BossAccountPanel onClose={() => setSettingsOpen(false)} />
+        </SurfaceErrorBoundary>
       ) : settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsModal initialTab={settingsOpen} onClose={() => setSettingsOpen(false)} onNotify={notify}
-            onShowGuide={secretaryOpen || bossComputer || edition.panel || edition.focusedRoom || modalOpen ? undefined : () => {
-              showOverview(true)
-              setGuideOpen(true)
-            }} />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={settingsOpen} title={t('common.settings')} onClose={() => setSettingsOpen(false)}>
+          <Suspense fallback={null}>
+            <SettingsModal initialTab={settingsOpen} onClose={() => setSettingsOpen(false)} onNotify={notify}
+              onShowGuide={secretaryOpen || bossComputer || edition.panel || edition.focusedRoom || modalOpen ? undefined : () => {
+                showOverview(true)
+                setGuideOpen(true)
+              }} />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {profileBotId && (
-        <Suspense fallback={null}>
-          <ProfileModal
-            botId={profileBotId}
-            onClose={() => setProfileBotId(null)}
-            onNotify={notify}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={profileBotId} onClose={() => setProfileBotId(null)}>
+          <Suspense fallback={null}>
+            <ProfileModal
+              botId={profileBotId}
+              onClose={() => setProfileBotId(null)}
+              onNotify={notify}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {notebookBotId && (
-        <Suspense fallback={null}>
-          <NotebookModal
-            botId={notebookBotId}
-            onClose={() => setNotebookBotId(null)}
-            onNotify={notify}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={notebookBotId} onClose={() => setNotebookBotId(null)}>
+          <Suspense fallback={null}>
+            <NotebookModal
+              key={notebookBotId}
+              botId={notebookBotId}
+              onClose={() => setNotebookBotId(null)}
+              onNotify={notify}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {employeeChat && chatMember && (
-        <Suspense fallback={<div className="iipark-backdrop" role="status">{t('app.chat') + ' · ' + t('common.loading')}</div>}>
-          <EmployeeChatModal
-            key={[chatMember.botId, employeeChat.sessionId, employeeChat.workItemId].join(':')}
-            member={chatMember}
-            newHire={employeeChat.newHire}
-            sessionId={employeeChat.sessionId}
-            workItemId={employeeChat.workItemId}
-            onClose={() => setEmployeeChat(undefined)}
-            onWorkflow={(sessionId, taskTitle, workItemId) => setSessionTarget({
-              sessionId, taskId: sessionId, employeeName: chatMember.name, taskTitle, workItemId
-            })}
-            onAudience={taskId => { setEmployeeChat(undefined); openAudience(taskId) }}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={[chatMember.botId, employeeChat.sessionId, employeeChat.workItemId].join(':')} title={t('app.chat')} onClose={() => setEmployeeChat(undefined)}>
+          <Suspense fallback={<div className="iipark-backdrop" role="status">{t('app.chat') + ' · ' + t('common.loading')}</div>}>
+            <EmployeeChatModal
+              key={[chatMember.botId, employeeChat.sessionId, employeeChat.workItemId].join(':')}
+              member={chatMember}
+              newHire={employeeChat.newHire}
+              sessionId={employeeChat.sessionId}
+              workItemId={employeeChat.workItemId}
+              onClose={() => setEmployeeChat(undefined)}
+              onWorkflow={(sessionId, taskTitle, workItemId) => setSessionTarget({
+                sessionId, taskId: sessionId, employeeName: chatMember.name, taskTitle, workItemId
+              })}
+              onAudience={taskId => { setEmployeeChat(undefined); openAudience(taskId) }}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {sessionTarget && (
-        <Suspense fallback={null}>
-          <SessionModal
-            key={sessionTarget.workItemId ?? sessionTarget.taskId}
-            workItemId={sessionTarget.workItemId}
-            initialRobotId={sessionTarget.robotId}
-            fromAudience={audienceOpen}
-            onOpenChat={employeeChat ? undefined : botId => {
-              setSessionTarget(null)
-              setAudience(undefined)
-              setEmployeeChat({ botId, sessionId: sessionTarget.sessionId, workItemId: sessionTarget.workItemId })
-            }}
-            onOpenAudience={requestId => {
-              setSessionTarget(null)
-              setEmployeeChat(undefined)
-              openAudience(requestId)
-            }}
-            sessionId={sessionTarget.sessionId}
-            taskId={sessionTarget.taskId}
-            employeeName={sessionTarget.employeeName}
-            taskTitle={sessionTarget.taskTitle}
-            onClose={() => setSessionTarget(null)}
-          />
-        </Suspense>
+        <SurfaceErrorBoundary variant="dialog" resetKey={sessionTarget.workItemId ?? sessionTarget.taskId} onClose={() => setSessionTarget(null)}>
+          <Suspense fallback={null}>
+            <SessionModal
+              key={sessionTarget.workItemId ?? sessionTarget.taskId}
+              workItemId={sessionTarget.workItemId}
+              initialRobotId={sessionTarget.robotId}
+              fromAudience={audienceOpen}
+              onOpenChat={employeeChat ? undefined : botId => {
+                setSessionTarget(null)
+                setAudience(undefined)
+                setEmployeeChat({ botId, sessionId: sessionTarget.sessionId, workItemId: sessionTarget.workItemId })
+              }}
+              onOpenAudience={requestId => {
+                setSessionTarget(null)
+                setEmployeeChat(undefined)
+                openAudience(requestId)
+              }}
+              sessionId={sessionTarget.sessionId}
+              taskId={sessionTarget.taskId}
+              employeeName={sessionTarget.employeeName}
+              taskTitle={sessionTarget.taskTitle}
+              onClose={() => setSessionTarget(null)}
+            />
+          </Suspense>
+        </SurfaceErrorBoundary>
       )}
 
       {!error && !settingsOpen && unavailableAccounts.length > 0 && (
@@ -855,12 +932,12 @@ function CampusApp({ guideOpen, setGuideOpen }: { guideOpen: boolean; setGuideOp
         </div>
       )}
       {!secretaryOpen && <SecretaryReminders
-        pending={hud!.threads.filter(t => t.openCards > 0 && !(watchingInterview && t.id === interview?.id))}
+        pending={threads.filter(t => t.openCards > 0 && !(watchingInterview && t.id === interview?.id))}
         reply={reply}
         onOpen={canToggleSecretary ? (id, pending) => openSecretary(undefined, id, pending) : undefined}
         onDismiss={() => setNotice(null)} />}
       <SoulToast notice={notice?.kind === 'reply' ? null : notice} onDismissNotice={() => setNotice(null)} />
-      {guideOpen && <CampusGuide active={guideOnCampus && !waitingForOverview && !directoryOpen} onClose={() => setGuideOpen(false)} />}
+      {guideOpen && <Suspense fallback={null}><CampusGuide active={guideOnCampus && !waitingForOverview && !directoryOpen} onClose={() => setGuideOpen(false)} /></Suspense>}
     </CampusEnvironmentProvider>
   )
 }

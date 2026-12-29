@@ -1466,7 +1466,12 @@ export interface QuotaManagerOptions {
   pollIntervalMs?: number
   initialDelayMs?: number
   focusThrottleMs?: number
+  maxConcurrentExternalProbes?: number
+  externalProbeStaggerMs?: number
 }
+
+const DEFAULT_MAX_CONCURRENT_EXTERNAL_PROBES = 2
+const DEFAULT_EXTERNAL_PROBE_STAGGER_MS = 1_500
 
 export class QuotaManager {
   private readonly getSettings: () => AppSettings
@@ -1487,6 +1492,9 @@ export class QuotaManager {
   private readonly pollIntervalMs: number
   private readonly initialDelayMs: number
   private readonly focusThrottleMs: number
+  private readonly maxConcurrentExternalProbes: number
+  private readonly externalProbeStaggerMs: number
+  private readonly staggerTimers = new Set<NodeJS.Timeout>()
 
   private readonly snapshots: QuotaSummaryState['providers'] = {
     codex: createIdleQuotaSnapshot('codex'),
@@ -1523,6 +1531,57 @@ export class QuotaManager {
     this.pollIntervalMs = Math.max(30_000, options.pollIntervalMs ?? QUOTA_POLL_INTERVAL_MS)
     this.initialDelayMs = Math.max(0, options.initialDelayMs ?? QUOTA_INITIAL_DELAY_MS)
     this.focusThrottleMs = Math.max(1_000, options.focusThrottleMs ?? QUOTA_FOCUS_THROTTLE_MS)
+    this.maxConcurrentExternalProbes = Math.max(
+      1,
+      options.maxConcurrentExternalProbes ?? DEFAULT_MAX_CONCURRENT_EXTERNAL_PROBES
+    )
+    this.externalProbeStaggerMs = Math.max(
+      0,
+      options.externalProbeStaggerMs ?? DEFAULT_EXTERNAL_PROBE_STAGGER_MS
+    )
+  }
+
+  private sleepStagger(ms: number): Promise<boolean> {
+    if (ms <= 0 || this.disposed) return Promise.resolve(!this.disposed)
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.staggerTimers.delete(timer)
+        resolve(!this.disposed)
+      }, ms)
+      timer.unref?.()
+      this.staggerTimers.add(timer)
+    })
+  }
+
+  private async runProviderRefreshes(
+    providers: readonly AgentKind[],
+    options: { force: boolean; staggerExternal: boolean }
+  ): Promise<void> {
+    const dedicated = providers.filter((p) => isDedicatedProvider(p))
+    const external = providers.filter((p) => !isDedicatedProvider(p))
+    const tasks: Promise<unknown>[] = dedicated.map((provider) =>
+      this.refreshProvider(provider, { force: options.force })
+    )
+    if (external.length > 0) {
+      const limit = Math.min(this.maxConcurrentExternalProbes, external.length)
+      let cursor = 0
+      let launched = 0
+      const runWorker = async (): Promise<void> => {
+        while (!this.disposed) {
+          const idx = cursor++
+          if (idx >= external.length) return
+          const provider = external[idx]!
+          const order = launched++
+          if (options.staggerExternal && !options.force && order > 0 && this.externalProbeStaggerMs > 0) {
+            const alive = await this.sleepStagger(this.externalProbeStaggerMs)
+            if (!alive) return
+          }
+          await this.refreshProvider(provider, { force: options.force }).catch(() => undefined)
+        }
+      }
+      tasks.push(...Array.from({ length: limit }, () => runWorker()))
+    }
+    await Promise.allSettled(tasks)
   }
 
   private providers(): AgentKind[] {
@@ -1595,6 +1654,8 @@ export class QuotaManager {
       this.agyLaneAbortController.abort()
       this.agyLaneAbortController = null
     }
+    for (const timer of this.staggerTimers) clearTimeout(timer)
+    this.staggerTimers.clear()
     this.listeners.clear()
   }
 
@@ -1618,9 +1679,7 @@ export class QuotaManager {
       return this.getState()
     }
 
-    await Promise.allSettled(
-      dueProviders.map((provider) => this.refreshProvider(provider, { force: false }))
-    )
+    await this.runProviderRefreshes(dueProviders, { force: false, staggerExternal: true })
     return this.getState()
   }
 
@@ -1637,9 +1696,10 @@ export class QuotaManager {
       return true
     })
 
-    await Promise.allSettled(
-      runnable.map((provider) => this.refreshProvider(provider, { force }))
-    )
+    await this.runProviderRefreshes(runnable, {
+      force,
+      staggerExternal: !force && !options.provider
+    })
     return this.getState()
   }
 

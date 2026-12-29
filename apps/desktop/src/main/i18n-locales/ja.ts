@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const ja: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · エンタープライズ接続済み ({{nodeName}})",
@@ -94,7 +95,7 @@ export const ja: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "{{method}} を送信できません：エージェントプロセスが終了しています",
   "rpc.timeout": "JSON-RPC リクエストがタイムアウトしました: {{method}} ({{timeoutMs}}ms)",
   "rpc.sessionClosed": "エージェントセッションが終了しました",
-  "engine.newChat": "新規チャット",
+  "engine.newChat": NEW_CHAT_TITLES.ja,
   "engine.roleUser": "ユーザー",
   "engine.roleAssistant": "アシスタント",
   "engine.handoffHeader": "[会話ハンドオフサマリー — このコンテキストを引き継いでシームレスに続行]",

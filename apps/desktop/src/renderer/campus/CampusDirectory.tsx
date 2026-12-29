@@ -122,7 +122,7 @@ export function CampusDirectory({ ref, rooms, studios, selectedRoomId, onSelectR
       else if (!event.repeat) first?.click()
     }
   }}>
-    <button type="button" aria-expanded={menu === 'rooms'} aria-haspopup="dialog" title={title('rooms', t('app.rooms'))}
+    <button type="button" data-guide="rooms" aria-expanded={menu === 'rooms'} aria-haspopup="dialog" title={title('rooms', t('app.rooms'))}
       className={activeRoom ? 'active' : ''} onClick={() => toggle('rooms')}>
       <DoorOpen size={16} />{t('campus.rooms')}<ChevronUp size={12} />
     </button>
@@ -171,7 +171,7 @@ export function CampusDirectory({ ref, rooms, studios, selectedRoomId, onSelectR
         ))}
         {places.map(room => (
           <div key={room.roomId} className="directory-row" aria-current={selectedRoomId === room.roomId}>
-            <button type="button" className="directory-link" title={room.name + ' · ' + room.description}
+            <button type="button" data-room-id={room.roomId} className="directory-link" title={room.name + ' · ' + room.description}
               onClick={() => { close(); room.onSelect() }}>
               {room.icon}<span><b>{room.name}</b><small>{room.descriptionContent ?? room.description}</small></span>
             </button>

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentKindSchema, IdSchema, IsoDateTimeSchema } from './common.js';
+import { AgentKindSchema, HttpUrlSchema, IdSchema, IsoDateTimeSchema } from './common.js';
 import {
   SkillSigningPublicKeySchema,
   SkillSyncPolicyModeSchema,
@@ -90,7 +90,7 @@ export type AutoConnectNodeRequest = z.infer<
 export const AutoConnectNodeResponseSchema = z.object({
   node: NodeSchema,
   nodeToken: z.string().min(16),
-  mcpGatewayUrl: z.string().url(),
+  mcpGatewayUrl: HttpUrlSchema,
   teamId: IdSchema,
   created: z.boolean(),
   skillSigningPublicKeys: z.array(SkillSigningPublicKeySchema).optional(),
@@ -146,7 +146,7 @@ export const ConnectorRegisterResponseSchema = z.object({
   node: NodeSchema,
   nodeToken: z.string().min(16),
   teamId: IdSchema,
-  mcpUrl: z.string().url(),
+  mcpUrl: HttpUrlSchema,
   skillSigningPublicKeys: z.array(SkillSigningPublicKeySchema).optional(),
 });
 export type ConnectorRegisterResponse = z.infer<typeof ConnectorRegisterResponseSchema>;

@@ -1,4 +1,5 @@
 import { useLanguage } from '../state/i18n.js'
+import { safeDateTimeFormat, safeTimeZone } from '../state/safeTimeZone.js'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getPosition } from 'suncalc'
 import type { CampusCity } from '../../shared/company.js'
@@ -62,8 +63,9 @@ async function getWeather(point: Coordinates, signal: AbortSignal) {
     throw new Error('weather-invalid')
   }
   // Also validate the service's IANA zone before handing it to the clock.
-  new Intl.DateTimeFormat(undefined, { timeZone: timezone })
-  return { current, timezone }
+  const validTimeZone = safeTimeZone(timezone)
+  if (!validTimeZone) throw new Error('weather-invalid')
+  return { current, timezone: validTimeZone }
 }
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n))
@@ -92,6 +94,11 @@ function lighting(time: number, point?: Coordinates, weather?: Weather): CampusL
   }
 }
 
+const LIGHT_TRANSITION_MS = 520
+const LIGHT_STEP_MS = 80
+const ANGLE_CHANGE_THRESHOLD = 2
+const CHANNEL_CHANGE_THRESHOLD = 0.05
+
 function useLightTransition(target: CampusLight) {
   const [shown, setShown] = useState(target)
   const visible = useRef(target)
@@ -99,7 +106,7 @@ function useLightTransition(target: CampusLight) {
     const from = visible.current
     if (target === from) return
     const changed = (Object.keys(target) as (keyof CampusLight)[]).filter(key =>
-      Math.abs(target[key] - from[key]) > (key === 'azimuth' || key === 'altitude' ? 1 : 0.05))
+      Math.abs(target[key] - from[key]) > (key === 'azimuth' || key === 'altitude' ? ANGLE_CHANGE_THRESHOLD : CHANNEL_CHANGE_THRESHOLD))
     if (!changed.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       visible.current = target
       setShown(target)
@@ -108,7 +115,7 @@ function useLightTransition(target: CampusLight) {
     // Interpolate the lighting itself, never two copies of the moving characters.
     const start = performance.now()
     const timer = window.setInterval(() => {
-      const t = clamp((performance.now() - start) / 520)
+      const t = clamp((performance.now() - start) / LIGHT_TRANSITION_MS)
       const next = { ...target }
       for (const key of changed) {
         let delta = target[key] - from[key]
@@ -118,13 +125,13 @@ function useLightTransition(target: CampusLight) {
       if (t === 1) window.clearInterval(timer)
       visible.current = t === 1 ? target : next
       setShown(visible.current)
-    }, 40)
+    }, LIGHT_STEP_MS)
     return () => window.clearInterval(timer)
   }, [target])
   return shown
 }
 
-function useEnvironment(city?: CampusCity | null) {
+function useEnvironment(city?: CampusCity | null, offline = false) {
   const { t, intlLocale } = useLanguage()
   const [minute, setMinute] = useState(() => Math.floor(Date.now() / 60000))
   useEffect(() => {
@@ -152,7 +159,7 @@ function useEnvironment(city?: CampusCity | null) {
   useEffect(() => {
     setDevice(undefined)
     setLocationError('')
-    if (manual) return
+    if (manual || offline) return
     let active = true
     let lastRequest = 0
     async function locate() {
@@ -180,7 +187,7 @@ function useEnvironment(city?: CampusCity | null) {
       window.removeEventListener('focus', locate)
       document.removeEventListener('visibilitychange', locate)
     }
-  }, [manual, attempt])
+  }, [manual, attempt, offline])
 
   const latitude = city?.latitude ?? device?.latitude
   const longitude = city?.longitude ?? device?.longitude
@@ -189,7 +196,7 @@ function useEnvironment(city?: CampusCity | null) {
   const [forecast, setForecast] = useState<{ point: Coordinates; current?: Weather; timezone?: string; failed: boolean }>()
   const quarter = Math.floor(minute / 15)
   useEffect(() => {
-    if (!point) return
+    if (!point || offline) return
     const controller = new AbortController()
     getWeather(point, controller.signal).then(data => {
       if (!controller.signal.aborted) setForecast({ point, ...data, failed: false })
@@ -199,13 +206,13 @@ function useEnvironment(city?: CampusCity | null) {
       }
     })
     return () => controller.abort()
-  }, [point, quarter])
+  }, [point, quarter, offline])
 
   // Never display the previous city's weather during a switch.
   const local = forecast?.point === point ? forecast : undefined
   const current = local?.current
-  const timezone = city?.timezone ?? local?.timezone
-  const clock = useMemo(() => new Intl.DateTimeFormat(intlLocale, {
+  const timezone = safeTimeZone(city?.timezone) ?? safeTimeZone(local?.timezone)
+  const clock = useMemo(() => safeDateTimeFormat(intlLocale, {
     timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
   }), [timezone, intlLocale])
   // Keep the last complete scene until the next location AND weather are ready.
@@ -225,8 +232,8 @@ function useEnvironment(city?: CampusCity | null) {
 
 const CampusEnvironment = createContext<ReturnType<typeof useEnvironment> | null>(null)
 
-export function CampusEnvironmentProvider({ city, children }: { city?: CampusCity | null; children: ReactNode }) {
-  const environment = useEnvironment(city)
+export function CampusEnvironmentProvider({ city, offline, children }: { city?: CampusCity | null; offline?: boolean; children: ReactNode }) {
+  const environment = useEnvironment(city, offline)
   return <CampusEnvironment.Provider value={environment}>{children}</CampusEnvironment.Provider>
 }
 

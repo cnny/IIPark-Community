@@ -1,5 +1,3 @@
-import { z } from 'zod';
-
 function option<C extends string>(
   code: C, label: string, nativeLabel: string, intlLocale: string, dir: 'ltr' | 'rtl' = 'ltr',
 ) {
@@ -39,7 +37,6 @@ export const SUPPORTED_LOCALES = [
 export type Locale = typeof SUPPORTED_LOCALES[number]['code'];
 export type LocaleOption = ReturnType<typeof option<Locale>>;
 export const SUPPORTED_LOCALE_CODES: readonly Locale[] = SUPPORTED_LOCALES.map(opt => opt.code);
-export const LocaleSchema = z.enum(SUPPORTED_LOCALE_CODES as [Locale, ...Locale[]]);
 export const DEFAULT_LOCALE = 'en' as const;
 export const LOCALE_STORAGE_KEY = 'iipark.locale';
 

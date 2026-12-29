@@ -10,7 +10,7 @@ import type { SpaceManager } from './spaces/manager.js'
 import { ORCHESTRATION_SKILL } from './agents/orchestration.js'
 import { directoryExists } from './agents/orca-accounts/private-path.js'
 import { containsPath, stableDirectory, systemPath } from './agents/project-mount-guard.js'
-import { managedFolder, projectSkills, scanSkills, installCopy, retireCopy, hasNestedSkills } from './skill-files.js'
+import { managedFolder, projectSkills, scanSkills, installCopy, retireCopy, hasNestedSkills, invalidateSkillCaches } from './skill-files.js'
 
 type Dependencies = {
   spaceManager: SpaceManager
@@ -212,29 +212,46 @@ export class SkillLibrary {
       const folder = managedFolder(root, action.botId)
       directoryExists(folder, true)
       if (!(await io.revealInFinder(folder)).ok) throw new Error('无法打开技能文件夹。')
+      invalidateSkillCaches(folder)
     } else if (action.action === 'import') {
       const choice = await io.pickFolder()
       check()
-      const current = await this.list(space)
-      if (choice.canceled || !choice.path) return current
-      const replace = current.skills.find(item => item.id === action.replaceId)
+      if (choice.canceled || !choice.path) return this.list(space)
+      const managed = await scanSkills(
+        managedFolder(root, action.botId),
+        action.botId ? { scope: 'employee', botId: action.botId } : { scope: 'company' }
+      )
+      const replace = managed.find(item => item.id === action.replaceId)
       if (action.replaceId !== undefined && !replace) throw new Error('待更新的技能已不存在。')
       const source = choice.path
-      await installCopy(root, source, action.botId, current.skills, replace, check,
+      await installCopy(root, source, action.botId, managed, replace, check,
         (installed, previous) => this.deps.onInstalled?.(root, source, installed, previous))
-    } else {
+      invalidateSkillCaches(managedFolder(root, action.botId))
+    } else if (action.action === 'reveal') {
       const current = await this.list(space)
       const item = current.skills.find(entry => entry.id === action.id)
       if (!item || item.scope === 'builtin') throw new Error('未找到可以操作的本地技能。')
       check()
-      if (action.action === 'reveal') {
-        if (!(await io.revealInFinder(item.path)).ok) throw new Error('无法定位技能。')
-      } else if (action.action === 'remove') {
+      if (!(await io.revealInFinder(item.path)).ok) throw new Error('无法定位技能。')
+      return current
+    } else {
+      const employees = people.listEmployees().filter(e => !e.retired)
+      const managedGroups = await Promise.all([
+        scanSkills(managedFolder(root), { scope: 'company' }),
+        ...employees.map(({ botId }) => scanSkills(managedFolder(root, botId), { scope: 'employee', botId }))
+      ])
+      const managed = managedGroups.flat()
+      const item = managed.find(entry => entry.id === action.id)
+      if (!item) throw new Error('未找到可以操作的本地技能。')
+      check()
+      if (action.action === 'remove') {
         await retireCopy(root, item, this.deps.onRemoved)
+        invalidateSkillCaches(managedFolder(root, item.botId))
       } else if (action.action === 'copyToPark' && item.scope === 'employee') {
         // The park copy stays independent of the employee's private folder.
-        await installCopy(root, path.dirname(item.path), undefined, current.skills, undefined, check,
+        await installCopy(root, path.dirname(item.path), undefined, managed, undefined, check,
           installed => this.deps.onInstalled?.(root, undefined, installed))
+        invalidateSkillCaches(managedFolder(root))
       } else throw new Error('此技能不支持该操作。')
     }
     return this.list(space)

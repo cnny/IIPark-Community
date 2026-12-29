@@ -10,13 +10,15 @@ interface CampusContext {
 }
 
 const close = () => {}
+const nope = () => false
+const EMPTY_PROPS = {}
 
 export const editionGuideSteps = [] as const
 
 export function useCampusEdition({ active }: CampusContext) {
   return {
-    dismiss: close, closePanel: close, escape: () => false, modalOpen: false,
-    canWalk: active, canvasProps: {}, secretaryProps: {},
+    dismiss: close, closePanel: close, escape: nope, modalOpen: false,
+    canWalk: active, canvasProps: EMPTY_PROPS, secretaryProps: EMPTY_PROPS,
     focusedRoom: undefined, toolbar: null, dialogue: null, panel: null,
     modal: null, bossDetails: null
   }

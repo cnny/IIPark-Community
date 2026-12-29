@@ -6,7 +6,7 @@ export class AgentEdition {}
 export interface EditionReview {}
 
 export function utilityPolicy(_agent: AgentKind, _review: FastUtilityTurnInput['review']): {
-  limitMs?: number; renewOnTool?: boolean; isolatedDir?: string; update?: string
+  limitMs?: number; renewOnTool?: boolean; isolatedDir?: string; update?: string; useFastModel?: boolean
 } {
   return {}
 }

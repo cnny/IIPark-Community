@@ -1,9 +1,10 @@
+import { computeCacheHitRate } from '@iipark/protocol/usage-metrics'
 import { useLanguage, getLanguage, t } from '../state/i18n.js'
-import { accountErrorText, accountLabelText, actionError, sessionActionError, ipcError, useLocalizedError, errorText } from '../state/useLocalizedError.js'
+import { accountErrorText, accountLabelText, actionError, sessionActionError, ipcError, subscribeWorkSession, useLocalizedError, errorText } from '../state/useLocalizedError.js'
 import { useWorkspacePanel } from './workspaceContext.js'
 import { ArrowUp, FileText, Paperclip, X } from 'lucide-react'
 import {
-  useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler, type ReactEventHandler,
+  useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEventHandler, type ReactEventHandler,
   type ReactNode, type RefObject
 } from 'react'
 import type { AgentCapabilitiesSnapshot, AgentKind, AgentNativeCommand, LocalAttachment, LocalSession, PromptMentionRef, SwitchSessionConfigPatch } from '../../shared/types.js'
@@ -15,6 +16,12 @@ import { engineLabel } from '../campus/pixels.js'
 import { effortLabel, ModelPicker, PermissionPicker, SessionModelButton, SessionModelOptions } from './ModelPicker.js'
 import { renderQuotaSummary } from './quotaSummary.js'
 import { useIIParkState } from '../state/store.js'
+
+const SUPPORTS_FIELD_SIZING =
+  typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content')
+const TEXTAREA_FIELD_SIZING_STYLE: CSSProperties | undefined = SUPPORTS_FIELD_SIZING
+  ? ({ fieldSizing: 'content' } as CSSProperties)
+  : undefined
 
 type Person = { id: string; label: string; description?: string; insert: string; choose?: () => void }
 type Command = { name: string; label: string; run: () => void; prompt?: Selection }
@@ -149,6 +156,43 @@ export function contextUsageLabel(usage: LocalSession['usage'] | undefined, lang
     fields.push(t('chat.tokens') + ' ' + (usage.contextWindow > 0
       ? '\u2066' + used + ' / ' + usage.contextWindow.toLocaleString(intlLocale) + '\u2069'
       : used + ' · ' + t('chat.capacity') + ' · ' + t('common.unknown')))
+    if (typeof usage.cumulativeInputTokens === 'number' && Number.isFinite(usage.cumulativeInputTokens) && usage.cumulativeInputTokens >= 0) {
+      const cumInput = usage.cumulativeInputTokens
+      const cumCached = typeof usage.cumulativeCachedTokens === 'number' && Number.isFinite(usage.cumulativeCachedTokens) && usage.cumulativeCachedTokens > 0
+        ? usage.cumulativeCachedTokens : 0
+      const cumWrite = typeof usage.cumulativeCacheWriteTokens === 'number' && Number.isFinite(usage.cumulativeCacheWriteTokens) && usage.cumulativeCacheWriteTokens > 0
+        ? usage.cumulativeCacheWriteTokens : 0
+      const cumOutput = typeof usage.cumulativeOutputTokens === 'number' && Number.isFinite(usage.cumulativeOutputTokens) && usage.cumulativeOutputTokens > 0
+        ? usage.cumulativeOutputTokens : 0
+      const inputIncludesCached = usage.inputIncludesCached !== undefined
+        ? usage.inputIncludesCached
+        : !(cumCached > cumInput || cumWrite > 0)
+      const totalPromptInput = inputIncludesCached
+        ? Math.max(cumInput, cumCached) + cumWrite
+        : cumInput + cumCached + cumWrite
+      const cumulativeTotal = totalPromptInput + cumOutput
+      if (cumulativeTotal > 0) {
+        fields.push('\u2066Σ ' + cumulativeTotal.toLocaleString(intlLocale) + '\u2069')
+      }
+    }
+    const hitRate = typeof usage.cacheHitRate === 'number' && Number.isFinite(usage.cacheHitRate)
+      ? Math.min(100, Math.max(0, usage.cacheHitRate))
+      : (usage.cumulativeInputTokens !== undefined || usage.cumulativeCachedTokens !== undefined || usage.cumulativeCacheWriteTokens !== undefined
+        ? computeCacheHitRate({
+            inputTokens: usage.cumulativeInputTokens,
+            cachedTokens: usage.cumulativeCachedTokens,
+            cacheWriteTokens: usage.cumulativeCacheWriteTokens,
+            inputIncludesCached: usage.inputIncludesCached
+          })
+        : computeCacheHitRate({
+            inputTokens: usage.inputTokens,
+            cachedTokens: usage.cachedTokens,
+            cacheWriteTokens: usage.cacheWriteTokens,
+            inputIncludesCached: usage.inputIncludesCached
+          }))
+    if (hitRate !== null) {
+      fields.push('Cache ' + (hitRate / 100).toLocaleString(intlLocale, { style: 'percent', maximumFractionDigits: 1 }))
+    }
   }
   if (usage.requestCredits != null) {
     fields.push(t('chat.request'), t('providers.credits') + ' ' + usage.requestCredits.toLocaleString(intlLocale, { maximumFractionDigits: 10 }))
@@ -243,22 +287,27 @@ export function ChatComposer({
     if (at !== undefined) input.current?.setSelectionRange(at, at)
   })
   const workspace = useWorkspacePanel()
+  const composerInsertRef = useRef<(ref: { path?: string; text?: string }) => void>(() => {})
+  composerInsertRef.current = ({ path, text }) => {
+    if (path) {
+      const mentions = selection.mentions ?? []
+      if (!mentions.some(m => m.kind === 'file' && m.path === path)) {
+        setSelection({ ...selection, mentions: [...mentions, { kind: 'file', id: path, path, label: path.split('/').pop() || path }] })
+      }
+    }
+    if (text) onChange((value ? value + '\n' : '') + text + '\n')
+    setModelOpen(false)
+    setPicker(undefined)
+    focus()
+  }
   useLayoutEffect(() => {
     if (!workspace) return
-    workspace.composer.current = ({ path, text }) => {
-      if (path) {
-        const mentions = selection.mentions ?? []
-        if (!mentions.some(m => m.kind === 'file' && m.path === path)) {
-          setSelection({ ...selection, mentions: [...mentions, { kind: 'file', id: path, path, label: path.split('/').pop() || path }] })
-        }
-      }
-      if (text) onChange((value ? value + '\n' : '') + text + '\n')
-      setModelOpen(false)
-      setPicker(undefined)
-      focus()
+    const handler = (ref: { path?: string; text?: string }) => composerInsertRef.current(ref)
+    workspace.composer.current = handler
+    return () => {
+      if (workspace.composer.current === handler) workspace.composer.current = null
     }
-    return () => { workspace.composer.current = null }
-  })
+  }, [workspace])
   const close = () => { setPicker(undefined); setIndex(0) }
   const detect = (next: string, end: number) => {
     setModelOpen(false)
@@ -384,12 +433,16 @@ export function ChatComposer({
   const active = Math.min(index, filtered.length - 1)
   const selectedName = selection.nativeCommand?.name ?? selection.skills?.[0]?.slug
 
-  useLayoutEffect(() => {
-    const el = input.current
-    if (el) {
-      el.style.height = 'auto'
-      el.style.height = el.scrollHeight + 'px'
-    }
+  useEffect(() => {
+    if (SUPPORTS_FIELD_SIZING) return
+    const frame = requestAnimationFrame(() => {
+      const el = input.current
+      if (el) {
+        el.style.height = 'auto'
+        el.style.height = el.scrollHeight + 'px'
+      }
+    })
+    return () => cancelAnimationFrame(frame)
   }, [value, input])
   useEffect(() => {
     if (!open) return
@@ -420,7 +473,7 @@ export function ChatComposer({
     }
     refreshCapabilities.current = load
     load()
-    const off = session?.id && window.iipark.sessions.onEvent(e => {
+    const off = session?.id && subscribeWorkSession(e => {
       if (e.type === 'available_commands_updated' && e.sessionId === session.id) load()
     })
     return () => { live = false; refreshCapabilities.current = undefined; if (off) off() }
@@ -550,7 +603,7 @@ export function ChatComposer({
         setSelection({ ...selection, mentions: selection.mentions?.filter((_, j) => j !== i) })
         focus()
       }}>@{mentionLabel(item)}<X size={12} /></button>)}
-    <textarea ref={input} rows={1} value={value} aria-label={label} maxLength={maxLength}
+    <textarea ref={input} rows={1} style={TEXTAREA_FIELD_SIZING_STYLE} value={value} aria-label={label} maxLength={maxLength}
       aria-description={'\u2066' + newlineKey + '\u2069 ' + t('settings.newline')}
       placeholder={placeholder} readOnly={sending} onSelect={onSelect} onClick={e => { onClick?.(); detect(value, e.currentTarget.selectionStart) }} onBlur={onBlur}
       onPaste={e => {

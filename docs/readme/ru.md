@@ -1,4 +1,4 @@
-<h1 align="center">IIPark</h1>
+<h1 align="center">IIPark Community</h1>
 
 <p align="center">
   <a href="../../README.md">English</a> · <a href="zh-CN.md">简体中文</a> · <a href="zh-TW.md">繁體中文</a> · <a href="ja.md">日本語</a> · <a href="ko.md">한국어</a> · <a href="es.md">Español</a><br>
@@ -11,18 +11,16 @@
 </p>
 
 <p align="center">
-  <strong>Скачать IIPark v1.0.3</strong><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-arm64.zip">macOS · Apple Silicon (ZIP)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-mac-x64.zip">macOS · Intel (ZIP)</a><br>
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-win-x64.exe">Windows x64 (EXE, без подписи)</a> ·
-  <a href="https://github.com/cnny/IIPark-Community/releases/download/v1.0.3/IIPark-1.0.3-linux-x64.AppImage">Linux x64 (AppImage)</a>
+  <strong>Редакция с открытым исходным кодом (AGPL-3.0-only / Apache-2.0)</strong><br>
+  Сборка и запуск из исходников с Node.js 22+: <code>npm ci &amp;&amp; npm run build &amp;&amp; npm start</code><br>
+  Ищете коммерческую полную редакцию <strong>IIPark</strong> с отдельной лицензией? Посетите <a href="https://iipark.work">iipark.work</a>.
 </p>
 
 <p align="center">
   <a href="https://iipark.work/#parks"><img width="32%" src="../images/park-1.webp" alt="Кампусы 1"> <img width="32%" src="../images/park-2.webp" alt="Кампусы 2"> <img width="32%" src="../images/park-3.webp" alt="Кампусы 3"></a>
 </p>
 
-<p align="center"><a href="#team">Команда</a> · <a href="#campus">Кампус</a> · <a href="#architecture">Архитектура</a></p>
+<p align="center"><a href="#team">Команда</a> · <a href="#editions">Редакции</a> · <a href="#architecture">Архитектура</a> · <a href="#development">Разработка</a></p>
 
 Вы поручаете Мине проект и объясняете, каким должен быть результат. Она разбивает работу на части, распределяет их между ИИ-помощниками и проверяет, что у них получилось. Если понадобится ваше решение, Мина зайдёт к вам в кабинет. Откройте её студию, чтобы проследить за выполнением команды, открыть файл или самостоятельно проверить изменения.
 
@@ -84,24 +82,13 @@
 | --- | --- |
 | [![Следите за ходом работы](../images/studio.webp)](https://iipark.work/#work) | [![Проверка пройдена. Mina приходит с отчётом.](../images/delivery.webp)](https://iipark.work/#work) |
 
-<a id="campus"></a>
+<a id="editions"></a>
 
-## Обустройте свой кампус
+## Редакция Community и коммерческий IIPark
 
-| [Подберите образы для команды](https://iipark.work/#style) | [Перестройте кампус](https://iipark.work/#build) |
-| --- | --- |
-| [![Примерка нового образа в студии](../images/style.webp)](https://iipark.work/#style) | [![Предварительный просмотр космической станции](../images/build.webp)](https://iipark.work/#build) |
-| Попросите стилиста придумать для Мины два образа — лунной ведьмы и космической кошки. Примерьте оба, сохраните любимый и посмотрите, как Мина двигается по офису. Можно вернуть прежний облик или попросить стилиста преобразить и вашего персонажа. | Выберите участки и опишите, что хотите там увидеть. Перенесите студии на космический корабль, соедините их дорожками и добавьте светящееся ядро. Сравните проект с текущей планировкой, попросите внести изменения и примените их. При желании перестройку можно отменить. |
+Этот репозиторий содержит полный исходный код **IIPark Community** (`com.iipark.community`), ориентированный на локальную продуктивность с командой ИИ: интеграции агентов, управление аккаунтами, проекты и обзор Git, библиотеку навыков, планирование с секретарём, студии сотрудников, совещания, приёмку результатов и локальные заметки `soul.md` / `memory.md`.
 
-| [Погода и атмосфера](https://iipark.work/#weather) | [Жизнь между поручениями](https://iipark.work/#life) |
-| --- | --- |
-| [![Погода и атмосфера](../images/weather.webp)](https://iipark.work/#weather) | [![Жизнь между поручениями](../images/life.webp)](https://iipark.work/#life) |
-| Пусть погода в кампусе меняется вместе с погодой за вашим окном. Попросите дизайнера превратить капли дождя в светящиеся звёзды. Прежде чем утвердить эффект, посмотрите, как на дорожках играют золотые и синие блики. | Пока вы ждёте результатов работы, Мина может позвать вас на крышу смотреть на звездопад. От вашего ответа зависят симпатия и доверие. Если оставить приглашение без внимания, симпатия может снизиться. В профиле Мины можно перечитать ваши договорённости и вернуться к общим воспоминаниям. |
-
-| [Прокатитесь по неоновой трассе](https://iipark.work/#venues) | [Понаблюдайте за игрой в «Оборотней»](https://iipark.work/#werewolf) |
-| --- | --- |
-| [![Ночная гонка на трассе кампуса](../images/venue.webp)](https://iipark.work/#venues) | [![Игровой стол на двенадцать человек](../images/wolf-game.webp)](https://iipark.work/#werewolf) |
-| Закажите у дизайнера гоночную трассу, подтвердите место для неё и зайдите на автодром, чтобы сесть за руль. | Постройте хижину в лунном свете и поручите Ирис провести игру для двенадцати сотрудников. Следите за их ночными действиями, сопоставляйте дневные заявления с голосами и узнайте в финале, у кого какая роль. |
+Распространяемая отдельно коммерческая редакция **IIPark** (доступна на [iipark.work](https://iipark.work)) является проприетарным ПО под собственным коммерческим лицензионным соглашением (`LICENSE-COMMERCIAL.md`) и не распространяется под AGPL-3.0. Дополнительные расширения для кастомизации внешности, перестройки кампуса, повседневных событий, интерактивных площадок и облачных аккаунтов входят только в коммерческую редакцию и не являются частью данного репозитория.
 
 ## Подключение агента
 
@@ -187,20 +174,31 @@ company/
 
 [Блокнот][notes] хранит рабочие инструкции в `soul.md`, а справочные заметки в `memory.md`. Ни один из этих файлов не даёт разрешения на использование инструментов. Профиль содержит личные данные. Прежде чем делиться диагностическими материалами, удалите из них данные авторизации, запросы к моделям и содержимое проектов.
 
+<a id="development"></a>
+
 ## Разработка
 
-Команда `npm run build` последовательно собирает [типы и схемы протокола][protocol], [коннекторы][connector] и настольное приложение. При сборке приложения компилируется TypeScript-код главного процесса, esbuild упаковывает preload-скрипт, а Vite собирает интерфейс на React.
+Команда `npm run build` последовательно собирает [типы и схемы протокола][protocol] и настольное приложение. При сборке приложения компилируется TypeScript-код главного процесса, esbuild упаковывает preload-скрипт, а Vite собирает интерфейс на React.
 
 | Команда | Назначение |
 | --- | --- |
+| `npm run build` | Собрать `@iipark/protocol` и настольное приложение Community. |
 | `npm run typecheck` | Проверить типы во всех рабочих областях, включая главный процесс, preload и процесс рендеринга. |
 | `npm test` | Запустить тесты настольного приложения средствами Node и `tsx`. |
+| `npm run check:boundary` | Проверить, что в Community не попали ссылки на закрытый код или удалённые пакеты. |
+| `npm start` | Запустить локальное настольное приложение IIPark Community. |
 
 **С чего начать изменения.** Чтобы добавить действие компании, начните с [`CompanyCommand`][types], проследите за его обработкой в [сервисе][service] и подключите к [хранилищу состояния интерфейса][store]. Для интеграции агента изучите [описания провайдеров][providers] и [конфигурацию ACP][acp]. Для работы с языками начните с [`SUPPORTED_LOCALES`][locales] и [каталогов сообщений][messages].
 
 ## Лицензия
 
-На настольное приложение и остальной собственный код проекта распространяется [AGPL-3.0-only][license]. Исключение составляют пакеты [protocol][protocol-license] и [connector][connector-license], для которых действует Apache-2.0. См. также уведомления для [ORCA][orca] и [agent-browser][agent-browser].
+**IIPark Community** — программное обеспечение с открытым исходным кодом:
+
+- Лицензия [AGPL-3.0-only][license] распространяется на настольное приложение `IIPark-Community` (`apps/desktop`) и остальной собственный код этого репозитория.
+- Лицензия [Apache-2.0][protocol-license] распространяется на пакет [`@iipark/protocol`][protocol].
+- См. уведомления сторонних компонентов для [ORCA][orca] и [agent-browser][agent-browser].
+
+Коммерческая редакция **IIPark**, распространяемая отдельно, регулируется собственной проприетарной лицензией и отделена от данного репозитория Community под лицензией AGPL-3.0-only.
 
 [bridge]: ../../apps/desktop/src/preload/index.ts
 [ipc]: ../../apps/desktop/src/main/company/ipc.ts
@@ -213,7 +211,6 @@ company/
 [git]: ../../apps/desktop/src/main/workspace/git-review.ts
 [notes]: ../../apps/desktop/src/main/company/notebook-repo.ts
 [protocol]: ../../packages/protocol/src
-[connector]: ../../packages/connector/src
 [service]: ../../apps/desktop/src/main/company/service-base.ts
 [store]: ../../apps/desktop/src/renderer/state/store.ts
 [providers]: ../../apps/desktop/src/main/agents/providers.ts
@@ -222,6 +219,5 @@ company/
 [messages]: ../../apps/desktop/src/shared/messages
 [license]: ../../LICENSE
 [protocol-license]: ../../packages/protocol/LICENSE
-[connector-license]: ../../packages/connector/LICENSE
 [orca]: ../../apps/desktop/ORCA-LICENSE
 [agent-browser]: ../../apps/desktop/AGENT-BROWSER-LICENSE

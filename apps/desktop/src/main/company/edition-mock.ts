@@ -2,17 +2,22 @@ import type { MockProfileEdit } from './mock.js'
 import { assertCampusCapacity } from '../../shared/campusLayout.js'
 import { COMPANY_PRESETS } from '../../shared/company.js'
 import type {
-  CompanyCommandResult, CompanyRuntimeSnapshot, CompanyStreamEvent, EditionCommand
+  AvatarSpec, CompanyCommand, CompanyCommandResult, CompanyConfig,
+  CompanyRuntimeSnapshot, CompanyStreamEvent, EditionCommand, Meeting
 } from '../../shared/company.js'
 
-export function mockMeetingFields(_meeting: unknown) { return {} }
-export function mockCandidateAvatar(index: number) {
+export function mockMeetingFields(_meeting: Meeting): Record<string, never> { return {} }
+export function mockCandidateAvatar(index: number): AvatarSpec {
   return structuredClone(COMPANY_PRESETS[index % COMPANY_PRESETS.length].avatar)
 }
-export function mockHireFields() { return {} }
-export function mockHireResult(_cmd: unknown) { return {} }
-export function applyMockPreferences(_config: unknown, _cmd: unknown) {}
-export function checkMockSpace(rooms: CompanyRuntimeSnapshot['layout']['rooms'], _config: unknown, additional = 0) {
+export function mockHireFields(): Record<string, never> { return {} }
+export function mockHireResult(_cmd: Extract<CompanyCommand, { action: 'hire' }>): Record<string, never> { return {} }
+export function applyMockPreferences(_config: CompanyConfig, _cmd: Extract<CompanyCommand, { action: 'set_ui' }>): void {}
+export function checkMockSpace(
+  rooms: CompanyRuntimeSnapshot['layout']['rooms'],
+  _config: CompanyConfig,
+  additional = 0
+): void {
   assertCampusCapacity(rooms, additional)
 }
 

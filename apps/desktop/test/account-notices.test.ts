@@ -23,6 +23,14 @@ import { accountErrorText } from '../src/renderer/state/useLocalizedError.js'
 
 async function fixture(t: TestContext) {
   const root = await fs.mkdtemp(fileURLToPath(new URL('./.account-notices-', import.meta.url)))
+  const isolatedHome = join(root, 'home')
+  await fs.mkdir(isolatedHome, { recursive: true, mode: 0o700 })
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  const prevForceFile = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+  process.env.HOME = isolatedHome
+  process.env.USERPROFILE = isolatedHome
+  process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'
   const original = getMainLocale()
   setMainLocale('pt-BR')
   const program = join(root, 'simulation')
@@ -31,6 +39,12 @@ async function fixture(t: TestContext) {
   const managers: AgentAccountManager[] = []
   t.after(async () => {
     setMainLocale(original)
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = prevUserProfile
+    if (prevForceFile === undefined) delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+    else process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = prevForceFile
     await Promise.all(managers.map(m => m.dispose()))
     await fs.rm(root, { recursive: true, force: true })
   })

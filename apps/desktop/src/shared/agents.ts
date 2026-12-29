@@ -1,4 +1,4 @@
-import { AGENT_KINDS, ReasoningEffortSchema, isCustomAgentKind, type BuiltinAgentKind } from '@iipark/protocol'
+import { AGENT_KINDS, REASONING_EFFORTS, isCustomAgentKind, type BuiltinAgentKind } from '@iipark/protocol/agents'
 import type { AgentKind, AgentProvider, DedicatedProvider, EnabledAgents, ModelOption, ReasoningEffort } from './types.js'
 
 export type ExternalAgent = Exclude<AgentKind, DedicatedProvider>
@@ -32,6 +32,19 @@ export const AGENT_BINARIES: Record<BuiltinAgentKind, string> = {
   kiro: 'kiro-cli'
 }
 
+// The executable is launched without a shell. Paths can contain spaces,
+// but a PATH lookup accepts a single command name, never an argument list,
+// UNC share, flag-like name, control characters, or dot traversal segments.
+export function isCliBinaryReference(value: string): boolean {
+  if (typeof value !== 'string') return false
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false
+  const file = value.trim()
+  if (!file || file.startsWith('-') || file === '.' || file === '..') return false
+  // Reject UNC network paths (`\\server\share` or `//server/share`).
+  if (/^(?:\\\\|\/\/)/.test(file)) return false
+  return /^(?:\/(?!\/)|~[\\/]|[A-Za-z]:[\\/])/.test(file) || !/[\s\\/]/.test(file)
+}
+
 export function configuredAgents(enabled?: EnabledAgents): AgentKind[] {
   return [...AGENT_KINDS, ...Object.keys(enabled ?? {}).filter(isCustomAgentKind)]
 }
@@ -58,7 +71,7 @@ export function agentRecord<T>(value: (kind: AgentKind) => T, enabled?: EnabledA
   return Object.fromEntries(configuredAgents(enabled).map(kind => [kind, value(kind)])) as Record<AgentKind, T>
 }
 
-export const EFFORT_ORDER: readonly ReasoningEffort[] = ReasoningEffortSchema.options
+export const EFFORT_ORDER: readonly ReasoningEffort[] = REASONING_EFFORTS
 
 /** Null is an unpinned choice. Resolve it against the actual model at dispatch. */
 export function defaultModelEffort(model?: Pick<ModelOption, 'efforts'> | null): ReasoningEffort | null {

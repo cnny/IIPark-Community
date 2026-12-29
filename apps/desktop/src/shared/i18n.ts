@@ -1,4 +1,5 @@
-import { DEFAULT_LOCALE, formatTemplate, type Locale, type TemplateParams } from '@iipark/protocol'
+import type { Locale, TemplateParams } from '@iipark/protocol/i18n'
+import { createTranslator, type CompleteCatalog, type MessageCatalog, type Translate } from './i18n-core.js'
 import { editionCatalogs } from './edition-i18n.js'
 import { commonMessages } from './messages/common.js'
 import { appMessages } from './messages/app.js'
@@ -16,9 +17,7 @@ import { projectsMessages } from './messages/projects.js'
 import { browserMessages } from './messages/browser.js'
 import { languageMessages } from './messages/language.js'
 
-export type MessageCatalog = Readonly<Record<string, Partial<Record<Locale, string>>>>
-export type CompleteCatalog = Readonly<Record<string, Record<Locale, string>>>
-export type Translate = (key: string, params?: TemplateParams, fallback?: string) => string
+export { createTranslator, type CompleteCatalog, type MessageCatalog, type Translate }
 
 export const catalogs: readonly MessageCatalog[] = [
   languageMessages,
@@ -39,20 +38,20 @@ export const catalogs: readonly MessageCatalog[] = [
   ...editionCatalogs
 ]
 
-export function createTranslator(modules: readonly MessageCatalog[]) {
-  const messages = new Map<string, MessageCatalog[string]>()
-  for (const catalog of modules) {
-    for (const [key, translations] of Object.entries(catalog)) {
-      if (messages.has(key)) throw new Error('Duplicate translation key: ' + key)
-      messages.set(key, translations)
-    }
-  }
-  return (locale: Locale, key: string, params?: TemplateParams, fallback?: string): string => {
-    const row = messages.get(key)
-    const template = [row?.[locale], row?.[DEFAULT_LOCALE], row?.['zh-CN'], fallback]
-      .find(value => value?.trim())
-    return formatTemplate(template ?? key, params)
-  }
+// In Node / tests / dev, all catalogs are synchronously resident.
+// In Vite production builds, scripts/vite-plugins.mjs replaces this module with
+// a per-locale async chunk loader where only 'en' is eagerly bundled.
+export function isLocaleLoaded(_locale: Locale): boolean {
+  return true
 }
 
-export const translate = createTranslator(catalogs)
+export function ensureLocaleLoaded(_locale: Locale): Promise<void> {
+  return Promise.resolve()
+}
+
+let cachedTranslate: ReturnType<typeof createTranslator> | undefined
+
+export function translate(locale: Locale, key: string, params?: TemplateParams, fallback?: string): string {
+  cachedTranslate ??= createTranslator(catalogs)
+  return cachedTranslate(locale, key, params, fallback)
+}

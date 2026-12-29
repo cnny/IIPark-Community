@@ -69,6 +69,8 @@ export type EmployeeChatChange =
   | { action: 'focus' }
   | { action: 'rename'; title: string }
   | { action: 'pin'; pinned: boolean }
+  | { action: 'close' }
+  | { action: 'reopen' }
   | { action: 'delete' }
 
 export const IIPARK_IPC = {
@@ -185,17 +187,11 @@ export interface IIParkRespondQuestionInput extends RespondAskQuestionInput {
 
 export type DeviceLocation = { latitude: number; longitude: number } | 'denied' | 'unavailable'
 
-export interface BossAccountStatus {
-  user: { id: string; email: string } | null
-  persistent: boolean
-}
-
-export interface BossAccountApi {
-  status(): Promise<BossAccountStatus>
-  sendCode(email: string): Promise<{ retryAfter: number; expiresIn: number }>
-  verify(email: string, code: string): Promise<BossAccountStatus>
-  logout(): Promise<{ revoked: boolean }>
-}
+/**
+ * Extension point for edition-specific desktop preload APIs.
+ * Commercial or derivative editions augment this interface via module augmentation.
+ */
+export interface EditionDesktopApi {}
 
 export interface LanguageSnapshot {
   readonly preference: LanguagePreference
@@ -203,13 +199,12 @@ export interface LanguageSnapshot {
   readonly revision: number
 }
 
-export interface IIParkDesktopApi {
+export interface IIParkDesktopApi extends EditionDesktopApi {
   language: {
     get(): Promise<LanguageSnapshot>
     set(preference: LanguagePreference): Promise<LanguageSnapshot>
     onChange(cb: (state: LanguageSnapshot) => void): () => void
   }
-  bossAccount?: BossAccountApi
   browser: import('./browser.js').EmployeeBrowserApi
   updates: {
     status(): Promise<DesktopUpdateState>

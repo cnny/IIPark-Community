@@ -10,10 +10,12 @@ import {
   type CompanyLayout,
   type CompanyProjectEntry,
   type CompanyStreamEvent,
+  type EmployeeSuggestion,
   type EscalationItem,
   type EscalationTone,
   type MeetingMessage,
   type MeetingSummary,
+  type PrWatchSummary,
   type Pulse,
   type RobotState,
   type RosterEntry,
@@ -85,7 +87,133 @@ function isLiveRobot(state: RobotState['state']): boolean {
 }
 
 function shallowEqualJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a == null || b == null || typeof a !== typeof b) return false
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function sameCapacity(a: CompanyCapacity, b: CompanyCapacity): boolean {
+  return (
+    a.jobs.used === b.jobs.used &&
+    a.jobs.max === b.jobs.max &&
+    a.workers.used === b.workers.used &&
+    a.workers.max === b.workers.max
+  )
+}
+
+function sameActor(a: ActorState, b: ActorState): boolean {
+  return (
+    a.botId === b.botId &&
+    a.activity === b.activity &&
+    a.taskId === b.taskId &&
+    a.taskCount === b.taskCount &&
+    a.label === b.label &&
+    a.tone === b.tone &&
+    a.since === b.since &&
+    a.retryAt === b.retryAt &&
+    a.robotCount === b.robotCount &&
+    a.thought === b.thought
+  )
+}
+
+function sameRobot(a: RobotState, b: RobotState): boolean {
+  return (
+    a.id === b.id &&
+    a.botId === b.botId &&
+    a.taskId === b.taskId &&
+    a.source === b.source &&
+    a.agentType === b.agentType &&
+    a.title === b.title &&
+    a.state === b.state &&
+    a.tool === b.tool &&
+    a.readOnly === b.readOnly &&
+    a.branch === b.branch &&
+    a.workspaceMode === b.workspaceMode &&
+    a.since === b.since
+  )
+}
+
+function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
+  if (!a) return false
+  if (
+    a.chatSessionId !== b.chatSessionId ||
+    a.taskId !== b.taskId ||
+    a.botId !== b.botId ||
+    a.sessionId !== b.sessionId ||
+    a.title !== b.title ||
+    a.state !== b.state ||
+    a.activity !== b.activity ||
+    a.label !== b.label ||
+    a.tone !== b.tone ||
+    a.since !== b.since ||
+    a.updatedAt !== b.updatedAt ||
+    a.closedAt !== b.closedAt ||
+    a.robotCount !== b.robotCount ||
+    a.mounts.length !== b.mounts.length ||
+    a.progress?.met !== b.progress?.met ||
+    a.progress?.total !== b.progress?.total
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.mounts.length; i++) {
+    const am = a.mounts[i]!
+    const bm = b.mounts[i]!
+    if (am.projectId !== bm.projectId || am.access !== bm.access) return false
+  }
+  if (a.labelNotice !== b.labelNotice && !shallowEqualJson(a.labelNotice, b.labelNotice)) {
+    return false
+  }
+  return true
+}
+
+function sameTaskList(a: readonly TaskSummary[], b: readonly TaskSummary[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!sameTaskSummary(a[i], b[i]!)) return false
+  }
+  return true
+}
+
+function sameEscalationItem(a: EscalationItem, b: EscalationItem): boolean {
+  if (
+    a.id !== b.id ||
+    a.source !== b.source ||
+    a.sessionId !== b.sessionId ||
+    a.chatSessionId !== b.chatSessionId ||
+    a.messageId !== b.messageId ||
+    a.sessionTitle !== b.sessionTitle ||
+    a.promptId !== b.promptId ||
+    a.workItemId !== b.workItemId ||
+    a.doneMeans !== b.doneMeans ||
+    a.anchorMessageId !== b.anchorMessageId ||
+    a.deliveryItemVersion !== b.deliveryItemVersion ||
+    a.kind !== b.kind ||
+    a.tone !== b.tone ||
+    a.count !== b.count ||
+    a.blockKey !== b.blockKey ||
+    a.title !== b.title ||
+    a.titleNotice !== b.titleNotice ||
+    a.summary !== b.summary ||
+    a.summaryNotice !== b.summaryNotice ||
+    a.since !== b.since ||
+    a.updatedAt !== b.updatedAt ||
+    a.botIds.length !== b.botIds.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < a.botIds.length; i++) {
+    if (a.botIds[i] !== b.botIds[i]) return false
+  }
+  if (a.prompt !== b.prompt && !shallowEqualJson(a.prompt, b.prompt)) return false
+  return true
+}
+
+function sameEscalationQueue(a: readonly EscalationItem[], b: readonly EscalationItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!sameEscalationItem(a[i]!, b[i]!)) return false
+  }
+  return true
 }
 
 function cloneSummary(t: TaskSummary): TaskSummary {
@@ -175,7 +303,7 @@ function thinkingUpdate(
 ): TurnActivity {
   const displayable = event.type === 'thinking_delta' ? event.summary === true : event.commentary === true
   if (!displayable) return { activity: 'thinking' }
-  const blockKey = JSON.stringify([event.sessionId, event.messageId, event.subagentId, event.type, event.blockId])
+  const blockKey = `${event.sessionId}\0${event.messageId}\0${event.subagentId ?? ''}\0${event.type}\0${event.blockId ?? ''}`
   const prefix = previous?.blockKey === blockKey ? previous.thought ?? '' : ''
   const thought = redactSecretsInText(prefix + event.delta)
   return { activity: 'thinking', blockKey, thought: thought.slice(-512) }
@@ -219,6 +347,8 @@ export class CompanyRuntimeProjectionBase {
   private tasks = new Map<string, TaskSummary>()
   private recentCompleted: TaskSummary[] = []
   private chatPrompts = new Map<string, EscalationItem[]>()
+  private suggestions: EmployeeSuggestion[] = []
+  private prWatches: PrWatchSummary[] = []
   private capacity: CompanyCapacity = {
     jobs: { used: 0, max: null },
     workers: { used: 0, max: null }
@@ -276,17 +406,60 @@ export class CompanyRuntimeProjectionBase {
     return this.recentCompleted.map(cloneSummary)
   }
 
-  public getQueue(): EscalationItem[] {
-    const chats = [...this.chatPrompts.values()].flat()
-    const items = chats.sort((a, b) =>
+  private collectQueueRefs(): EscalationItem[] {
+    const chats: EscalationItem[] = []
+    for (const list of this.chatPrompts.values()) {
+      for (const item of list) chats.push(item)
+    }
+    chats.sort((a, b) =>
       Number(b.kind === 'approval') - Number(a.kind === 'approval') || a.since.localeCompare(b.since))
-    return structuredClone(items)
+    return chats
   }
 
-  private emitQueue(): void {
+  public getQueue(): EscalationItem[] {
+    return structuredClone(this.collectQueueRefs())
+  }
+
+  public getSuggestions(): EmployeeSuggestion[] {
+    return this.suggestions.map(s => ({ ...s }))
+  }
+
+  public setSuggestions(suggestions: readonly EmployeeSuggestion[], emitEvents = true): void {
+    if (this.disposed) return
+    const next = suggestions.map(s => ({ ...s }))
+    if (shallowEqualJson(this.suggestions, next)) return
+    this.suggestions = next
+    if (!emitEvents) return
+    this.emit({
+      type: 'suggestions',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      suggestions: this.getSuggestions()
+    })
+  }
+
+  public getPrWatches(): PrWatchSummary[] {
+    return this.prWatches.map(w => ({ ...w }))
+  }
+
+  public setPrWatches(prWatches: readonly PrWatchSummary[], emitEvents = true): void {
+    if (this.disposed) return
+    const next = prWatches.map(w => ({ ...w }))
+    if (shallowEqualJson(this.prWatches, next)) return
+    this.prWatches = next
+    if (!emitEvents) return
+    this.emit({
+      type: 'pr_watches',
+      spaceKey: this.spaceKey,
+      seq: this.nextSeq(),
+      prWatches: this.getPrWatches()
+    })
+  }
+
+  private emitQueue(queueItems?: EscalationItem[]): void {
     this.emit({
       type: 'queue', spaceKey: this.spaceKey, seq: this.nextSeq(),
-      queue: this.getQueue(), capacity: this.getCapacity()
+      queue: structuredClone(queueItems ?? this.collectQueueRefs()), capacity: this.getCapacity()
     })
   }
 
@@ -394,6 +567,7 @@ export class CompanyRuntimeProjectionBase {
     roster: RosterEntry[]
     layout: CompanyLayout
     config?: CompanyConfig
+    configPartial?: boolean
     projects?: CompanyProjectEntry[]
     secretary?: SecretaryEntry
   }): void {
@@ -405,6 +579,7 @@ export class CompanyRuntimeProjectionBase {
       roster: payload.roster,
       layout: payload.layout,
       ...(payload.config ? { config: payload.config } : {}),
+      ...(payload.configPartial ? { configPartial: true } : {}),
       ...(payload.projects !== undefined ? { projects: payload.projects } : {}),
       ...(payload.secretary ? { secretary: payload.secretary } : {})
     })
@@ -422,6 +597,7 @@ export class CompanyRuntimeProjectionBase {
 
   public emitSecretary(payload: {
     thread: SecretaryThreadSummary
+    progress?: SecretaryMessage
     message?: SecretaryMessage
     card?: SecretaryCard
   }): void {
@@ -431,6 +607,7 @@ export class CompanyRuntimeProjectionBase {
       spaceKey: this.spaceKey,
       seq: this.nextSeq(),
       thread: payload.thread,
+      ...(payload.progress ? { progress: payload.progress } : {}),
       ...(payload.message ? { message: payload.message } : {}),
       ...(payload.card ? { card: payload.card } : {})
     })
@@ -450,19 +627,28 @@ export class CompanyRuntimeProjectionBase {
     })
   }
 
-  public syncBotSessions(sessions: readonly LocalSession[], activeBotIds: string[], emitEvents = true): void {
+  public syncBotSessions(
+    sessions: readonly LocalSession[],
+    activeBotIds: string[],
+    emitEvents = true,
+    precomputedConversations?: ReadonlyMap<string, LocalSession[]>
+  ): void {
     if (this.disposed) return
     const ts = this.now()
-    const previousQueue = this.getQueue()
+    const previousQueue = this.collectQueueRefs()
     const active = new Set(activeBotIds)
     const liveRobots = new Set<string>()
     const changed: TaskSummary[] = []
     const ongoing = new Map<string, TaskSummary>()
     const recent = new Map<string, TaskSummary[]>()
+    // Aggregate per-bot actor stats in a single O(T) pass instead of O(bots * tasks).
+    const botAgg = new Map<string, { count: number; robotCount: number; top: TaskSummary; topScore: number }>()
+    let runningJobs = 0
     this.sessionOwners.clear()
     this.subagentSessionOwners.clear()
     this.chatPrompts.clear()
-    for (const [id, branch] of botConversations(sessions)) {
+    const conversations = precomputedConversations ?? botConversations(sessions)
+    for (const [id, branch] of conversations) {
       const chat = branch[0]!
       const botId = chat.employeeChatBotId!
       if (!active.has(botId) || chat.spaceKey !== this.spaceKey) continue
@@ -505,7 +691,20 @@ export class CompanyRuntimeProjectionBase {
       if (micro) applyMicro(summary, micro)
       if (prev && prev.activity === summary.activity && prev.state === summary.state) summary.since = prev.since
       ongoing.set(id, summary)
-      if (!shallowEqualJson(prev, summary)) changed.push(cloneSummary(summary))
+      if (summary.state === 'running') runningJobs += 1
+      const score = taskPriorityScore(summary)
+      const agg = botAgg.get(botId)
+      if (!agg) {
+        botAgg.set(botId, { count: 1, robotCount: summary.robotCount, top: summary, topScore: score })
+      } else {
+        agg.count += 1
+        agg.robotCount += summary.robotCount
+        if (score > agg.topScore) {
+          agg.top = summary
+          agg.topScore = score
+        }
+      }
+      if (!sameTaskSummary(prev, summary)) changed.push(cloneSummary(summary))
     }
     for (const id of this.robots.keys()) {
       if (liveRobots.has(id) || this.pendingNextGone.has(id)) continue
@@ -519,7 +718,7 @@ export class CompanyRuntimeProjectionBase {
     for (const id of this.liveRings.keys()) if (!this.sessionOwners.has(id)) this.liveRings.delete(id)
     const newest = (a: TaskSummary, b: TaskSummary) => b.updatedAt.localeCompare(a.updatedAt)
     const completed = [...recent.values()].flatMap(list => list.sort(newest).slice(0, MAX_RECENT_COMPLETED_PER_BOT)).sort(newest)
-    const recentChanged = !shallowEqualJson(this.recentCompleted, completed)
+    const recentChanged = !sameTaskList(this.recentCompleted, completed)
     this.recentCompleted = completed
     if (emitEvents && (changed.length || goneTasks.length || recentChanged)) {
       this.emit({
@@ -529,14 +728,14 @@ export class CompanyRuntimeProjectionBase {
       })
     }
     for (const botId of activeBotIds) {
-      const rows = [...ongoing.values()].filter(row => row.botId === botId)
-      const top = rows.sort((a, b) => taskPriorityScore(b) - taskPriorityScore(a))[0]
+      const agg = botAgg.get(botId)
+      const top = agg?.top
       const activity = top?.activity ?? 'idle'
       const prev = this.actors.get(botId)
       this.upsertActor({
-        botId, activity, taskId: top?.taskId, taskCount: rows.length, label: top?.label ?? '', tone: top?.tone,
+        botId, activity, taskId: top?.taskId, taskCount: agg?.count ?? 0, label: top?.label ?? '', tone: top?.tone,
         since: prev?.activity === activity && prev.taskId === top?.taskId ? prev.since : ts,
-        robotCount: rows.reduce((n, row) => n + row.robotCount, 0)
+        robotCount: agg?.robotCount ?? 0
       }, emitEvents)
     }
     for (const id of this.actors.keys()) {
@@ -545,19 +744,25 @@ export class CompanyRuntimeProjectionBase {
       this.dirtyActors.delete(id)
     }
     for (const id of this.employeeTurns.keys()) if (!this.sessionOwners.has(id)) this.employeeTurns.delete(id)
-    const capacity = {
-      jobs: { used: [...ongoing.values()].filter(row => row.state === 'running').length, max: null },
+    const capacity: CompanyCapacity = {
+      jobs: { used: runningJobs, max: null },
       workers: { used: liveRobots.size, max: null }
     }
-    const queue = this.getQueue()
-    const queueChanged = !shallowEqualJson(previousQueue, queue)
-    const capacityChanged = !shallowEqualJson(this.capacity, capacity)
+    const queue = this.collectQueueRefs()
+    const queueChanged = !sameEscalationQueue(previousQueue, queue)
+    const capacityChanged = !sameCapacity(this.capacity, capacity)
     this.capacity = capacity
     if (emitEvents && (queueChanged || capacityChanged)) {
-      this.emitQueue()
+      this.emitQueue(queue)
       if (queueChanged) {
-        for (const item of [...previousQueue, ...queue]) this.dirtyActors.add(item.botIds[0]!)
-        if (queue.some(item => !previousQueue.some(old => old.id === item.id))) this.onNewRequest?.()
+        const previousIds = new Set(previousQueue.map(item => item.id))
+        for (const item of previousQueue) this.dirtyActors.add(item.botIds[0]!)
+        let hasNew = false
+        for (const item of queue) {
+          this.dirtyActors.add(item.botIds[0]!)
+          if (!previousIds.has(item.id)) hasNew = true
+        }
+        if (hasNew) this.onNewRequest?.()
       }
     }
     if (emitEvents) this.scheduleFrame()
@@ -828,11 +1033,15 @@ export class CompanyRuntimeProjectionBase {
         const isRateLimit = RATE_LIMIT_RE.test(event.error)
         const retryAt = isRateLimit ? parseRetryAt(event.error, ts) : undefined
         const safeErr = truncate(redactSecretsInText(event.error), 80)
-        this.setTaskMicro(taskId, botId, {
-          activity: isRateLimit ? 'rate_limited' : 'blocked',
-          label: safeErr,
-          ...(retryAt ? { retryAt } : {})
-        }, ts)
+        if (!subId) {
+          this.setTaskMicro(taskId, botId, {
+            activity: isRateLimit ? 'rate_limited' : 'blocked',
+            label: safeErr,
+            ...(retryAt ? { retryAt } : {})
+          }, ts)
+        } else if (currentTool?.subagentId === subId) {
+          this.clearToolNotice(taskId)
+        }
         this.pushLive(taskId, { at: ts, kind: 'error', title: safeErr, status: 'failed', ...(robotId ? { robotId } : {}) })
         if (robotId) {
           const robot = this.robots.get(robotId)
@@ -912,7 +1121,7 @@ export class CompanyRuntimeProjectionBase {
 
   private upsertTaskLive(next: TaskSummary): void {
     const prev = this.tasks.get(next.taskId)
-    if (prev && shallowEqualJson(prev, next)) return
+    if (prev && sameTaskSummary(prev, next)) return
     this.tasks.set(next.taskId, next)
     this.emit({
       type: 'tasks',
@@ -934,7 +1143,7 @@ export class CompanyRuntimeProjectionBase {
 
   private upsertActor(next: ActorState, schedule = true): void {
     const prev = this.actors.get(next.botId)
-    if (prev && shallowEqualJson(prev, next)) return
+    if (prev && sameActor(prev, next)) return
     this.actors.set(next.botId, next)
     if (schedule) {
       this.dirtyActors.add(next.botId)
@@ -944,7 +1153,7 @@ export class CompanyRuntimeProjectionBase {
 
   private upsertRobot(next: RobotState, schedule = true): void {
     const prev = this.robots.get(next.id)
-    if (prev && shallowEqualJson(prev, next)) return
+    if (prev && sameRobot(prev, next)) return
     this.robots.set(next.id, next)
     this.dirtyGone.delete(next.id)
     if (schedule) {

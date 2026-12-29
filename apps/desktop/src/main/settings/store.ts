@@ -6,7 +6,7 @@ import { prepareDataRoot } from '../data-root.js'
 import path from 'node:path'
 import { AGENT_KINDS, isCustomAgentKind, matchLocale } from '@iipark/protocol'
 import { z } from 'zod'
-import { EFFORT_ORDER, agentEnabled, configuredAgents } from '../../shared/agents.js'
+import { EFFORT_ORDER, agentEnabled, configuredAgents, isCliBinaryReference } from '../../shared/agents.js'
 import { defaultShortcuts, readShortcuts } from '../../shared/shortcuts.js'
 import { DEFAULT_SKIN, resolvePermissionMode, SKIN_OPTIONS } from '../../shared/types.js'
 import type {
@@ -53,7 +53,7 @@ const VALID_QUOTA_DISPLAY_MODES = new Set<QuotaDisplayMode>(['used', 'remaining'
 const VALID_SUBAGENT_WORKSPACES = new Set<SubagentWorkspaceMode>(['shared', 'worktree'])
 const acpArg = z.string().refine(arg => !arg.includes('\0'))
 const customAgent = z.object({
-  command: z.string().trim().min(1).refine(command => !/[\0\r\n]/.test(command)),
+  command: z.string().trim().min(1).refine(isCliBinaryReference),
   args: z.array(acpArg),
   authCheckArgs: z.array(acpArg).min(1).optional()
 })
@@ -165,16 +165,16 @@ function clampInt(val: unknown, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, Math.round(val)))
 }
 
-function sanitizeOptionalHttpUrl(raw: string): string {
+function sanitizeOptionalHttpsUrl(raw: string): string {
   const trimmed = raw.trim().slice(0, 512)
   if (!trimmed) return ''
   try {
     const parsed = new URL(trimmed)
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
       return parsed.href
     }
   } catch {
-    // Reject non-URL / non-http(s) strings safely by falling back to empty (default manifest URL)
+    // Reject non-URL / plaintext http / credentialed URLs safely by falling back to empty
   }
   return ''
 }
@@ -192,12 +192,24 @@ export function readAppSettings(file: string) {
   }
 }
 
+export type PreloadedAppSettings = ReturnType<typeof readAppSettings>
+
+export interface SettingsStoreOptions {
+  /** True when the caller already verified `userDataPath` via `prepareDataRoot` during boot. */
+  rootPrepared?: boolean
+  /** Pre-read result from `readAppSettings` during boot (consumed once during initial `init()`). */
+  preloaded?: PreloadedAppSettings
+  /** Must be true when `preloaded` (including `null` for first launch) should be used on initial load. */
+  hasPreloaded?: boolean
+}
+
 export class SettingsStore {
   private readonly filePath: string
   private settings: AppSettings = cloneSettings(DEFAULT_APP_SETTINGS)
   private initializing?: Promise<void>
   private source: string | null = null
   private pendingWrite = Promise.resolve()
+  private initialBoot?: SettingsStoreOptions
 
   private readonly languageListeners = new Set<(value: LanguagePreference) => void>()
 
@@ -213,8 +225,11 @@ export class SettingsStore {
     return () => { this.languageListeners.delete(listener) }
   }
 
-  constructor(userDataPath: string) {
+  constructor(userDataPath: string, options?: SettingsStoreOptions) {
     this.filePath = path.join(userDataPath, 'settings.json')
+    if (options) {
+      this.initialBoot = { ...options }
+    }
   }
 
   public init(): Promise<void> {
@@ -225,8 +240,12 @@ export class SettingsStore {
   }
 
   private async load(): Promise<void> {
-    prepareDataRoot(path.dirname(this.filePath))
-    const existing = readAppSettings(this.filePath)
+    const boot = this.initialBoot
+    this.initialBoot = undefined
+    if (!boot?.rootPrepared) {
+      prepareDataRoot(path.dirname(this.filePath))
+    }
+    const existing = boot?.hasPreloaded ? (boot.preloaded ?? null) : readAppSettings(this.filePath)
     if (!existing) return this.writeSettings(this.settings)
     this.source = existing.source
     const { parsed } = existing
@@ -272,7 +291,8 @@ export class SettingsStore {
       const config = customAgent.safeParse(input)
       if (!config.success) continue
       customAcpAgents[id] = config.data
-      enabledAgents[id] ??= true
+      // Newly added custom ACP agents stay disabled until explicitly enabled via PROVIDERS_TOGGLE.
+      enabledAgents[id] ??= false
     }
     const removed = Object.keys(enabledAgents).filter(isCustomAgentKind).filter(id => !customAcpAgents[id])
     for (const id of removed) delete enabledAgents[id]
@@ -473,7 +493,7 @@ export class SettingsStore {
           : base.updateCheckEnabled,
       updateManifestUrl:
         typeof patch.updateManifestUrl === 'string'
-          ? sanitizeOptionalHttpUrl(patch.updateManifestUrl)
+          ? sanitizeOptionalHttpsUrl(patch.updateManifestUrl)
           : base.updateManifestUrl
     }
 
@@ -511,7 +531,9 @@ export class SettingsStore {
         if (val === undefined) continue
         if (val === null || (typeof val === 'string' && val.trim() === '')) {
           delete next.agentBinaryOverrides[k]
-        } else if (typeof val === 'string') {
+        } else if (typeof val === 'string' && isCliBinaryReference(val)) {
+          // Older versions saved whole install commands here. Ignore those
+          // values on load so automatic detection and installation can run.
           next.agentBinaryOverrides[k] = val.trim().slice(0, 512)
         }
       }

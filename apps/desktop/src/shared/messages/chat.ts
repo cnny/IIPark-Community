@@ -1,6 +1,7 @@
-import type { CompleteCatalog } from '../i18n.js'
+import type { CompleteCatalog } from '../i18n-core.js'
+import { chatSharedMessages } from './chat-shared.js'
 
-export const chatMessages = {
+export const chatMessages = /* @__PURE__ */ Object.assign({}, chatSharedMessages, {
   'chat.stop': {
     en: "Stop",
     'zh-CN': "停止",
@@ -2045,34 +2046,6 @@ export const chatMessages = {
     fa: "نمایش Markdown",
     fil: "View ng Markdown"
   },
-  'chat.media': {
-    en: "Media",
-    'zh-CN': "媒体",
-    'zh-TW': "媒體",
-    ja: "メディア",
-    ko: "미디어",
-    es: "Contenido multimedia",
-    'pt-BR': "Mídia",
-    fr: "Média",
-    de: "Medien",
-    it: "Contenuto multimediale",
-    ru: "Медиафайл",
-    ar: "وسائط",
-    hi: "मीडिया",
-    id: "Media",
-    ms: "Media",
-    vi: "Tệp đa phương tiện",
-    th: "สื่อ",
-    tr: "Medya",
-    nl: "Mediabestand",
-    pl: "Multimedia",
-    uk: "Медіафайл",
-    he: "מדיה",
-    bn: "মিডিয়া",
-    ur: "میڈیا",
-    fa: "رسانه",
-    fil: "Midya"
-  },
   'chat.audio': {
     en: "Audio",
     'zh-CN': "音频",
@@ -2184,34 +2157,6 @@ export const chatMessages = {
     ur: "بیرونی میڈیا لوڈ کریں",
     fa: "بارگیری رسانهٔ خارجی",
     fil: "I-load ang panlabas na midya"
-  },
-  'chat.previewFailed': {
-    en: "Preview unavailable",
-    'zh-CN': "无法预览",
-    'zh-TW': "無法預覽",
-    ja: "プレビューできません",
-    ko: "미리 볼 수 없음",
-    es: "Vista previa no disponible",
-    'pt-BR': "Prévia indisponível",
-    fr: "Aperçu indisponible",
-    de: "Vorschau nicht verfügbar",
-    it: "Anteprima non disponibile",
-    ru: "Предпросмотр недоступен",
-    ar: "المعاينة غير متاحة",
-    hi: "पूर्वावलोकन उपलब्ध नहीं",
-    id: "Pratinjau tidak tersedia",
-    ms: "Pratonton tidak tersedia",
-    vi: "Không thể xem trước",
-    th: "ดูตัวอย่างไม่ได้",
-    tr: "Önizleme kullanılamıyor",
-    nl: "Voorbeeld niet beschikbaar",
-    pl: "Podgląd niedostępny",
-    uk: "Перегляд недоступний",
-    he: "אין תצוגה מקדימה",
-    bn: "প্রিভিউ পাওয়া যাচ্ছে না",
-    ur: "پیش منظر دستیاب نہیں",
-    fa: "پیش‌نمایش در دسترس نیست",
-    fil: "Walang preview"
   },
   'chat.toolUnavailable': {
     en: "This chat can’t open the app. The tool output is still available.",
@@ -2437,4 +2382,4 @@ export const chatMessages = {
     fa: "برنامهٔ ابزار",
     fil: "App ng tool"
   },
-} satisfies CompleteCatalog
+}) satisfies CompleteCatalog

@@ -3,6 +3,7 @@ import { Check, LocateFixed, MapPin, Search } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { CampusCity } from '../../shared/company.js'
 import { useCampusEnvironment } from '../campus/environment.js'
+import { safeTimeZone } from '../state/safeTimeZone.js'
 
 interface SearchResult {
   id: number
@@ -22,7 +23,7 @@ async function searchCities(query: string, signal: AbortSignal, language: string
   })
   if (!response.ok) throw new Error('city-search')
   const { results = [] }: { results?: SearchResult[] } = await response.json()
-  return results.filter(item => item.name && item.timezone && Number.isFinite(item.latitude) && Number.isFinite(item.longitude))
+  return results.filter(item => item.name && safeTimeZone(item.timezone) && Number.isFinite(item.latitude) && Number.isFinite(item.longitude))
 }
 
 function cityFromResult(result: SearchResult): CampusCity {
@@ -114,9 +115,9 @@ export function CampusLocation({ value, onChange }: {
       </>}
       <small>
         {value === null && t('campus.coordinates')}
-        {t('campus.light')} · <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>
-        {value !== null && <> · {t('campus.cities')} · <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a></>}
-        {' · '}<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+        {t('campus.light')} · <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
+        {value !== null && <> · {t('campus.cities')} · <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a></>}
+        {' · '}<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
       </small>
     </div>
   )

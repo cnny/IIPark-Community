@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { stableDirectory } from '../agents/project-mount-guard.js'
+import { stableDirectory, verifiedPath } from '../agents/project-mount-guard.js'
 import { open, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -290,21 +290,22 @@ export async function handleFileLinkAction(
 ): Promise<FilePreviewResult | void> {
   if (!isFileLinkPath(filePath)) throw new Error(tMain('workspace.missingTargetPath'))
 
-  // A clicked chat link names a file. The workspace only anchors relative paths.
-  const target = path.resolve(workspacePath || paths.scratchDir, filePath)
-  if (action === 'preview') return readFilePreview(target)
+  // Enforce strict physical containment within the active workspace or scratch root.
+  const root = workspacePath || paths.scratchDir
+  const target = assertInsideRoot(root, filePath)
+  const actual = verifiedPath(root, target, 'file')
+  if (!actual || !isFileLinkPath(path.basename(actual))) {
+    throw uiException('outsideRoot')
+  }
+  if (action === 'preview') return readWorkspaceFilePreview(root, actual)
 
   const { clipboard, shell } = await import('electron')
   if (action === 'copy') {
-    clipboard.writeText(target)
+    clipboard.writeText(actual)
     return
   }
   if (action !== 'external') throw new Error(tMain('workspace.missingTargetPath'))
 
-  // Check the actual file, including symlinks, before handing it to the OS.
-  const actual = await realpath(target)
-  if (!isFileLinkPath(path.basename(actual))) throw new Error(tMain('workspace.outsideRoot'))
-  if (!(await stat(actual)).isFile()) throw new Error(tMain('workspace.pathIsDirectory'))
   const error = await shell.openPath(actual)
   if (error) throw new Error(error)
 }

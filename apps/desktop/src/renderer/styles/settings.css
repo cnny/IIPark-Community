@@ -142,10 +142,15 @@
   grid-template-columns: minmax(0, 1fr);
 }
 .provider-state { justify-content: space-between; flex-wrap: wrap; }
+.provider-setup { display: grid; gap: 6px; flex: 1 1 240px; min-width: 0; }
+.provider-setup > span { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.provider-setup > p { line-height: 1.55; }
+.provider-setup + .settings-actions { max-width: 100%; }
+.provider-install { white-space: normal; overflow-wrap: anywhere; }
 .provider-status { font-size: 13px; gap: 14px; }
 .provider-status code { color: var(--sub); }
 .settings-actions { flex-wrap: wrap; gap: 7px; }
-.settings-provider > p, .settings-provider small, .settings-provider details { overflow-wrap: anywhere; }
+.settings-provider p, .settings-provider small, .settings-provider details { overflow-wrap: anywhere; }
 .provider-section, .settings-provider details {
   margin: 6px 0 0;
   border-top: 1px solid var(--border);
@@ -157,9 +162,26 @@
 .settings-provider .account-picker > small { flex: 1; }
 .settings-provider .account-picker > button { flex: none; }
 .settings-provider .account-picker > input { flex: 1; min-width: 135px; }
-.account-manage { flex: 1 0 100%; display: flex; gap: 8px; }
+.provider-accounts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.provider-accounts .section-head { flex-wrap: wrap; }
+.provider-account-list { list-style: none; margin: 0; padding: 0; }
+.provider-account-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-block: 12px;
+}
+.provider-account-list li:first-child { padding-top: 2px; }
+.provider-account-list li:last-child { padding-bottom: 2px; }
+.provider-account-list li + li { border-top: 1px solid var(--border); }
+.provider-account-list .provider-identity { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.provider-account-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 14px; }
+.provider-account-name bdi { font-weight: 550; }
+.provider-account-name .mint { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.account-manage { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-provider .account-picker .iipark-select { max-width: none; }
-.settings-provider .account-picker button[aria-expanded=true].ghost { color: var(--gold); }
+.provider-account-list button[aria-expanded=true].ghost { color: var(--gold); }
 .settings-provider .account-auth { border-inline-start: 2px solid var(--gold); padding: 14px 16px; background: var(--deep); }
 .settings-dialog .settings-provider :is(input[name=path], input[type=password], .account-auth > a),
 .settings-dialog .custom-acp :is(input[name=command], textarea) {
@@ -167,9 +189,10 @@
   unicode-bidi: isolate;
   text-align: start;
 }
-.settings-provider details > summary { color: var(--light); font-size: 14px; }
-.settings-provider details > :is(small, form, div) { margin-top: 12px; }
-.settings-provider details code { display: block; padding: 12px; margin-top: 8px; background: var(--deep); user-select: text; }
+.provider-advanced > summary { color: var(--light); font-size: 14px; cursor: pointer; width: fit-content; }
+.provider-advanced > :is(small, form, div) { margin-top: 12px; }
+.provider-advanced > small { display: block; }
+.provider-advanced > small code { display: block; padding: 12px; margin-top: 8px; background: var(--deep); user-select: text; }
 .settings-dialog .custom-acp { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .settings-dialog .custom-acp > :is(small, button) { grid-column: 1 / -1; }
 .settings-dialog .custom-acp textarea { min-height: 116px; }

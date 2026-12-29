@@ -1,8 +1,9 @@
-import { actionError, errorText, ipcError, readWorkSession, subscribeWorkSession, useWorkError } from './useLocalizedError.js'
+import { actionError, errorText, ipcError, readWorkSession, stampWorkSession, subscribeWorkSession, useWorkError } from './useLocalizedError.js'
 import { useEffect, useRef, useState } from 'react'
 import type { ActorActivity, PersonActivity, RobotTraceResult } from '../../shared/company.js'
 import { messageHasBlockingPrompt } from '../../shared/turn-blocks.js'
-import type { LocalSession } from '../../shared/types.js'
+import type { AgentStreamEvent, LocalSession } from '../../shared/types.js'
+import { applySessionEventDelta } from './sessionPatch.js'
 import { useIIParkStore, type IIParkStore } from './store.js'
 
 export function employeeActivity(activity?: ActorActivity): PersonActivity | undefined {
@@ -58,21 +59,43 @@ export function matchesChild(session: LocalSession | null, id: string, link: Chi
     (meta.parentMessageId == null || meta.parentMessageId === link.messageId)
 }
 
-// Parent and expanded worker conversations both read fresh snapshots. Serialize reads
-// so a slow result cannot replace a newer one, and coalesce bursts of token events.
+// Parent and expanded worker conversations read authoritative snapshots on open/resync
+// and apply contiguous incremental stream deltas in place without IPC roundtrips.
 export function watchSession(
   id: string, receive: (session: LocalSession | null) => void, fail: (error: unknown) => void,
   link?: ChildLink & { chatId: string; robotTrace: IIParkStore['robotTrace'] }
 ) {
+  const MAX_BUFFERED_DELTAS = 64
   let closed = false
   let reading = false
   let again = false
   let frame = 0
-  let verifyBranch = true
+  let patchFrame = 0
+  let verifyBranch = Boolean(link)
+  let current: LocalSession | null = null
+  let buffered: AgentStreamEvent[] = []
+
+  const schedulePatchDeliver = () => {
+    if (patchFrame || closed) return
+    patchFrame = requestAnimationFrame(() => {
+      patchFrame = 0
+      if (!closed && current) receive(current)
+    })
+  }
+
+  const scheduleRead = () => {
+    if (frame || closed) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      void read()
+    })
+  }
+
   const read = async () => {
     if (closed) return
     if (reading) { again = true; return }
     reading = true
+    buffered = []
     try {
       // Resolve the visible branch before using a possibly stale childSessionId.
       // Subsequent stream events carrying the verified root and parent can
@@ -83,6 +106,7 @@ export function watchSession(
         if (closed) return
         if (!matchesTrace(trace, link, id)) {
           verifyBranch = true
+          current = null
           receive(null)
           return
         }
@@ -91,10 +115,34 @@ export function watchSession(
       if (closed) return
       if (link && !matchesChild(next, id, link)) {
         verifyBranch = true
+        current = null
         receive(null)
-      } else receive(next)
+      } else {
+        let resolved = next
+        // Replay any contiguous deltas that arrived while the snapshot IPC was in flight.
+        if (resolved && buffered.length > 0 && !again) {
+          for (const queued of buffered) {
+            const applied = applySessionEventDelta(resolved, queued)
+            if (applied.status === 'patched') {
+              resolved = applied.session
+              stampWorkSession(resolved)
+            } else if (applied.status === 'resync') {
+              again = true
+              break
+            }
+          }
+        }
+        buffered = []
+        current = resolved
+        if (patchFrame) {
+          cancelAnimationFrame(patchFrame)
+          patchFrame = 0
+        }
+        receive(resolved)
+      }
     } catch (e) {
-      verifyBranch = true
+      verifyBranch = Boolean(link)
+      buffered = []
       if (!closed) fail(e)
     } finally {
       reading = false
@@ -105,6 +153,10 @@ export function watchSession(
     if (closed) return
     closed = true
     cancelAnimationFrame(frame)
+    cancelAnimationFrame(patchFrame)
+    frame = 0
+    patchFrame = 0
+    buffered = []
     off()
   }
   const off = subscribeWorkSession(e => {
@@ -113,20 +165,49 @@ export function watchSession(
         e.messageId !== link.messageId || e.agent.id !== link.agentId) return
       if (e.agent.source === 'native' || (e.agent.childSessionId && e.agent.childSessionId !== id)) {
         close()
+        current = null
         receive(null)
         return
       }
       verifyBranch = true
-    } else if (link) {
+      scheduleRead()
+      return
+    }
+    if (link) {
       if ((e.rootSessionId && e.rootSessionId !== link.chatId) ||
           (e.parentSessionId && e.parentSessionId !== link.parentId)) {
         close()
+        current = null
         receive(null)
         return
       }
-      if (!e.rootSessionId || !e.parentSessionId) verifyBranch = true
+      if (!e.rootSessionId || !e.parentSessionId) {
+        verifyBranch = true
+        scheduleRead()
+        return
+      }
     }
-    if (!frame) frame = requestAnimationFrame(() => { frame = 0; void read() })
+
+    // While an authoritative read is in flight, buffer stamped deltas to replay
+    // on top of the returned snapshot (or schedule a follow-up read for unstamped/structural events).
+    if (reading || !current || (link && verifyBranch)) {
+      if (reading && e.revision !== undefined && buffered.length < MAX_BUFFERED_DELTAS) {
+        buffered.push(e)
+        return
+      }
+      scheduleRead()
+      return
+    }
+
+    const result = applySessionEventDelta(current, e)
+    if (result.status === 'ignored') return
+    if (result.status === 'patched') {
+      current = result.session
+      stampWorkSession(current)
+      schedulePatchDeliver()
+      return
+    }
+    scheduleRead()
   })
   void read()
   return { read, close }

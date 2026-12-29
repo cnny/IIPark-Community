@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const zhTW: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · 企業空間已連線 ({{nodeName}})",
@@ -94,7 +95,7 @@ export const zhTW: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "無法傳送 {{method}}：Agent 處理程序已關閉",
   "rpc.timeout": "JSON-RPC 請求逾時：{{method}} ({{timeoutMs}}ms)",
   "rpc.sessionClosed": "Agent 工作階段已關閉",
-  "engine.newChat": "新對話",
+  "engine.newChat": NEW_CHAT_TITLES["zh-TW"],
   "engine.roleUser": "使用者",
   "engine.roleAssistant": "助手",
   "engine.handoffHeader": "[對話接力摘要 — 請根據此上下文無縫繼續目前任務]",

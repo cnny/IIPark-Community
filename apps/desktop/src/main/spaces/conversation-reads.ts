@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { readSafeJsonWithPresence, writeAtomicFile } from '../company/store-base.js'
+import { getNotice } from '../ui-error.js'
 import {
   applyConversationReadsPatch,
   sanitizeConversationReads,
@@ -62,17 +62,28 @@ export class ConversationReadStore {
   private async loadUnlocked(spaceKey: string): Promise<CachedSpaceEntry> {
     const cached = this.cache.get(spaceKey)
     if (cached) return cached
+    const rootDir = this.spaceManager.getPaths(spaceKey).rootDir
     const filePath = this.filePathFor(spaceKey)
     try {
-      const raw = await readFile(filePath, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
+      const res = await readSafeJsonWithPresence<unknown>(filePath, { rootDir })
+      if (!res.exists) {
+        const entry: CachedSpaceEntry = {
+          existsOnDisk: false,
+          state: { initialized: false, groupReadSeq: {}, unreadReplies: {} }
+        }
+        this.cache.set(spaceKey, entry)
+        return entry
+      }
       const entry: CachedSpaceEntry = {
         existsOnDisk: true,
-        state: sanitizeConversationReads(parsed)
+        state: sanitizeConversationReads(res.value)
       }
       this.cache.set(spaceKey, entry)
       return entry
-    } catch {
+    } catch (err) {
+      if (getNotice(err)?.key === 'accountOwnership') {
+        throw err
+      }
       const entry: CachedSpaceEntry = {
         existsOnDisk: false,
         state: { initialized: false, groupReadSeq: {}, unreadReplies: {} }
@@ -83,13 +94,8 @@ export class ConversationReadStore {
   }
 
   private async writeUnlocked(spaceKey: string, state: ConversationReadsSnapshot): Promise<void> {
+    const rootDir = this.spaceManager.getPaths(spaceKey).rootDir
     const filePath = this.filePathFor(spaceKey)
-    const dir = path.dirname(filePath)
-    await mkdir(dir, { recursive: true })
-    const tmp = path.join(
-      dir,
-      `.${CONVERSATION_READS_FILENAME}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-    )
     const payload = `${JSON.stringify(
       {
         version: 1,
@@ -100,12 +106,14 @@ export class ConversationReadStore {
       null,
       2
     )}\n`
-    await writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 })
-    await rename(tmp, filePath)
+    await writeAtomicFile(filePath, payload, { rootDir, fsync: false })
   }
 
   public unreadReplies(spaceKey: string, sessionId: string): number {
-    return this.cache.get(spaceKey)?.state.unreadReplies[sessionId] ?? 0
+    const normalized = normalizeSpaceKey(spaceKey)
+    const map = this.cache.get(normalized)?.state.unreadReplies
+    if (!map || !Object.hasOwn(map, sessionId)) return 0
+    return map[sessionId] ?? 0
   }
 
   public async get(spaceKey?: string): Promise<ConversationReadsLoadResult> {

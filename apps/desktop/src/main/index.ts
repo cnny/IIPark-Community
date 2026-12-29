@@ -1,12 +1,18 @@
-import { productName } from './edition.js'
+import { editionPrivilegedSchemes, productName } from './edition.js'
 import { registerEditionLogin } from './edition-login.js'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { readAppSettings } from './settings/store.js'
 import { prepareElectronProfile, resolveDataRoot } from './data-root.js'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, ipcMain, Menu, Notification, protocol, shell, systemPreferences, Tray } from 'electron'
+import { fileURLToPath } from 'node:url'
+import { app, BrowserWindow, ipcMain, Menu, Notification, protocol, session, shell, systemPreferences, Tray } from 'electron'
+import {
+  buildMainWindowCsp,
+  createMainFrameGuard,
+  isAllowedMainWindowNavigation,
+  resolveTrustedDevServerUrl
+} from './ipc-guard.js'
 import { registerDesktopUpdates } from './updates.js'
 import { IIPARK_IPC, PROVIDERS_UPDATED, type DeviceLocation } from '../shared/iipark-api.js'
 import { createIIParkRuntime, isSafeExternalUrl, registerIIParkIpc, type IIParkRuntime } from './runtime.js'
@@ -19,21 +25,11 @@ import { EmployeeBrowser } from './browser/host.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const APP_ROOT = path.resolve(__dirname, '../..')
-const RENDERER_DIR_URL = pathToFileURL(path.join(APP_ROOT, 'dist', 'renderer') + path.sep).toString()
-const DATA_DIR = resolveDataRoot()
-readAppSettings(path.join(DATA_DIR, 'settings.json'))
-const LOG_DIR = prepareElectronProfile(DATA_DIR)
+const RENDERER_DIR = path.join(APP_ROOT, 'dist', 'renderer')
 const WINDOW_BG_COLOR = '#091324'
-
-protocol.registerSchemesAsPrivileged([{
-  scheme: previewScheme,
-  privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true }
-}])
+const LOCATION_TIMEOUT_MS = 32_000
 
 app.setName(productName)
-app.setPath('userData', DATA_DIR)
-app.setPath('sessionData', DATA_DIR)
-app.setAppLogsPath(LOG_DIR)
 
 let mainWindow: BrowserWindow | null = null
 let runtimeRef: IIParkRuntime | null = null
@@ -130,11 +126,20 @@ function createWindow(): BrowserWindow {
     if (!event.isMainFrame && event.url !== 'about:srcdoc' && event.url !== 'about:blank') event.preventDefault()
   })
 
+  const devServerUrl = resolveTrustedDevServerUrl(
+    process.env.IIPARK_DEV_SERVER_URL || process.env.VITE_DEV_SERVER_URL,
+    app.isPackaged
+  )
+
   win.webContents.on('will-navigate', (event, targetUrl) => {
-    const devUrl = process.env.IIPARK_DEV_SERVER_URL || process.env.VITE_DEV_SERVER_URL
-    const allowedOrigin = devUrl ? new URL(devUrl).origin : null
-    if (targetUrl.startsWith(RENDERER_DIR_URL)) return
-    if (allowedOrigin && targetUrl.startsWith(allowedOrigin)) return
+    if (
+      isAllowedMainWindowNavigation(targetUrl, {
+        rendererDir: RENDERER_DIR,
+        devServerOrigin: devServerUrl?.origin ?? null
+      })
+    ) {
+      return
+    }
     event.preventDefault()
     const safeUrl = isSafeExternalUrl(targetUrl)
     if (safeUrl) void shell.openExternal(safeUrl).catch(() => undefined)
@@ -150,20 +155,37 @@ function createWindow(): BrowserWindow {
     if (mainWindow === win) mainWindow = null
   })
 
-  const devUrl = process.env.IIPARK_DEV_SERVER_URL || process.env.VITE_DEV_SERVER_URL
-  if (devUrl) {
-    void win.loadURL(devUrl)
+  if (devServerUrl) {
+    void win.loadURL(devServerUrl.href)
   } else {
-    void win.loadFile(path.join(APP_ROOT, 'dist', 'renderer', 'index.html'))
+    void win.loadFile(path.join(RENDERER_DIR, 'index.html'))
   }
 
   return win
 }
 
+// Acquire the single-instance lock BEFORE touching profile directories so an
+// aborted second instance exits immediately with zero filesystem work.
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
   app.quit()
 } else {
+  const DATA_DIR = resolveDataRoot()
+  const preloadedSettings = readAppSettings(path.join(DATA_DIR, 'settings.json'))
+  const LOG_DIR = prepareElectronProfile(DATA_DIR, { rootPrepared: true })
+
+  protocol.registerSchemesAsPrivileged([
+    ...editionPrivilegedSchemes(),
+    {
+      scheme: previewScheme,
+      privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true }
+    }
+  ])
+
+  app.setPath('userData', DATA_DIR)
+  app.setPath('sessionData', DATA_DIR)
+  app.setAppLogsPath(LOG_DIR)
+
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore()
@@ -206,7 +228,7 @@ if (!gotSingleInstanceLock) {
   app.on('activate', showWindow)
 
   void app.whenReady().then(async () => {
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' && !app.isPackaged) {
       const dockIcon = path.join(APP_ROOT, 'build', 'dock-icon.png')
       if (existsSync(dockIcon)) app.dock?.setIcon(dockIcon)
     }
@@ -220,6 +242,11 @@ if (!gotSingleInstanceLock) {
       employeeBrowser: browser,
       systemLanguages: () => [...app.getPreferredSystemLanguages(), app.getSystemLocale()],
       dataDir: DATA_DIR,
+      dataRootPrepared: true,
+      preloadedSettings,
+      hasPreloadedSettings: true,
+      deferBackgroundStartup: true,
+      probeAuthOnStartup: true,
       appVersion: app.getVersion() || '0.1.0',
       broadcast,
       isWindowActive: isMainWindowActive,
@@ -232,8 +259,33 @@ if (!gotSingleInstanceLock) {
     app.once('before-quit', stopLanguage)
 
     registerEditionLogin(ipcMain, DATA_DIR, () => mainWindow)
-    const isMainFrame = (event: Electron.IpcMainInvokeEvent) =>
-      event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame
+    const isMainFrame = createMainFrameGuard(() => mainWindow)
+    const devServerUrl = resolveTrustedDevServerUrl(
+      process.env.IIPARK_DEV_SERVER_URL || process.env.VITE_DEV_SERVER_URL,
+      app.isPackaged
+    )
+    const mainWindowCsp = buildMainWindowCsp({
+      isPackaged: app.isPackaged,
+      devServerOrigin: devServerUrl?.origin ?? null
+    })
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      if (
+        details.resourceType !== 'mainFrame' ||
+        !mainWindow ||
+        mainWindow.isDestroyed() ||
+        details.webContentsId !== mainWindow.webContents.id
+      ) {
+        callback({ responseHeaders: details.responseHeaders })
+        return
+      }
+      const nextHeaders: Record<string, string | string[]> = {}
+      for (const [key, value] of Object.entries(details.responseHeaders ?? {})) {
+        if (key.toLowerCase() === 'content-security-policy') continue
+        nextHeaders[key] = value
+      }
+      nextHeaders['Content-Security-Policy'] = [mainWindowCsp]
+      callback({ responseHeaders: nextHeaders })
+    })
     registerDesktopUpdates({
       enabled: () => runtime.settingsStore.getSync().updateCheckEnabled,
       isMainFrame,
@@ -257,13 +309,27 @@ if (!gotSingleInstanceLock) {
       // Electron's web permission alone does not request first-time macOS authorization.
       let pending: Promise<DeviceLocation> | undefined
       ipcMain.handle(IIPARK_IPC.APP_LOCATE, event => {
-        if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+        if (!isMainFrame(event)) {
           return 'denied'
         }
         const locate: () => Promise<DeviceLocation> = createRequire(import.meta.url)(
           path.join(APP_ROOT, 'build', 'location.node')
         )
-        pending ??= locate().finally(() => { pending = undefined })
+        if (!pending) {
+          let timeout: NodeJS.Timeout | undefined
+          const timed = new Promise<DeviceLocation>(resolve => {
+            timeout = setTimeout(() => resolve('unavailable'), LOCATION_TIMEOUT_MS)
+            timeout.unref()
+          })
+          const attempt = Promise.race([
+            locate().catch((): DeviceLocation => 'unavailable'),
+            timed
+          ]).finally(() => {
+            if (timeout) clearTimeout(timeout)
+            if (pending === attempt) pending = undefined
+          })
+          pending = attempt
+        }
         return pending
       })
     }
@@ -271,6 +337,7 @@ if (!gotSingleInstanceLock) {
     const allowTray = process.env.IIPARK_HEADLESS_SMOKE !== '1'
     const nativeUI = bindNativeLanguage({
       mac: process.platform === 'darwin',
+      allowDevTools: !app.isPackaged,
       build: items => Menu.buildFromTemplate(items),
       install: menu => Menu.setApplicationMenu(menu),
       updateTitles: title => {
@@ -291,9 +358,8 @@ if (!gotSingleInstanceLock) {
 
     mainWindow = createWindow()
 
-    // The renderer may already have read the install-only snapshot.
-    void runtime.providerManager.refresh({ probeAuth: true })
-      .then(providers => broadcast(PROVIDERS_UPDATED, { providers }))
-      .catch(() => undefined)
+    // Run CLI version/auth probes, engine session loading, and bot session
+    // restoration asynchronously after first window creation.
+    void runtime.startBackgroundStartup?.().catch(() => undefined)
   })
 }

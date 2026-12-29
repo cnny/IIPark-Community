@@ -31,13 +31,20 @@ function checkedEnvironment(env: Environment) {
   return checked
 }
 
+const CLAUDE_KEYCHAIN_SERVICE_RE = /^Claude Code-credentials-[a-f0-9]{8}$/
+const CLAUDE_KEYCHAIN_ACCOUNT_RE = /^[a-zA-Z0-9._-]+$/
+
 function keychainTarget(env: Environment) {
   const config = env.CLAUDE_CONFIG_DIR
   if (!config || config !== join(env.HOME!, '.claude')) throw uiError('claudeConfig', new Error('无法确认园区 Claude 配置目录。'))
   const suffix = createHash('sha256').update(config.normalize('NFC')).digest('hex').slice(0, 8)
   const user = env.USER || env.USERNAME || userInfo().username
-  const account = /^[a-zA-Z0-9._-]+$/.test(user) ? user : 'claude-code-user'
-  return { account, service: 'Claude Code-credentials-' + suffix }
+  const account = CLAUDE_KEYCHAIN_ACCOUNT_RE.test(user) ? user : 'claude-code-user'
+  const service = 'Claude Code-credentials-' + suffix
+  if (!CLAUDE_KEYCHAIN_SERVICE_RE.test(service) || !CLAUDE_KEYCHAIN_ACCOUNT_RE.test(account)) {
+    throw uiError('claudeConfig', new Error('无法确认园区 Claude 凭据标识。'))
+  }
+  return { account, service }
 }
 
 export async function removeClaudeProfileLogin(env: Environment, run = systemKeychain) {
@@ -111,6 +118,11 @@ export async function reauthorizeClaude(staged: Environment, active: Environment
 }
 
 // Orca macos-keychain/write-large-password.ts. Credentials travel on stdin only.
+// Security boundary note (macOS): Claude Code CLI reads its per-config-dir OAuth
+// entry via `/usr/bin/security` under service `Claude Code-credentials-<sha256(CLAUDE_CONFIG_DIR)[0..8]>`.
+// Granting ACL access to `/usr/bin/security` is required for upstream Claude CLI compatibility;
+// therefore macOS Keychain items for multiple Claude profiles are logically scoped by config-dir
+// hash rather than isolated by OS process identity from arbitrary local `/usr/bin/security` invocations.
 const WRITE_PASSWORD = `
 ObjC.import('Security')
 const ns = value => ObjC.castRefToObject(value)

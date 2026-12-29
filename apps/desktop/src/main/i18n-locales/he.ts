@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const he: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · מחובר לארגון ({{nodeName}})",
@@ -110,7 +111,7 @@ export const he: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "לא ניתן לשלוח {{method}} כי תהליך הסוכן נסגר",
   "rpc.timeout": "תם הזמן לבקשת JSON-RPC: {{method}} ({{timeoutMs}} ms)",
   "rpc.sessionClosed": "הפעלת הסוכן נסגרה",
-  "engine.newChat": "שיחה חדשה",
+  "engine.newChat": NEW_CHAT_TITLES.he,
   "engine.roleUser": "משתמש",
   "engine.roleAssistant": "עוזר",
   "engine.handoffHeader": "[סיכום להעברת השיחה — יש להמשיך לפי הקשר זה]",

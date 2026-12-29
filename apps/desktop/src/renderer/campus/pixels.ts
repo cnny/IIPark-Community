@@ -1,5 +1,6 @@
 import { t as tr, useLanguage } from '../state/i18n.js'
-import { agentName, isAgentKind } from '@iipark/protocol'
+import { OFFICE_RADIUS } from './campusScene.js'
+import { agentName, isAgentKind } from '@iipark/protocol/agents'
 import { createElement, useEffect, useRef } from 'react'
 import {
   BookOpen, Bot, Check, ClipboardCheck, Crown, ExternalLink, Folder, FolderOpen, GitBranch,
@@ -32,7 +33,7 @@ import { drawClouds, skyColor, type PaintedLight as CampusLight } from './weathe
 
 // ─── Shared Pixel Constants & Palettes ─────────────────────────────────────
 
-export const brandLogo = new URL('../../../assets/iipark-logo.png', import.meta.url).href
+export const brandLogo = new URL('../../../assets/iipark-logo-ui.png', import.meta.url).href
 export const INK = '#382639'
 const SHADE = '#85453d'
 const TIMBER = '#ae5a37'
@@ -272,6 +273,40 @@ export function oval(
   }
 }
 
+const HALO_SPRITE_SIZE = 64
+const MAX_HALO_SPRITES = 64
+const haloSpriteCache = new Map<string, HTMLCanvasElement>()
+
+function getHaloSprite(col: string): HTMLCanvasElement {
+  let sprite = haloSpriteCache.get(col)
+  if (sprite) {
+    haloSpriteCache.delete(col)
+    haloSpriteCache.set(col, sprite)
+    return sprite
+  }
+  if (haloSpriteCache.size >= MAX_HALO_SPRITES) {
+    const oldest = haloSpriteCache.entries().next().value
+    if (oldest) {
+      releaseCanvas(oldest[1])
+      haloSpriteCache.delete(oldest[0])
+    }
+  }
+  sprite = document.createElement('canvas')
+  sprite.width = HALO_SPRITE_SIZE
+  sprite.height = HALO_SPRITE_SIZE
+  const ink = sprite.getContext('2d')
+  if (ink) {
+    const half = HALO_SPRITE_SIZE / 2
+    const grad = ink.createRadialGradient(half, half, 0, half, half, half)
+    grad.addColorStop(0, col)
+    grad.addColorStop(1, col.slice(0, 7) + '00')
+    ink.fillStyle = grad
+    ink.fillRect(0, 0, HALO_SPRITE_SIZE, HALO_SPRITE_SIZE)
+  }
+  haloSpriteCache.set(col, sprite)
+  return sprite
+}
+
 export function halo(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -279,10 +314,12 @@ export function halo(
   r: number,
   col: string
 ) {
-  const grad = ctx.createRadialGradient(x, y, 0, x, y, r)
-  grad.addColorStop(0, col)
-  grad.addColorStop(1, col.slice(0, 7) + '00')
-  rect(ctx, x - r, y - r, r * 2, r * 2, grad)
+  if (r <= 0) return
+  const sprite = getHaloSprite(col)
+  const prevSmooth = ctx.imageSmoothingEnabled
+  if (!prevSmooth) ctx.imageSmoothingEnabled = true
+  ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2)
+  if (!prevSmooth) ctx.imageSmoothingEnabled = false
 }
 
 export function star(
@@ -358,23 +395,46 @@ export function solid(
   }
 }
 
+export const MAX_PIXEL_SPRITE_DIM = 128
+export const MAX_PIXEL_SPRITE_AREA = 16_384
+
+export function releaseCanvas(canvas?: HTMLCanvasElement) {
+  if (!canvas) return
+  canvas.width = 0
+  canvas.height = 0
+}
+
 export type PixelSprite = ['pixels', string[], string[]]
 const sprites = new WeakMap<PixelSprite, HTMLCanvasElement>()
 export function paintSprite(ctx: CanvasRenderingContext2D, op: PixelSprite) {
   let sprite = sprites.get(op)
   if (!sprite) {
     const [, palette, rows] = op
+    if (!rows.length || rows.length > MAX_PIXEL_SPRITE_DIM) return
+    let width = 0
+    for (let y = 0; y < rows.length; y++) {
+      const len = rows[y].length
+      if (len > width) width = len
+    }
+    if (!width || width > MAX_PIXEL_SPRITE_DIM || width * rows.length > MAX_PIXEL_SPRITE_AREA) return
     sprite = document.createElement('canvas')
-    sprite.width = Math.max(...rows.map(s => s.length))
+    sprite.width = width
     sprite.height = rows.length
-    const pixels = sprite.getContext('2d')!
-    rows.forEach((row, y) => {
+    const pixels = sprite.getContext('2d')
+    if (!pixels) {
+      releaseCanvas(sprite)
+      return
+    }
+    for (let y = 0; y < rows.length; y++) {
+      const row = rows[y]
       for (let x = 0; x < row.length; x++) {
         if (row[x] === '.') continue
-        pixels.fillStyle = palette[parseInt(row[x], 16)]
+        const color = palette[parseInt(row[x], 16)]
+        if (!color) continue
+        pixels.fillStyle = color
         pixels.fillRect(x, y, 1, 1)
       }
-    })
+    }
     sprites.set(op, sprite)
   }
   ctx.drawImage(sprite, 0, 0)
@@ -1115,7 +1175,11 @@ function buildDollSprite(
     isBoss ? 'B' : 'E'
   ].join('.')
   const cached = spriteCache.get(key)
-  if (cached) return cached
+  if (cached) {
+    spriteCache.delete(key)
+    spriteCache.set(key, cached)
+    return cached
+  }
 
   const tile = makeOffscreen(40, 44, (ctx) => {
     ctx.translate(20, 42)
@@ -1614,8 +1678,11 @@ function buildDollSprite(
   })
 
   if (spriteCache.size > 400) {
-    const first = spriteCache.keys().next().value
-    if (first) spriteCache.delete(first)
+    const first = spriteCache.entries().next().value
+    if (first) {
+      spriteCache.delete(first[0])
+      releaseCanvas(first[1].image)
+    }
   }
   // Apply whole-body motion outside the tile so a rising sprite keeps its horns and wings.
   const sprite = { image: tile, dx, dy }
@@ -2095,8 +2162,31 @@ export function drawLinxiPortrait(
 
 // ─── Isometric Room Surfaces, Bridges, Decks & Furniture ──────────────────
 
-const roomSurfaceCache = new Map<string, { light: CampusLight; tile: HTMLCanvasElement }>()
-const cityCache = new WeakMap<CampusLight, HTMLCanvasElement>()
+const roomSurfaceCache = new Map<string, { lightKey: string; paint?: CampusLight['paint']; tile: HTMLCanvasElement }>()
+const cityCache = new Map<string, { paint?: CampusLight['paint']; tile: HTMLCanvasElement }>()
+const MAX_CITY_CACHE = 4
+
+function quantizedLightKey(light: CampusLight) {
+  const q = (v: number, steps = 16) => Math.round(v * steps)
+  return [
+    q(light.daylight), q(light.twilight), q(light.sunlight), q(light.cloud),
+    q(light.fog), q(light.rain), q(light.snow),
+    Math.round(light.azimuth / 6), Math.round(light.altitude / 4)
+  ].join(',')
+}
+
+export function clearCampusCaches() {
+  for (const { tile } of roomSurfaceCache.values()) releaseCanvas(tile)
+  roomSurfaceCache.clear()
+  for (const { tile } of cityCache.values()) releaseCanvas(tile)
+  cityCache.clear()
+  for (const { image } of spriteCache.values()) releaseCanvas(image)
+  spriteCache.clear()
+  for (const { tile } of studioDesks.values()) releaseCanvas(tile)
+  studioDesks.clear()
+  for (const sprite of haloSpriteCache.values()) releaseCanvas(sprite)
+  haloSpriteCache.clear()
+}
 
 // Exposed metal trim catches snow and beads of water outside the glass.
 function drawEave(ctx: CanvasRenderingContext2D, side: number, y: number, width: number, light: CampusLight) {
@@ -2422,10 +2512,22 @@ function drawCity(ctx: CanvasRenderingContext2D, light: CampusLight) {
 }
 
 export function drawSkyline(ctx: CanvasRenderingContext2D, light: CampusLight, panoramic = false, t = 0) {
-  let city = cityCache.get(light)
+  const lKey = quantizedLightKey(light)
+  const existing = cityCache.get(lKey)
+  let city = existing && existing.paint === light.paint ? existing.tile : undefined
   if (!city) {
+    if (existing) {
+      releaseCanvas(existing.tile)
+      cityCache.delete(lKey)
+    }
+    while (cityCache.size >= MAX_CITY_CACHE) {
+      const oldest = cityCache.entries().next().value
+      if (!oldest) break
+      cityCache.delete(oldest[0])
+      releaseCanvas(oldest[1].tile)
+    }
     city = makeOffscreen(248, 120, tile => at(tile, 124, 120, () => drawCity(tile, light)))
-    cityCache.set(light, city)
+    cityCache.set(lKey, { paint: light.paint, tile: city })
   }
   ctx.save()
   if (!panoramic) {
@@ -2456,7 +2558,7 @@ export function drawSkyline(ctx: CanvasRenderingContext2D, light: CampusLight, p
 }
 
 // Grow toward the windows so the front edge, staircase and road still meet.
-export const OFFICE_RADIUS = 164
+export { OFFICE_RADIUS }
 export const OFFICE_CENTER_Y = -20
 export const OFFICE_TOP = 174
 export const OFFICE_DOOR = project(OFFICE_AISLE_U, 31)
@@ -2539,8 +2641,10 @@ function drawBossOffice(ctx: CanvasRenderingContext2D, light: CampusLight, custo
 export function getRoomSurface(variant: 'boss' | 'meeting' | 'library' | number, light: CampusLight, customFloor = false, closed = false, streetView = false, customRailing = false): HTMLCanvasElement {
   const key = (streetView ? 'street-' : '') + (typeof variant === 'number' ? `s${variant % 6}` : variant) +
     (customFloor ? '-open' : '') + (closed ? '-curtain' : '') + (customRailing ? '-no-rail' : '')
+  const lightKey = quantizedLightKey(light)
   const existing = roomSurfaceCache.get(key)
-  if (existing?.light === light) return existing.tile
+  if (existing && existing.lightKey === lightKey && existing.paint === light.paint) return existing.tile
+  if (existing) releaseCanvas(existing.tile)
   const tile = variant === 'boss'
     ? makeOffscreen(344, OFFICE_TOP + 92, ctx => at(ctx, 172, OFFICE_TOP, () => drawBossOffice(ctx, light, customFloor, closed, customRailing)))
     : variant === 'library'
@@ -2564,7 +2668,7 @@ export function getRoomSurface(variant: 'boss' | 'meeting' | 'library' | number,
         strokeC(ctx, project(-23, -22, 5), project(23, -22, 5), AQUA)
       }
     }))
-  roomSurfaceCache.set(key, { light, tile })
+  roomSurfaceCache.set(key, { lightKey, paint: light.paint, tile })
   return tile
 }
 
@@ -2665,7 +2769,8 @@ function drawTypingHands(ctx: CanvasRenderingContext2D, spec: AvatarSpec, clock:
 
 // Each studio owns at most one desk image. Keep the exact screen scale and
 // fractional origin so its pixel edges stay aligned with the animated hands.
-const studioDesks = new WeakMap<object, {
+const MAX_STUDIO_DESKS = 64
+const studioDesks = new Map<object, {
   scale: number; dx: number; dy: number; tile: HTMLCanvasElement
 }>()
 
@@ -2680,11 +2785,24 @@ function drawStudioDesk(ctx: CanvasRenderingContext2D, deskProps: readonly DeskP
   const dy = f - top
   let sprite = studioDesks.get(stationaryPod)
   if (!sprite || sprite.scale !== scale || sprite.dx !== dx || sprite.dy !== dy) {
+    if (sprite) {
+      releaseCanvas(sprite.tile)
+      studioDesks.delete(stationaryPod)
+    } else if (studioDesks.size >= MAX_STUDIO_DESKS) {
+      const oldest = studioDesks.entries().next().value
+      if (oldest) {
+        releaseCanvas(oldest[1].tile)
+        studioDesks.delete(oldest[0])
+      }
+    }
     const tile = makeOffscreen(Math.ceil(92 * scale) + 2, Math.ceil(74 * scale) + 2, ink => {
       ink.setTransform(scale, 0, 0, scale, dx, dy)
       paintDesk(ink)
     })
     sprite = { scale, dx, dy, tile }
+    studioDesks.set(stationaryPod, sprite)
+  } else {
+    studioDesks.delete(stationaryPod)
     studioDesks.set(stationaryPod, sprite)
   }
   ctx.save()
@@ -3562,16 +3680,164 @@ export function BotMark({ className, color }: { className?: string; color?: stri
   return createElement(Bot, { className: className ? `bot-mark ${className}` : 'bot-mark', color, 'aria-hidden': true })
 }
 
-// Dialogue portraits have their own clocks. Stop repainting when the drawing
-// is replaced, hidden or the user requests reduced motion.
-export function animateAvatar(dynamic: boolean, paint: (seconds: number) => void, interval = 50) {
+// Shared rAF-aligned animation ticker for all mounted avatars and portraits.
+// Gated by document.hidden and optional IntersectionObserver element visibility
+// so off-screen or hidden canvases consume zero timers or wakeups.
+interface AvatarClockSubscription {
+  paint: (seconds: number) => void
+  interval: number
+  started: number
+  lastPaint: number
+  visible: boolean
+  target?: Element | null
+}
+
+const avatarClockSubs = new Set<AvatarClockSubscription>()
+const avatarTargetSubs = new Map<Element, Set<AvatarClockSubscription>>()
+let avatarClockRaf = 0
+let avatarClockTimer = 0
+let avatarClockListening = false
+let avatarObserver: IntersectionObserver | undefined
+
+function stopAvatarClockLoop() {
+  if (avatarClockRaf) {
+    cancelAnimationFrame(avatarClockRaf)
+    avatarClockRaf = 0
+  }
+  if (avatarClockTimer) {
+    window.clearTimeout(avatarClockTimer)
+    avatarClockTimer = 0
+  }
+}
+
+function hasVisibleAvatarSub() {
+  for (const sub of avatarClockSubs) {
+    if (sub.visible) return true
+  }
+  return false
+}
+
+function scheduleAvatarClock(delayMs = 0) {
+  if (typeof document === 'undefined' || document.hidden || !hasVisibleAvatarSub()) {
+    stopAvatarClockLoop()
+    return
+  }
+  if (avatarClockRaf || avatarClockTimer) return
+  if (delayMs > 20) {
+    avatarClockTimer = window.setTimeout(() => {
+      avatarClockTimer = 0
+      if (!document.hidden && hasVisibleAvatarSub() && !avatarClockRaf) {
+        avatarClockRaf = requestAnimationFrame(tickAvatarClock)
+      }
+    }, Math.max(0, Math.floor(delayMs - 8)))
+  } else {
+    avatarClockRaf = requestAnimationFrame(tickAvatarClock)
+  }
+}
+
+function tickAvatarClock(now: number) {
+  avatarClockRaf = 0
+  if (typeof document !== 'undefined' && document.hidden) return
+  let minWait = Infinity
+  for (const sub of [...avatarClockSubs]) {
+    if (!avatarClockSubs.has(sub) || !sub.visible) continue
+    const elapsed = now - sub.lastPaint
+    if (elapsed + 1 >= sub.interval) {
+      sub.lastPaint = now
+      sub.paint((now - sub.started) / 1000)
+      if (sub.interval < minWait) minWait = sub.interval
+    } else {
+      const wait = sub.interval - elapsed
+      if (wait < minWait) minWait = wait
+    }
+  }
+  if (Number.isFinite(minWait)) scheduleAvatarClock(minWait)
+}
+
+function onAvatarClockVisibility() {
+  if (document.hidden) {
+    stopAvatarClockLoop()
+  } else if (hasVisibleAvatarSub()) {
+    scheduleAvatarClock(0)
+  }
+}
+
+function getAvatarObserver(): IntersectionObserver | undefined {
+  if (avatarObserver || typeof IntersectionObserver === 'undefined') return avatarObserver
+  avatarObserver = new IntersectionObserver(entries => {
+    let becameVisible = false
+    for (const entry of entries) {
+      const subs = avatarTargetSubs.get(entry.target)
+      if (!subs) continue
+      for (const sub of subs) {
+        if (sub.visible !== entry.isIntersecting) {
+          sub.visible = entry.isIntersecting
+          if (entry.isIntersecting) becameVisible = true
+        }
+      }
+    }
+    if (becameVisible) scheduleAvatarClock(0)
+    else if (!hasVisibleAvatarSub()) stopAvatarClockLoop()
+  })
+  return avatarObserver
+}
+
+// Dialogue portraits and mounted avatars share one rAF-aligned clock. Stop
+// repainting when replaced, scrolled offscreen, hidden, or reduced-motion.
+export function animateAvatar(
+  dynamic: boolean,
+  paint: (seconds: number) => void,
+  interval = 50,
+  target?: Element | null
+) {
   paint(0)
-  if (!dynamic || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-  const started = performance.now()
-  const timer = window.setInterval(() => {
-    if (!document.hidden) paint((performance.now() - started) / 1000)
-  }, interval)
-  return () => window.clearInterval(timer)
+  if (!dynamic || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  const now = performance.now()
+  const sub: AvatarClockSubscription = {
+    paint,
+    interval: Math.max(16, interval),
+    started: now,
+    lastPaint: now,
+    visible: true,
+    target
+  }
+  avatarClockSubs.add(sub)
+  if (target) {
+    let bucket = avatarTargetSubs.get(target)
+    if (!bucket) {
+      bucket = new Set()
+      avatarTargetSubs.set(target, bucket)
+      getAvatarObserver()?.observe(target)
+    }
+    bucket.add(sub)
+  }
+  if (!avatarClockListening && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onAvatarClockVisibility)
+    avatarClockListening = true
+  }
+  scheduleAvatarClock(sub.interval)
+  return () => {
+    avatarClockSubs.delete(sub)
+    if (target) {
+      const bucket = avatarTargetSubs.get(target)
+      if (bucket) {
+        bucket.delete(sub)
+        if (!bucket.size) {
+          avatarTargetSubs.delete(target)
+          avatarObserver?.unobserve(target)
+        }
+      }
+    }
+    if (!avatarClockSubs.size) {
+      stopAvatarClockLoop()
+      if (avatarClockListening && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onAvatarClockVisibility)
+        avatarClockListening = false
+      }
+    } else if (!hasVisibleAvatarSub()) {
+      stopAvatarClockLoop()
+    }
+  }
 }
 
 // The artwork is drawn in world units on the campus. A small list avatar
@@ -3617,7 +3883,7 @@ export function PixelAvatar({
     } else {
       drawAvatarSprite(ref.current, spec, full, isBoss, expression, activity, t)
     }
-  }, body || portrait ? 50 : 125), [key, body, portrait, expression, activity, size])
+  }, body || portrait ? 50 : 125, ref.current), [key, body, portrait, expression, activity, size])
 
   const [w, h] = portrait ? avatarThumbnail(portraitCanvas(portrait), size)
     : body && sceneBody(body) ? avatarThumbnail(bodyExtent(body), size) : full ? [40, 44] : [32, 32]
@@ -3637,16 +3903,42 @@ export function PixelAvatar({
 }
 
 // Alternate artwork can leave transparent rows below the figure, even after fitting the canvas.
-function alignPortraitBottom(ctx: CanvasRenderingContext2D) {
-  const { width, height } = ctx.canvas
-  const frame = ctx.getImageData(0, 0, width, height)
-  let alpha = frame.data.length - 1
-  while (alpha >= 0 && !frame.data[alpha]) alpha -= 4
-  if (alpha < 0) return
-  const gap = height - 1 - Math.floor(alpha / (width * 4))
-  if (!gap) return
-  ctx.clearRect(0, 0, width, gap)
-  ctx.putImageData(frame, 0, gap)
+// Measure the bottom gap once on frame 0 via a transient offscreen probe and cache per art+layout
+// so animated portraits never call getImageData/putImageData on the display canvas at 20fps.
+const portraitBottomGapCache = new WeakMap<object, Map<string, number>>()
+
+function measurePortraitBottomGap(
+  art: object,
+  cacheKey: string,
+  width: number,
+  height: number,
+  spec: AvatarSpec,
+  mood: LinxiMood
+): number {
+  let bucket = portraitBottomGapCache.get(art)
+  const cached = bucket?.get(cacheKey)
+  if (cached !== undefined) return cached
+  const probe = document.createElement('canvas')
+  probe.width = width
+  probe.height = height
+  let gap = 0
+  try {
+    const ctx = probe.getContext('2d', { willReadFrequently: true })
+    if (ctx) {
+      drawLinxiPortrait(probe, spec, mood, 0)
+      const frame = ctx.getImageData(0, 0, width, height)
+      let alpha = frame.data.length - 1
+      while (alpha >= 0 && !frame.data[alpha]) alpha -= 4
+      if (alpha >= 0) {
+        gap = height - 1 - Math.floor(alpha / (width * 4))
+      }
+    }
+  } finally {
+    releaseCanvas(probe)
+  }
+  if (!bucket) portraitBottomGapCache.set(art, bucket = new Map())
+  bucket.set(cacheKey, gap)
+  return gap
 }
 
 export function LinxiPortrait({
@@ -3675,12 +3967,24 @@ export function LinxiPortrait({
   useEffect(() => {
     const canvas = ref.current
     if (!canvas) return
-    const dialogContext = id === 'portrait' && (portrait || body)
-      ? canvas.getContext('2d', { willReadFrequently: true }) : null
-    return animateAvatar(animatedDrawing(portrait ?? body), t => {
+    const art = portrait ?? body
+    const gap = id === 'portrait' && art
+      ? measurePortraitBottomGap(art, `${key}|${canvas.width}x${canvas.height}`, canvas.width, canvas.height, spec, mood)
+      : 0
+    return animateAvatar(animatedDrawing(art), t => {
+      if (gap) {
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.save()
+          ctx.clearRect(0, 0, canvas.width, canvas.height)
+          ctx.translate(0, gap)
+          drawLinxiPortrait(canvas, spec, mood, t)
+          ctx.restore()
+          return
+        }
+      }
       drawLinxiPortrait(canvas, spec, mood, t)
-      if (dialogContext) alignPortraitBottom(dialogContext)
-    })
+    }, 50, canvas)
   }, [key, body, portrait, id])
 
   return createElement('canvas', {

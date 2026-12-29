@@ -33,7 +33,9 @@ const DNS_MULTI_LABEL_HOST_RE =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/
 const IPV4_LITERAL_RE = /^\d+(?:\.\d+)+$/
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/
-const BASIC_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const STRICT_EMAIL_RE =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 
 function normalizeBaseDomain(raw: string): string | null {
   const trimmed = raw.trim().toLowerCase().replace(/^\.+|\.+$/g, '')
@@ -272,6 +274,9 @@ export function parseIIParkDeepLink(
   ) {
     return null
   }
+  if (parsedTarget.protocol === 'http:' && !LOOPBACK_HOSTS.has(parsedTarget.hostname.toLowerCase())) {
+    return null
+  }
 
   let normalized: ReturnType<typeof normalizeServerBaseUrl>
   try {
@@ -286,7 +291,9 @@ export function parseIIParkDeepLink(
     rawEmail &&
     rawEmail.length <= 254 &&
     !CONTROL_CHARS_RE.test(rawEmail) &&
-    BASIC_EMAIL_RE.test(rawEmail)
+    !rawEmail.startsWith('.') &&
+    !rawEmail.includes('..') &&
+    STRICT_EMAIL_RE.test(rawEmail)
   ) {
     email = rawEmail
   }

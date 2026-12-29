@@ -109,3 +109,26 @@
 .meeting-invite .meeting-people { max-height: 52dvh; }
 .meeting-new.meeting-archive { width: min(446px, 92vw); }
 .meeting-archive p { font-size: 14px; color: var(--light); }
+
+@media (max-width: 680px) {
+  .meeting-new.meeting-create {
+    height: auto;
+    max-height: calc(100dvh - 24px);
+  }
+  .meeting-new.meeting-create .iipark-dialog-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    overflow-y: auto;
+  }
+  .meeting-new.meeting-create :is(.meeting-brief, .meeting-guests) {
+    overflow-y: visible;
+    padding: 14px 16px;
+  }
+  .meeting-new.meeting-create .meeting-guests {
+    border-inline-start: 0;
+    border-top: 1px solid var(--border);
+  }
+  .meeting-new:is(.meeting-create,.meeting-invite) .meeting-people {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -8,6 +8,19 @@ import { nativeLabels } from './native-messages.js'
 export const windowTitle = () => productName + ' — ' + t('app.workspace')
 export const briefingText = () => nativeLabels[getMainLocale()].briefing
 
+export function installPrompt(name: string, dependency?: CliDependency): MessageBoxOptions {
+  const labels = nativeLabels[getMainLocale()]
+  return {
+    type: 'question',
+    title: labels.install,
+    message: formatTemplate(labels.installQuestion, { name }),
+    ...(dependency && { detail: labels.installSummary }),
+    buttons: [t('common.cancel'), labels.install, labels.details],
+    defaultId: 0, cancelId: 0, noLink: true
+  }
+}
+
+// The detailed confirmation is shown only on request.
 export function installDialog(
   name: string, source: string, target: string, dependency?: CliDependency
 ): MessageBoxOptions {
@@ -24,12 +37,55 @@ export function installDialog(
   }
 }
 
+export function worktreeSetupApprovalDialog(projectName: string, setupCommand: string): MessageBoxOptions {
+  const zh = getMainLocale().startsWith('zh')
+  const safeName = projectName.trim() || (zh ? '此项目' : 'this project')
+  const trimmedCmd = setupCommand.trim()
+  const preview = trimmedCmd.length > 600 ? trimmedCmd.slice(0, 599) + '…' : trimmedCmd
+  return {
+    type: 'warning',
+    title: zh ? '确认允许工作树初始化命令' : 'Confirm Worktree Setup Command',
+    message: zh
+      ? `是否允许项目「${safeName}」在创建工作树时运行以下本地命令？`
+      : `Allow project "${safeName}" to run this local command when creating worktrees?`,
+    detail: (zh
+      ? '该命令会在每次新建 Git 工作树时在本地执行，仅在你信任此命令时确认：\n\n'
+      : 'This command runs locally whenever a new Git worktree is created. Confirm only if you trust this command:\n\n')
+      + preview,
+    buttons: [t('common.cancel'), zh ? '确认允许' : 'Confirm & Allow'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  }
+}
+
+export function sensitiveAgentConfigDialog(changes: readonly string[]): MessageBoxOptions {
+  const zh = getMainLocale().startsWith('zh')
+  const preview = changes.slice(0, 6).join('\n')
+  const more = changes.length > 6 ? `\n… (+${changes.length - 6})` : ''
+  return {
+    type: 'warning',
+    title: zh ? '确认更改代理可执行配置' : 'Confirm Agent Executable Configuration',
+    message: zh
+      ? '是否允许保存并检测新的代理可执行路径、PATH 或自定义 ACP 命令？'
+      : 'Allow saving and probing new or modified agent executables, PATH, or custom ACP commands?',
+    detail: (zh
+      ? '以下配置会直接影响园区启动的本地命令，仅在你信任这些路径和命令时确认：\n\n'
+      : 'These settings control local commands launched by the desktop app. Confirm only if you trust these paths and commands:\n\n')
+      + preview + more,
+    buttons: [t('common.cancel'), zh ? '确认保存' : 'Confirm & Save'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  }
+}
+
 // Preserve role actions and system shortcuts. Never replace labels in user data.
 function brand(key: MainTranslationKey) {
   return tMain(key).replace('IIPark', productName)
 }
 
-export function applicationMenu(mac: boolean): Item[] {
+export function applicationMenu(mac: boolean, allowDevTools = true): Item[] {
   const labels = nativeLabels[getMainLocale()]
   const separator: Item = { type: 'separator' }
   const quit: Item = { role: 'quit', label: brand('menu.quit') }
@@ -66,7 +122,8 @@ export function applicationMenu(mac: boolean): Item[] {
     { label: tMain('menu.view'), submenu: [
       { role: 'reload', label: tMain('menu.reload') },
       { role: 'forceReload', label: tMain('menu.forceReload') },
-      { role: 'toggleDevTools', label: tMain('menu.devTools') }, separator,
+      ...(allowDevTools ? [{ role: 'toggleDevTools', label: tMain('menu.devTools') } as Item] : []),
+      separator,
       { role: 'resetZoom', label: tMain('menu.resetZoom') },
       { role: 'zoomIn', label: tMain('menu.zoomIn') },
       { role: 'zoomOut', label: tMain('menu.zoomOut') }, separator,
@@ -86,6 +143,7 @@ export function trayMenu(open: () => void): Item[] {
 
 interface NativeHost {
   mac: boolean
+  allowDevTools?: boolean
   build(items: Item[]): Menu
   install(menu: Menu): void
   createTray(): Pick<Tray, 'setContextMenu' | 'setToolTip' | 'destroy'>
@@ -112,7 +170,7 @@ export function bindNativeLanguage(host: NativeHost, showTray: boolean) {
   function rebuild() {
     pending = open.size > 0
     if (pending) return
-    host.install(track(host.build(applicationMenu(host.mac))))
+    host.install(track(host.build(applicationMenu(host.mac, host.allowDevTools ?? true))))
     if (showTray) {
       try {
         tray ??= host.createTray()

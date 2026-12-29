@@ -47,6 +47,15 @@ export type AgentModelSelection = Pick<
   'agentType' | 'modelId' | 'reasoningEffort' | 'serviceTier'
 >
 
+export type EmployeeDefaultsUpdate =
+  | { model: AgentModelSelection | null }
+  | {
+      config: EmployeeConfig | null
+      inheritedPermissionMode?: PermissionMode
+      workerConfig: AgentModelSelection | null
+      chatAutoArchiveDays?: number
+    }
+
 type CompanyConfigFields = EditionFields['CompanyConfig']
 export interface CompanyConfig extends CompanyConfigFields {
   schemaVersion: typeof COMPANY_SCHEMA
@@ -217,6 +226,7 @@ export interface NotebookHistoryEntry {
   source: 'manual' | 'learner'
   beforeSha: string
   afterSha: string
+  undonePatchId?: string
 }
 
 export interface NotebookDocument {
@@ -224,6 +234,15 @@ export interface NotebookDocument {
   sha: string
   bytes: number
   history: NotebookHistoryEntry[]
+}
+
+export interface TopicMemoryDoc {
+  slug: string
+  title: string
+  content: string
+  sha: string
+  lineCount: number
+  updatedAt?: string
 }
 
 export type SoulSkipReason = 'one_off' | 'low_confidence' | 'unsafe' | 'full' | 'unchanged' | 'error'
@@ -238,6 +257,7 @@ interface SoulPatchEventBase {
   status: 'applied' | 'undone' | 'skipped'
   skipReason?: SoulSkipReason
   op?: 'upsert' | 'remove'
+  topic?: string
   beforeSha?: string
   afterSha?: string
   snapshot?: string
@@ -290,11 +310,69 @@ export interface EmployeeFeedback {
   undone?: boolean
   sessionId: string
   sourceId: string
+  /** Original owner message ID that triggered this feedback, used for reflection deduplication. */
+  ownerMessageId?: string
   /** Work item and delivery number, or the original reply for ordinary chat. */
   targetId: string
   delivery?: number
   reason: string
   at: string
+}
+
+export const LOOK_AROUND_INTERVALS = ['every-2h', 'every-4h', 'twice-daily', 'mornings'] as const
+export type LookAroundInterval = (typeof LOOK_AROUND_INTERVALS)[number]
+
+export interface LookAroundConfig {
+  enabled: boolean
+  interval: LookAroundInterval
+  weekdaysOnly?: boolean
+  focus?: string
+  lastRunAt?: string
+  consecutiveFailures?: number
+  turnedOffReason?: string
+}
+
+export const DEFAULT_LOOK_AROUND_CONFIG: LookAroundConfig = {
+  enabled: false,
+  interval: 'twice-daily',
+  weekdaysOnly: true
+}
+
+export interface EmployeeFeedbackPatchRef {
+  target: NoteTarget
+  topic?: string
+  patchId: string
+}
+
+export interface EmployeeSuggestion {
+  id: string
+  botId: string
+  title: string
+  why: string
+  ask: string
+  link?: string
+  itemId?: string
+  status: 'open' | 'started' | 'dismissed'
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PrWatchSummary {
+  id: string
+  botId: string
+  chatId: string
+  itemId: string
+  workerId?: string
+  prUrl: string
+  ownerRepo: string
+  prNumber: number
+  attempt: number
+  maxAttempts: number
+  state: 'active' | 'paused' | 'completed' | 'expired' | 'cancelled'
+  expiresAt: string
+  lastCheckedAt?: string
+  createdAt: string
+  updatedAt: string
 }
 
 type EmployeeProfileFields = EditionFields['EmployeeProfile']
@@ -316,12 +394,14 @@ export interface EmployeeProfile extends EmployeeProfileFields {
   /** Projects explicitly linked for skills only. Does not mount their workspaces. */
   skillProjects?: string[]
   chatAutoArchiveDays?: number
+  lookAround?: LookAroundConfig
   retired?: string
   lastStudioId?: RoomId
   hiredAt: string
   /** A secretary proposal or quick candidate can be hired only once. */
   hiredByCardId?: string
   feedback?: EmployeeFeedback[]
+  feedbackPatches?: Record<string, EmployeeFeedbackPatchRef[]>
   stats: { praised: number; revised: number; delivered: number }
 }
 
@@ -601,11 +681,14 @@ export interface RosterEntry extends RosterEntryFields {
   inheritedPermissionMode?: PermissionMode
   workerConfig?: AgentModelSelection
   chatAutoArchiveDays?: number
+  lookAround?: LookAroundConfig
   agentType?: AgentKind
   modelId?: string | null
   stats: EmployeeProfile['stats']
   soulBytes: number
   memoryBytes: number
+  soulSha?: string
+  memorySha?: string
 }
 
 export interface CompanyCapacity {
@@ -633,6 +716,7 @@ export interface TaskSummary {
   robotCount: number
   since: number
   updatedAt: string
+  closedAt?: string
 }
 
 /** Read-only trace of an actual child session or provider subagent. */
@@ -767,6 +851,8 @@ export interface SecretaryEntry extends Pick<SecretaryProfile, 'presetId' | 'per
   config?: AgentModelSelection | null
   soulBytes: number
   memoryBytes: number
+  soulSha?: string
+  memorySha?: string
   busyThreads: number
 }
 
@@ -850,8 +936,12 @@ export interface OfficeResponse {
   blocks: Extract<LocalMessageBlock, { type: 'text' | 'generated_image' | 'media' }>[]
 }
 
+export type SecretaryBlock = Extract<LocalMessageBlock, { type: 'thinking' | 'text' | 'tool_call' }>
+
 export interface SecretaryMessage extends PromptSelection {
-  /** Display metadata for an app-generated interview failure only. */
+  /** Display only. Never included in the office prompt or the final response text. */
+  activity?: SecretaryBlock[]
+  /** Display metadata for an app-generated interview or secretary turn failure. */
   reasonNotice?: string
   response?: OfficeResponse
   attachments?: LocalAttachment[]
@@ -904,6 +994,8 @@ export interface SecretaryThread {
 }
 
 export interface SecretaryThreadSummary {
+  /** Snapshot of an in-flight reply, absent from durable thread history. */
+  progress?: SecretaryMessage
   titleKind?: SecretaryThread['titleKind']
   recruitment?: Pick<Recruitment, 'stage' | 'cardId'> & { name?: string; avatar?: AvatarSpec }
   id: string
@@ -1073,6 +1165,8 @@ export interface CompanyRuntimeSnapshot extends CompanyRuntimeSnapshotFields {
   threads: SecretaryThreadSummary[]
   meetings: MeetingSummary[]
   recentSoul: SoulPatchEvent[]
+  suggestions?: EmployeeSuggestion[]
+  prWatches?: PrWatchSummary[]
 }
 
 export type CompanyStreamEvent =
@@ -1111,6 +1205,8 @@ export type CompanyStreamEvent =
       roster: RosterEntry[]
       layout: CompanyLayout
       config?: CompanyConfig
+      /** When true, merge `config` onto the existing config instead of replacing omitted heavy fields. */
+      configPartial?: boolean
       projects?: CompanyProjectEntry[]
       secretary?: SecretaryEntry
     }
@@ -1125,6 +1221,8 @@ export type CompanyStreamEvent =
       spaceKey: string
       seq: number
       thread: SecretaryThreadSummary
+      /** Progress alone does not change history, unread receipts or tab order. */
+      progress?: SecretaryMessage
       message?: SecretaryMessage
       card?: SecretaryCard
     }
@@ -1134,6 +1232,18 @@ export type CompanyStreamEvent =
       seq: number
       meeting: MeetingSummary
       message?: MeetingMessage
+    }
+  | {
+      type: 'suggestions'
+      spaceKey: string
+      seq: number
+      suggestions: EmployeeSuggestion[]
+    }
+  | {
+      type: 'pr_watches'
+      spaceKey: string
+      seq: number
+      prWatches: PrWatchSummary[]
     }
 
 // ─── Commands & Desktop API ────────────────────────────────────────────────
@@ -1161,14 +1271,7 @@ export type CompanyCommand =
       inheritedPermissionMode?: PermissionMode
       soulMarkdown?: string
     })
-  | {
-      action: 'set_employee_defaults'
-      botId: string
-      config: EmployeeConfig | null
-      inheritedPermissionMode?: PermissionMode
-      workerConfig: AgentModelSelection | null
-      chatAutoArchiveDays?: number
-    }
+  | (EmployeeDefaultsUpdate & { action: 'set_employee_defaults'; botId: string })
   | { action: 'retire'; botId: string }
   | { action: 'rehire'; botId: string }
   | { action: 'secretary_open'; title?: string; config?: AgentModelSelection | null; availableAgents?: AgentKind[] }
@@ -1207,7 +1310,7 @@ export type CompanyCommand =
       config?: AgentModelSelection | null
     })
   | { action: 'soul'; botId: string }
-  | { action: 'undo_note'; botId: string; patchId: string; target?: NoteTarget }
+  | { action: 'undo_note'; botId: string; patchId: string; target?: NoteTarget; topic?: string }
   | { action: 'undo_feedback'; botId: string; sourceId: string }
   | { action: 'edit_soul'; botId: string; markdown: string; baseSha: string }
   | { action: 'edit_memory'; botId: string; markdown: string; baseSha: string }
@@ -1244,6 +1347,19 @@ export type CompanyCommand =
       edits?: Array<{ id: string; botId?: string; goal?: string; mounts?: DispatchMountSpec[] }>
     }
   | { action: 'meeting_archive'; meetingId: string }
+  | {
+      action: 'reassign_work_item'
+      fromSessionId: string
+      itemId: string
+      toBotId?: string
+      toOwner?: boolean
+      note?: string
+      expectedVersion?: number
+    }
+  | { action: 'set_look_around'; botId: string; config: Partial<LookAroundConfig> }
+  | { action: 'run_look_around'; botId: string }
+  | { action: 'start_suggestion'; suggestionId: string }
+  | { action: 'dismiss_suggestion'; suggestionId: string }
 
 export type CompanyQuery = CompanyCommand & { spaceKey: string }
 
@@ -1255,6 +1371,10 @@ export interface CompanyCommandResult extends CompanyCommandResultFields {
   botId?: string
   taskId?: string
   taskIds?: string[]
+  sessionId?: string
+  itemId?: string
+  lookAround?: LookAroundConfig
+  suggestionId?: string
   /** Created tasks still own their idempotency keys even if execution immediately stopped. */
   interruptedTaskIds?: string[]
   failedIndexes?: number[]
@@ -1265,6 +1385,7 @@ export interface CompanyCommandResult extends CompanyCommandResultFields {
   line?: string
   soul?: NotebookDocument
   memory?: NotebookDocument
+  topics?: TopicMemoryDoc[]
   meetingId?: string
   roomId?: RoomId
   meeting?: Meeting

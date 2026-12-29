@@ -106,6 +106,7 @@ export interface ModelPickerProps {
   labeled?: boolean
   lockAgent?: boolean
   showFastTier?: boolean
+  quickFor?: string
   disabled?: boolean
   onChange: (next: AgentModelSelection | null) => void
 }
@@ -132,6 +133,7 @@ export function ModelPicker({
   labeled = false,
   lockAgent = false,
   showFastTier = true,
+  quickFor,
   disabled = false,
   onChange
 }: ModelPickerProps) {
@@ -148,14 +150,11 @@ export function ModelPicker({
   const activeAgent = effective?.agentType
   const available = !!activeAgent && enabledKinds.includes(activeAgent)
   const inheritAllowed = availableOnly || !!inherited && enabledKinds.includes(inherited.agentType)
-  const agentOptions = providers.map(p => ({
-    value: p.id,
-    label: enabledKinds.includes(p.id) ? p.name : p.name + ' · ' + t('common.unavailable'),
-    disabled: !enabledKinds.includes(p.id)
-  }))
-  if (!availableOnly && activeAgent && !agentOptions.some(o => o.value === activeAgent)) {
-    agentOptions.unshift({ value: activeAgent, label: engineLabel(activeAgent) + ' · ' + t('common.unavailable'), disabled: true })
-  }
+  // Keep an unavailable binding on the trigger only. It must never become a menu option.
+  const agentOptions = providers.filter(p => enabledKinds.includes(p.id)).map(p => ({ value: p.id, label: p.name }))
+  const unavailableLabel = activeAgent && !available
+    ? (providers.find(p => p.id === activeAgent)?.name ?? engineLabel(activeAgent)) + ' · ' + t('common.unavailable')
+    : undefined
   if (!activeAgent && !(availableOnly && allowInherit)) return <small>{t('providers.setup')}</small>
   const agentCatalog = activeAgent && catalog[activeAgent]
   const models = agentCatalog?.models ?? []
@@ -194,22 +193,54 @@ export function ModelPicker({
     onChange(buildForAgent(raw as AgentKind))
   }
 
-  const handleModelChange = (rawModelId: string) => {
-    if (!activeAgent) return
-    const modelId = rawModelId || null
-    const model = modelId ? findModel(models, modelId) : defaultModel
+  const changeModel = (source: AgentModelSelection, modelId: string | null, model?: ModelOption) => {
     const allowed = effortOptions(model)
-    const nextEffort = allowed.includes(configuredEffort) ? configuredEffort : null
+    const nextEffort = allowed.includes(source.reasoningEffort) ? source.reasoningEffort : null
     const nextTier =
-      effective?.serviceTier === 'priority' && model?.supportsFastTier
+      source.serviceTier === 'priority' && model?.supportsFastTier
         ? 'priority'
         : 'default'
     onChange({
-      agentType: activeAgent,
+      agentType: source.agentType,
       modelId,
       reasoningEffort: nextEffort,
       serviceTier: nextTier
     })
+  }
+
+  // One list for a narrow employee header. Only catalog entries from selectable engines
+  // can be committed, even if a saved binding or the inherited default is now unavailable.
+  if (quickFor) {
+    const key = (kind: AgentKind, id: string) => JSON.stringify([kind, id])
+    const choices = agentOptions.flatMap(({ value: kind, label: engine }) =>
+      (catalog[kind]?.models ?? []).map(model => ({
+        value: key(kind, model.id), kind, model,
+        label: model.displayName || model.id, detail: engine
+      })))
+    const park = inherited && catalog[inherited.agentType]
+    const parkId = inherited?.modelId ?? findModel(park?.models ?? [], park?.defaultModelId ?? null)?.id
+    const follow = allowInherit && inherited && choices.find(c => c.kind === inherited.agentType && c.model.id === parkId)
+    const options = follow ? [{ ...follow, value: '', detail: inheritLabel }, ...choices] : choices
+    const selected = isInheriting ? '' : activeAgent && selectedModel ? key(activeAgent, selectedModel.id) : 'unavailable'
+    const display = selectedModel?.displayName || effective?.modelId
+    return <IIParkSelect
+      className="dispatch-model" listClassName="dispatch-options dispatch-model-options" portalInDialog
+      aria-label={quickFor + ' · ' + t('providers.model')}
+      disabled={disabled} value={selected}
+      placeholder={display ? display + ' · ' + t('common.unavailable') : unavailableLabel ?? t('providers.setup')}
+      showSelectedContent
+      options={options.map(({ value, label, detail }) => ({
+        value, label: label + ' · ' + detail,
+        content: <><Cpu size={14} aria-hidden /><bdi>{label}</bdi><small>{detail}</small></>
+      }))}
+      onChange={raw => {
+        if (!raw && follow) return onChange(null)
+        const choice = choices.find(c => c.value === raw)
+        if (!choice) return
+        const source = effective?.agentType === choice.kind ? effective : buildForAgent(choice.kind)
+        changeModel(source, choice.model.id, choice.model)
+      }}
+    />
   }
 
   const handleEffortChange = (rawEffort: string) => {
@@ -252,10 +283,10 @@ export function ModelPicker({
         value={isInheriting ? '' : activeAgent ?? ''}
         onChange={handleAgentChange}
         onReselect={onReselect}
-        placeholder={availableOnly && activeAgent && !available ? engineLabel(activeAgent) + ' · ' + t('common.unavailable') : undefined}
+        placeholder={unavailableLabel}
         options={[
           ...(allowInherit ? [{ value: '', label: inheritAllowed ? inheritLabel : inheritLabel + ' · ' + t('common.unavailable'), disabled: !inheritAllowed }] : []),
-          ...(availableOnly ? agentOptions.filter(option => !option.disabled) : agentOptions)
+          ...agentOptions
         ]}
       />}
       {!isInheriting && !available && lockAgent && <small>{t('providers.engine') + ' · ' + t('common.unavailable')}</small>}
@@ -268,7 +299,7 @@ export function ModelPicker({
             disabled={disabled || !models.length}
             value={effective?.modelId ?? ''}
             placeholder={availableOnly && models.length && !selectedModel ? effective?.modelId + ' · ' + t('common.unavailable') : undefined}
-            onChange={handleModelChange}
+            onChange={id => effective && changeModel(effective, id || null, id ? findModel(models, id) : defaultModel)}
             onReselect={onReselect}
             options={modelOptions}
           />

@@ -65,9 +65,15 @@ export function assertCampusCapacity(rooms: RoomSlot[], additional = 0) {
 export function orderedRooms(rooms: RoomSlot[], roster: RosterEntry[]) {
   const boss = rooms.find(r => r.kind === 'boss_office')
   const primary = rooms.find(r => r.kind === 'meeting_room' && r.id === MEETING_ROOM_ID)
-  const order = new Map(rooms.map((r, i) => [r.id, r.order * 100 + i]))
-  const studioOrder = (r: RosterEntry) => r.studioId ? (order.get(r.studioId) ?? 9999) : 9999
-  const staff = roster.filter(r => !r.retired).sort((a, b) => studioOrder(a) - studioOrder(b))
+  const order = new Map(rooms.map((r, index) => [r.id, { order: r.order, index }]))
+  const fallback = { order: Number.POSITIVE_INFINITY, index: Number.POSITIVE_INFINITY }
+  const studioRank = (entry: RosterEntry) => (entry.studioId ? order.get(entry.studioId) : undefined) ?? fallback
+  const staff = roster.filter(r => !r.retired).sort((a, b) => {
+    const rankA = studioRank(a)
+    const rankB = studioRank(b)
+    if (rankA.order !== rankB.order) return rankA.order - rankB.order
+    return rankA.index - rankB.index
+  })
   const plots: Omit<CampusPlot, keyof Placement>[] = [
     { roomId: boss?.id ?? 'boss', kind: 'boss', pigmentIndex: -1 },
     { roomId: MEETING_ROOM_ID, roomName: primary?.name, kind: 'meeting', pigmentIndex: -2 },

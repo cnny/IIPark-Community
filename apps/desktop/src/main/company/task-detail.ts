@@ -2,10 +2,19 @@ import { liveErrorNotice, uiError } from '../ui-error.js'
 import { redactSecretsInText } from '@iipark/protocol'
 import type { RobotTraceEntry, SecretaryThread, TaskDetail, TaskSummary } from '../../shared/company.js'
 import { activityForState } from '../../shared/company-logic.js'
+import type { EmployeeState } from '../../shared/employees.js'
 import { projectMounts } from '../../shared/requirement-projects.js'
 import { extractConclusionMarkdown } from '../../shared/turn-blocks.js'
 import type { LocalMessage, LocalSession } from '../../shared/types.js'
 import { botConversations, collectChatRobots } from './robot-trace.js'
+
+/** Only in-progress employee chats may receive direct secretary feedback without boss confirmation. */
+export const ACTIVE_CORRECTION_STATES: ReadonlySet<EmployeeState> = new Set([
+  'running',
+  'queued',
+  'waiting',
+  'approval'
+])
 
 export function messageText(message?: LocalMessage): string {
   if (!message) return ''
@@ -42,11 +51,14 @@ export function chatSummary(
   const open = items.find(i => i.status === 'in_progress' && working.some(w => w.sessionId && i.workerIds.includes(w.sessionId))) ??
     items.find(i => i.status === 'in_progress')
   const waiting = items.find(i => i.status === 'waiting')
+  const planned = items.find(i => i.status === 'planned')
   const delivered = items.filter(item => item.status === 'done')
-  const current = decision ?? open ?? waiting ?? delivered.filter(item => !item.acceptedAt).at(-1) ?? delivered.at(-1) ?? items.at(-1)
+  const unacceptedDelivered = delivered.filter(item => !item.acceptedAt).at(-1)
+  const current = decision ?? open ?? waiting ?? unacceptedDelivered ?? planned ?? delivered.at(-1) ?? items.at(-1)
+  const closed = Boolean(chat.closedAt)
   const state = decision || hasPrompt ? 'approval'
     : chat.status === 'running' || working.length ? 'running'
-    : chat.status === 'error' || chat.interrupted ? 'interrupted'
+    : !closed && (chat.status === 'error' || chat.interrupted) ? 'interrupted'
     : chat.queuedMessages.length ? 'queued'
     : open ? 'interrupted' : waiting ? 'waiting'
     : current?.status === 'done' ? (current.acceptedAt ? 'completed' : 'delivered')
@@ -63,6 +75,7 @@ export function chatSummary(
     ...(plan?.length && { progress: { met: plan.filter(step => step.status === 'completed').length, total: plan.length } }),
     ...(state === 'approval' ? { tone: 'gold' } : state === 'interrupted' ? { tone: 'red' } : {}),
     since: Date.parse(latest?.createdAt ?? chat.createdAt), updatedAt: current && current.updatedAt > chat.updatedAt ? current.updatedAt : chat.updatedAt,
+    ...(chat.closedAt ? { closedAt: chat.closedAt } : {}),
     mounts: projectMounts(chat).map(m => ({ projectId: m.projectId, access: m.access ?? 'write' }))
   }
 }
@@ -74,11 +87,12 @@ export function linkedTaskContext(sessions: readonly LocalSession[], ids: readon
     const branch = chats.get(id)
     if (!branch) return []
     const chat = branch[0]!
-    const { taskId, botId, title, state, mounts, label, updatedAt } = chatSummary(branch, collectChatRobots(branch))
+    const { taskId, botId, title, state, mounts, label, updatedAt, closedAt } = chatSummary(branch, collectChatRobots(branch))
     const delivery = chat.workItems?.filter(item => item.status === 'done').map(item => item.note).join('\n')
-    const items = chat.workItems?.map(({ id, title, doneMeans, status, note, wakeAt, acceptedAt, archivedAt }) =>
-      ({ id, title, doneMeans, status, note, wakeAt, acceptedAt, archivedAt }))
+    const items = chat.workItems?.map(({ id, title, doneMeans, status, note, wakeAt, acceptedAt, archivedAt, assignedTo }) =>
+      ({ id, title, doneMeans, status, note, wakeAt, acceptedAt, archivedAt, ...(assignedTo ? { assignedTo } : {}) }))
     return [{ taskId, botId, title, state, mounts, label, updatedAt, items,
+      ...(closedAt ? { closedAt } : {}),
       ...(delivery && { delivery: redactSecretsInText(delivery) }) }]
   })
 }
@@ -101,6 +115,12 @@ function excerpt(text: string, length: number) {
 export function createSecretaryHistory(
   readSessions: () => readonly LocalSession[], readThreads: () => Iterable<SecretaryThread>
 ) {
+  // Saved receipts are read from JSON. A missing task list is not evidence of a dispatch.
+  function receiptTasks(card?: SecretaryThread['cards'][number]) {
+    const ids = card?.result?.taskIds
+    return Array.isArray(ids) ? ids : []
+  }
+
   const conversations = () => botConversations(readSessions().filter(s => {
     if (s.groupSessionId || s.sessionRole === 'requirement_bot') return false
     if (!s.employeeChatBotId) return s.sessionRole === 'subagent'
@@ -124,7 +144,7 @@ export function createSecretaryHistory(
         threadId, title: excerpt(thread.title, 80), taskIds: taskIds.slice(offset, end),
         messages: messages.slice(offset, end).map(({ role, at, text, cardId }) => ({
           role, at, text: excerpt(text, 500),
-          ...(cardId && { taskIds: thread.cards.find(c => c.id === cardId)?.result?.taskIds.filter(forBot) })
+          ...(cardId && { taskIds: receiptTasks(thread.cards.find(c => c.id === cardId)).filter(forBot) })
         })),
         ...next(messages.length, taskIds.length)
       }
@@ -135,17 +155,20 @@ export function createSecretaryHistory(
       const branch = chats.get(taskId)!
       const chat = branch[0]!
       const robots = collectChatRobots(branch)
-      const { title, state, label, mounts } = chatSummary(branch, robots)
+      const { title, state, label, mounts, closedAt } = chatSummary(branch, robots)
       const messages = chat.messages.flatMap(m => [m, ...(m.corrections ?? [])])
         .filter(m => m.role !== 'system' && !m.automated).reverse()
       const items = [...(chat.workItems ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       const page = items.slice(offset, end)
       const owner = chat.employeeChatBotId!
       return {
-        taskId, botId: owner, title, state, label, mounts, goal: excerpt(messageText(goalOf(chat)), 500),
+        taskId, botId: owner, title, state, label, mounts,
+        ...(closedAt ? { closedAt } : {}),
+        goal: excerpt(messageText(goalOf(chat)), 500),
         messages: messages.slice(offset, end).map(m => ({ role: m.role, at: m.createdAt, text: excerpt(messageText(m), 400) })),
         items: page.map(i => ({
           workItemId: i.id, title: excerpt(i.title, 100), status: i.status, acceptedAt: i.acceptedAt, archivedAt: i.archivedAt,
+          ...(i.assignedTo ? { assignedTo: i.assignedTo } : {}),
           doneMeans: excerpt(i.doneMeans, 240), note: i.note && excerpt(i.note, 160)
         })),
         robots: robots.slice(offset, end).map(r => ({
@@ -164,11 +187,12 @@ export function createSecretaryHistory(
     return {
       tasks: recent.slice(offset, end).map(branch => {
         const chat = branch[0]!
-        const { taskId, botId, title, state, updatedAt } = chatSummary(branch, collectChatRobots(branch))
+        const { taskId, botId, title, state, updatedAt, closedAt } = chatSummary(branch, collectChatRobots(branch))
         return {
           taskId, botId, title, state, createdAt: chat.createdAt, updatedAt,
+          ...(closedAt ? { closedAt } : {}),
           request: excerpt(messageText(goalOf(chat)), 100),
-          threadId: sources.find(t => t.cards.some(c => c.result?.taskIds.includes(taskId)))?.id
+          threadId: sources.find(t => t.cards.some(c => receiptTasks(c).includes(taskId)))?.id
         }
       }),
       threads: sources.slice(offset, end).map(t => ({
@@ -178,10 +202,27 @@ export function createSecretaryHistory(
     }
   }
 
-  function resolve(taskId: string, workItemId?: string) {
-    const chat = conversations().get(taskId)?.[0]
-    if (!chat?.employeeChatBotId) throw uiError('employeeChat', new Error('Employee conversation unavailable.'))
-    return { taskId, botId: chat.employeeChatBotId, workItemId }
+  function resolve(
+    taskId: string,
+    workItemId?: string,
+    options?: { activeOnly?: boolean; allowedTaskIds?: readonly string[] }
+  ) {
+    if (options?.allowedTaskIds && !options.allowedTaskIds.includes(taskId)) {
+      throw uiError('employeeChat', new Error('Task is not linked to this secretary thread; propose a dispatch card for boss confirmation instead.'))
+    }
+    const branch = conversations().get(taskId)
+    const chat = branch?.[0]
+    if (!branch || !chat?.employeeChatBotId) {
+      throw uiError('employeeChat', new Error('Employee conversation unavailable.'))
+    }
+    const state = chatSummary(branch, collectChatRobots(branch)).state
+    if (options?.activeOnly && (chat.closedAt || !ACTIVE_CORRECTION_STATES.has(state))) {
+      throw uiError('employeeChat', new Error('Employee conversation is not active; cannot wake idle or finished conversations without boss confirmation.'))
+    }
+    if (workItemId && !chat.workItems?.some(item => item.id === workItemId)) {
+      throw uiError('employeeChat', new Error('Work item not found in this employee conversation.'))
+    }
+    return { taskId, botId: chat.employeeChatBotId, workItemId, state }
   }
 
   return { recent: () => read({}), read, resolve }
@@ -199,7 +240,7 @@ export function buildTaskDetail(branch: LocalSession[], live: TaskDetail['live']
     summary, robots, live, workItems: chat.workItems,
     ...(chat.titleSource !== 'default' && { sessionTitle: chat.title }),
     statusText: summary.label, ...(statusNotice && { statusNotice }),
-    goal: messageText(goal) || summary.title,
+    goal: redactSecretsInText(messageText(goal)) || summary.title,
     attachments: goal?.attachments, workDir: chat.workspacePath ?? undefined,
     mounts: summary.mounts,
     timeline: chat.messages.filter(m => m.role !== 'system' && !m.automated)

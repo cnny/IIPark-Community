@@ -1,5 +1,5 @@
 import { useLanguage } from '../state/i18n.js'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, FileText, GitBranch, GitCommitHorizontal, Quote, FilePenLine, Upload } from 'lucide-react'
 import type { ReviewFile } from '../../shared/git-review.js'
 import type { WorkspaceChangesResult } from '../../shared/types.js'
@@ -8,6 +8,7 @@ import { createTimeFormatter, parseUnifiedDiff } from '../state/logic.js'
 import type { Translate } from '../../shared/i18n.js'
 import { errorText, ipcError, useLocalizedError } from '../state/useLocalizedError.js'
 import { IIParkSelect } from './IIParkSelect.js'
+import { VirtualList } from './VirtualList.js'
 import '../styles/agent-text.css'
 import '../styles/git-review.css'
 
@@ -52,25 +53,45 @@ function Patch({ patch, action, busy, act }: {
   patch: string; action?: string; busy?: boolean; act?: (hunk: number) => void
 }) {
   const { t, dir } = useLanguage()
-  const sections = patch.split(/(?=^diff --git )/m)
-  let hunk = -1
+  const parsed = useMemo(() => {
+    const sections = patch.split(/(?=^diff --git )/m)
+    let hunk = -1
+    return sections.map(section => {
+      const rawLines = parseUnifiedDiff(section)
+      const lines = rawLines.map(line => ({
+        ...line,
+        hunkIndex: line.type === 'hunk' ? ++hunk : undefined
+      }))
+      const header = section.startsWith('diff --git ') ? section.split('\n', 1)[0] : ''
+      return { section, header, lines }
+    })
+  }, [patch])
+
   return <div className="gr-patch" dir="ltr">
-    {sections.map((section, i) => {
-      const lines = parseUnifiedDiff(section)
-      const file = !action && section.startsWith('diff --git ') && section.split('\n', 1)[0]
+    {parsed.map(({ section, header, lines }, i) => {
+      const file = !action && header
       return <div key={i}>
         {file && <strong>{file.replace(/^diff --git a\/(.+) b\/\1$/, '$1')}</strong>}
-        <div className="agent-diff">
-          {lines.map(({ raw, type, oldLine, newLine }, j) => {
-            const index = type === 'hunk' ? ++hunk : undefined
-            return <div key={j} data-line={type}>
-              <span>{oldLine}</span><span>{newLine}</span><code>{raw}</code>
-              {index != null && act && <button type="button" className="small" disabled={busy}
-                dir={dir} onClick={() => act(index)}>{action} · {t('git.hunk')}</button>}
-            </div>
-          })}
-          {!lines.length && <pre>{section || t('git.noDiff')}</pre>}
-        </div>
+        {lines.length > 0 ? (
+          <VirtualList
+            className="agent-diff"
+            items={lines}
+            itemHeight={22}
+            threshold={120}
+            overscan={16}
+            maxHeight={lines.length > 120 ? 520 : undefined}
+            getKey={(_, j) => String(j)}
+            renderItem={({ raw, type, oldLine, newLine, hunkIndex }) => (
+              <div data-line={type}>
+                <span>{oldLine}</span><span>{newLine}</span><code>{raw}</code>
+                {hunkIndex != null && act && <button type="button" className="small" disabled={busy}
+                  dir={dir} onClick={() => act(hunkIndex)}>{action} · {t('git.hunk')}</button>}
+              </div>
+            )}
+          />
+        ) : (
+          <div className="agent-diff"><pre>{section || t('git.noDiff')}</pre></div>
+        )}
       </div>
     })}
   </div>

@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const vi: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · Đã kết nối doanh nghiệp ({{nodeName}})",
@@ -110,7 +111,7 @@ export const vi: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "Không thể gửi {{method}} vì tiến trình tác nhân đã đóng",
   "rpc.timeout": "Yêu cầu JSON-RPC hết thời gian chờ: {{method}} ({{timeoutMs}} ms)",
   "rpc.sessionClosed": "Phiên tác nhân đã đóng",
-  "engine.newChat": "Trò chuyện mới",
+  "engine.newChat": NEW_CHAT_TITLES.vi,
   "engine.roleUser": "Người dùng",
   "engine.roleAssistant": "Trợ lý",
   "engine.handoffHeader": "[Tóm tắt bàn giao hội thoại — tiếp tục dựa trên ngữ cảnh này]",

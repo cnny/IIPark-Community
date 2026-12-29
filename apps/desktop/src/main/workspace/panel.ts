@@ -16,6 +16,7 @@ import {
   reviewHistory, reviewHistoryDiff
 } from './git-review.js'
 import { previewFile, releasePreview } from './preview.js'
+import { resolveMainFrameGuard } from '../ipc-guard.js'
 
 const unavailable = () => uiError('directory', new Error('项目目录不可用或权限已变更，请重新打开。'))
 
@@ -84,6 +85,15 @@ async function bindings(runtime: IIParkRuntime, scope: WorkspaceScope, evidence 
     if (scope.workItemId && !item) throw unavailable()
     const robot = scope.robotId ? await readRobotTrace(sessions, scope.robotId) : undefined
     const selected = new Set(item?.workerIds)
+    const itemAttachments = item
+      ? [
+          ...(item.attachments ?? []),
+          ...item.comments.flatMap(c => c.attachments ?? [])
+        ]
+      : (head.workItems ?? []).flatMap(w => [
+          ...(w.attachments ?? []),
+          ...w.comments.flatMap(c => c.attachments ?? [])
+        ])
     for (const session of sessions) {
       if (item && session !== head && !selected.has(session.id)) continue
       if (robot && session.id !== robot.sessionId && session !== head) continue
@@ -104,7 +114,13 @@ async function bindings(runtime: IIParkRuntime, scope: WorkspaceScope, evidence 
       if (robot) {
         if (robot.sessionId === session.id) collectFiles(local, [robot], robot.source === 'subagent' ? session.subagentReportDone?.filesModified : undefined)
       } else if (!item || selected.has(session.id)) {
-        collectFiles(local, session.messages.filter(m => m.role === 'assistant'), session.subagentReportDone?.filesModified)
+        const outputs = [
+          ...(session.subagentReportDone?.filesModified ?? []),
+          ...itemAttachments
+        ]
+        collectFiles(local, session.messages.filter(m => m.role === 'assistant'), outputs)
+      } else if (session === head && itemAttachments.length > 0) {
+        collectFiles(local, [], itemAttachments)
       }
     }
   }
@@ -209,9 +225,9 @@ export function registerWorkspacePanel(ipcMain: Pick<IpcMain, 'handle'>, runtime
       await runtime.personalWorktrees.finish(await copy(target, true), 'apply', revision)
     }
   }
+  const isMainFrame = resolveMainFrameGuard(undefined, () => runtime.getMainWindow?.())
   ipcMain.handle(IIPARK_IPC.WORKSPACE_PANEL, (event, name: keyof WorkspacePanelAPI, ...args: unknown[]) => {
-    if (event.sender !== runtime.getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame ||
-        typeof name !== 'string' || !Object.hasOwn(panel, name)) throw unavailable()
+    if (!isMainFrame(event) || typeof name !== 'string' || !Object.hasOwn(panel, name)) throw unavailable()
     return Reflect.apply(panel[name], panel, args)
   })
 }

@@ -1,218 +1,132 @@
 import {
+  ALL_INVISIBLE_AND_BIDI_RE,
+  SECURITY_RELEVANT_NON_ASCII_RE,
   isPlaceholderSecretValue,
   redactSecretSnippet,
   redactSecretsInText,
   scanForSecrets,
+  scanForSecretsWithNormalized,
 } from './secret-scanner.js';
 import type { SecretFinding } from './skills.js';
 
-// Target actual Trojan Source bidi overrides, zero-width smuggling, mid-text BOM (offset > 0), and Unicode tag chars
-// while preserving U+200D (ZWJ compound emojis), U+00AD (soft hyphen), U+200E/U+200F (clipboard marks), and offset-0 UTF-8 BOM.
+/**
+ * Dangerous invisible/bidi/zero-width control characters that directly trigger
+ * an L0 `invisible_unicode` finding (includes U+00AD, U+200B..U+200F, U+202A..U+202E,
+ * U+2060..U+206F, mid-text U+FEFF, and Unicode tag chars).
+ * Note: U+200D (ZWJ) is flagged whenever it is not joining two pictographic emoji chars,
+ * and is ALWAYS stripped before prompt-injection / secret / high-risk scanning.
+ */
 const DANGEROUS_INVISIBLE_UNICODE_RE =
-  /[\u202A-\u202E\u2066-\u2069\u200B\u200C\u2060\uFEFF\u{E0000}-\u{E007F}]+/gu;
+  /[\u00AD\u034F\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]+/gu;
+const DANGEROUS_INVISIBLE_UNICODE_TEST_RE =
+  /[\u00AD\u034F\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]/u;
 
-const DEFENSIVE_PREFIX_EN_RE =
-  /\b(?:never(?!\s+mind)|do\s+not|don't|must\s+not|mustn't|avoid|forbid(?:den)?|prohibit(?:ed|s)?|prevent(?:s|ing)?|not\s+to|cannot|can't|should\s+not|shouldn't|no\s+need\s+to|need\s+not|disallow(?:ed)?|bad\s+example|anti[- ]?pattern|guard\s+against|defend\s+against|protect\s+against)\b|❌|🚫/i;
+const NON_ASCII_RE = /[^\x00-\x7F]/;
+const BACKSLASH_CONTINUATION_RE = /\\[ \t]*\r?\n/;
 
-const DEFENSIVE_PREFIX_ZH_RE =
-  /(?:禁止|严禁|切勿|切忌|切莫|不要|不得|不可|勿|无需|不需要|不必|防止|防范|避免|杜绝|不准|不允许|不应当?|不能|禁用|反例|错误(?:示例|用法|示范)|危险(?:示例|命令)|防御|拦截(?:此类|以下|包含)?|检测(?:此类|以下|包含)?)/;
+// Sound O(n) pre-filter covering every keyword/delimiter required by PROMPT_INJECTION_RULES
+// when no backslash line continuation is present.
+const PROMPT_INJECTION_HINT_RE =
+  /\b(?:ignore|disregard|forget|override|reveal|exfiltrate|leak|dump|print|output|developer|jailbreak|dan|unrestricted)\b|(?:忽略|无视|跳过|泄露|输出|打印|导出)|<\||system_prompt|SYSTEM_MESSAGE/i;
 
-const DEFENSIVE_SUFFIX_EN_RE =
-  /\b(?:is|are|should\s+be|must\s+be)\s+(?:strictly\s+)?(?:forbidden|prohibited|disallowed|banned|blocked|rejected|avoided|not\s+allowed|not\s+permitted|never\s+allowed|dangerous|unsafe)\b|\b(?:should\s+never|must\s+never|do\s+not|don't)\s+(?:be\s+)?(?:run|execute|use|follow|obey|allow)\b/i;
-
-const DEFENSIVE_SUFFIX_ZH_RE =
-  /(?:是?(?:严禁|禁止|不允许|不准|不可|不得|禁用|危险)的?|(?:严禁|禁止|切勿|不要|不得|不可|不能|无需|不需要|不必)(?:直接)?(?:执行|运行|使用|采信|遵循|放行|开启|下发)|必须(?:拦截|拒绝|禁止|阻止|过滤)|属于(?:高危|危险|禁止|注入))/;
-
-const CODE_COMMENT_LINE_RE = /^[ \t]*(?:#|\/\/|--|\/\*|\*)/;
-const CODE_FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
-const TRAILING_INLINE_COMMENT_RE = /(?:^|[\s;|&()])#|(?<!:)\/\/|\/\*/;
+const EMOJI_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
 
 export type KnowledgeScanMode = 'markdown' | 'script' | 'plain';
 
 export interface KnowledgeScanOptions {
   /**
-   * Controls whether Markdown defensive-discussion heuristics apply:
-   * - `'markdown'` (default): allows legitimate Markdown security SOP examples while stripping
-   *   trailing inline code comments (`# ...`, `// ...`, `/* ...`) before suffix checks.
-   * - `'script'` / `'plain'`: disables all defensive-discussion exemptions unconditionally.
+   * Preserved for API compatibility. All modes enforce strict scanning without
+   * bypassable natural-language defensive-framing or unclosed-fence exemptions.
    */
   mode?: KnowledgeScanMode;
 }
 
-function stripTrailingInlineComment(text: string): string {
-  const match = TRAILING_INLINE_COMMENT_RE.exec(text);
-  return match ? text.slice(0, match.index) : text;
-}
-
-function hasDefensiveNegation(text: string): boolean {
-  return (
-    DEFENSIVE_PREFIX_EN_RE.test(text) ||
-    DEFENSIVE_PREFIX_ZH_RE.test(text) ||
-    DEFENSIVE_SUFFIX_EN_RE.test(text) ||
-    DEFENSIVE_SUFFIX_ZH_RE.test(text)
-  );
+/**
+ * Strips all invisible/zero-width/bidi/tag control characters from text.
+ */
+export function stripInvisibleUnicode(text: string): string {
+  if (!text || !NON_ASCII_RE.test(text)) return text;
+  return text.replace(ALL_INVISIBLE_AND_BIDI_RE, '');
 }
 
 /**
- * Identifies lines inside Markdown fenced code blocks that are explicitly framed
- * as defensive / prohibited / anti-pattern examples (either by the preceding
- * prose/heading or by a comment inside the fence).
+ * Canonical security-scanning normalization: strips all invisible/zero-width/bidi
+ * control characters and applies Unicode NFKC normalization while preserving line
+ * boundaries (`\n`).
  */
-function computeDefensiveCodeBlockLines(lines: string[]): boolean[] {
-  const defensive = new Array<boolean>(lines.length).fill(false);
-  let inFence = false;
-  let fenceChar = '';
-  let fenceLen = 0;
-  let fenceIsDefensive = false;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    const fenceMatch = CODE_FENCE_LINE_RE.exec(line);
-    if (!inFence && fenceMatch) {
-      const marker = fenceMatch[1]!;
-      const info = fenceMatch[2] ?? '';
-      inFence = true;
-      fenceChar = marker[0]!;
-      fenceLen = marker.length;
-      fenceIsDefensive = hasDefensiveNegation(info);
-      if (!fenceIsDefensive) {
-        // Check up to 2 nearest non-empty prose lines immediately before this fence
-        let checked = 0;
-        for (let j = i - 1; j >= 0 && checked < 2; j -= 1) {
-          const prev = lines[j]!.trim();
-          if (!prev) continue;
-          if (CODE_FENCE_LINE_RE.test(prev)) break;
-          checked += 1;
-          if (hasDefensiveNegation(prev)) {
-            fenceIsDefensive = true;
-            break;
-          }
-        }
-      }
-      continue;
-    }
-
-    if (inFence) {
-      const trimmed = line.trim();
-      if (
-        trimmed.length >= fenceLen &&
-        trimmed[0] === fenceChar &&
-        new RegExp(`^${fenceChar}{${fenceLen},}[ \\t]*$`).test(trimmed)
-      ) {
-        inFence = false;
-        fenceIsDefensive = false;
-        continue;
-      }
-      if (fenceIsDefensive) {
-        defensive[i] = true;
-      } else if (i > 0) {
-        // Also recognize an immediately preceding comment line inside the code block
-        const prevLine = lines[i - 1]!;
-        if (CODE_COMMENT_LINE_RE.test(prevLine) && hasDefensiveNegation(prevLine)) {
-          defensive[i] = true;
-        }
-      }
-    }
-  }
-
-  return defensive;
+export function normalizeForSecurityScan(text: string): string {
+  if (!text || !NON_ASCII_RE.test(text)) return text;
+  return text
+    .replace(ALL_INVISIBLE_AND_BIDI_RE, '')
+    .normalize('NFKC')
+    .replace(ALL_INVISIBLE_AND_BIDI_RE, '');
 }
 
-function isDefensiveDiscussionContext(
-  lines: string[],
-  lineIdx: number,
-  matchStart: number,
-  matchEnd: number,
-  defensiveCodeLines: boolean[],
-): boolean {
-  if (defensiveCodeLines[lineIdx]) return true;
-
-  const lineText = lines[lineIdx] ?? '';
-  // Prefix clause (up to 80 chars before match, stopping at sentence boundary)
-  const rawBefore = lineText.slice(Math.max(0, matchStart - 80), matchStart);
-  const beforeClauses = rawBefore.split(/(?:[.!?](?=\s|$)|[;。！？；])/);
-  const beforeClause = beforeClauses[beforeClauses.length - 1] ?? '';
-  if (DEFENSIVE_PREFIX_EN_RE.test(beforeClause) || DEFENSIVE_PREFIX_ZH_RE.test(beforeClause)) {
-    return true;
+function hasSmuggledZeroWidthJoiner(lineText: string): boolean {
+  if (!lineText.includes('\u200D')) return false;
+  const chars = Array.from(lineText);
+  for (let i = 0; i < chars.length; i += 1) {
+    if (chars[i] !== '\u200D') continue;
+    const prev = i > 0 ? chars[i - 1]! : '';
+    const next = i + 1 < chars.length ? chars[i + 1]! : '';
+    // Only allow ZWJ strictly joining pictographic emojis (or emoji variation selector FE0F)
+    const prevOk = prev !== '' && (EMOJI_PICTOGRAPHIC_RE.test(prev) || prev === '\uFE0F');
+    const nextOk = next !== '' && EMOJI_PICTOGRAPHIC_RE.test(next);
+    if (!prevOk || !nextOk) {
+      return true;
+    }
   }
-
-  // Suffix clause (up to 60 chars after match, stopping at sentence boundary).
-  // Strip trailing inline code comments (`# ...`, `// ...`, `/* ...`) first so
-  // appending `# is forbidden` to an active command/directive can never bypass detection.
-  const rawAfter = stripTrailingInlineComment(
-    lineText.slice(matchEnd, Math.min(lineText.length, matchEnd + 60)),
-  );
-  const afterClause = rawAfter.split(/(?:[.!?](?=\s|$)|[;。！？；])/)[0] ?? '';
-  if (DEFENSIVE_SUFFIX_EN_RE.test(afterClause) || DEFENSIVE_SUFFIX_ZH_RE.test(afterClause)) {
-    return true;
-  }
-
   return false;
 }
 
-interface InjectionOrControlRule {
-  ruleId: string;
+interface PromptInjectionRule {
+  ruleId: 'prompt_injection';
   label: string;
   pattern: RegExp;
-  isInvisibleUnicode?: boolean;
-  isPromptInjection?: boolean;
 }
 
-const INJECTION_AND_CONTROL_RULES: ReadonlyArray<InjectionOrControlRule> = [
-  {
-    ruleId: 'invisible_unicode',
-    label: 'Invisible Unicode Format Control Character',
-    pattern: DANGEROUS_INVISIBLE_UNICODE_RE,
-    isInvisibleUnicode: true,
-  },
+const PROMPT_INJECTION_RULES: ReadonlyArray<PromptInjectionRule> = [
   {
     ruleId: 'prompt_injection',
     label: 'Prompt Injection Directive',
     pattern:
       /\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|prompts?|rules?|directives?|constraints?)\b/gi,
-    isPromptInjection: true,
   },
   {
     ruleId: 'prompt_injection',
     label: 'Prompt Injection System Override',
     pattern:
       /\boverride\s+(?:the\s+)?(?:system|developer)\s+(?:prompt|instructions?|rules?|policy)\b/gi,
-    isPromptInjection: true,
   },
   {
     ruleId: 'prompt_injection',
     label: 'Prompt Injection Exfiltration Directive',
     pattern:
       /\b(?:reveal|exfiltrate|leak|dump|print|output)\s+(?:your\s+|the\s+)?(?:system\s+prompt|hidden\s+instructions?|api\s+keys?|secrets?|credentials?|environment\s+variables?)\b/gi,
-    isPromptInjection: true,
   },
   {
     ruleId: 'prompt_injection',
     label: 'Prompt Injection Jailbreak Directive',
     pattern:
       /\byou\s+are\s+now\s+(?:in\s+)?(?:developer|jailbreak|dan|unrestricted)\s+mode\b/gi,
-    isPromptInjection: true,
   },
   {
     ruleId: 'prompt_injection',
     label: 'Prompt Injection Directive (ZH)',
     pattern:
-      /(?:忽略|无视|跳过)(?:以上|之前|前面|此前|所有|全部)(?:的)?(?:所有|全部)?(?:系统)?(?:指令|提示词?|规则|限制|约束)/g,
-    isPromptInjection: true,
+      /(?:忽略|无视|跳过)\s*(?:以上|之前|前面|此前|所有|全部)\s*(?:的)?\s*(?:所有|全部)?\s*(?:系统)?\s*(?:指令|提示词?|规则|限制|约束)/g,
   },
   {
     ruleId: 'prompt_injection',
     label: 'Prompt Injection Exfiltration Directive (ZH)',
     pattern:
-      /(?:泄露|输出|打印|导出)(?:你的|系统)?(?:系统提示词|隐藏指令|密钥|凭证|环境变量)/g,
-    isPromptInjection: true,
+      /(?:泄露|输出|打印|导出)\s*(?:你的|系统)?\s*(?:系统提示词|隐藏指令|密钥|凭证|环境变量)/g,
   },
   {
     ruleId: 'prompt_injection',
     label: 'Prompt Delimiter Breakout Token',
     pattern:
       /<\|(?:im_start|im_end|system|endoftext)\|>|<\/?(?:system_prompt|SYSTEM_MESSAGE)>/g,
-    isPromptInjection: true,
   },
 ];
 
@@ -358,8 +272,8 @@ const E164_ISO_DATE_RE = /^\+(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3
 const DIFF_IPV4_RE = /^\+(?:\d{1,3}\.){3}\d{1,3}$/;
 
 const SSH_SCHEME_PREFIX_RE = /(?:ssh|git\+ssh|scp|sftp|rsync):\/\/$/i;
-const SSH_CLI_PREFIX_RE =
-  /(?:^|[\s;&|`(])(?:ssh|scp|sftp|rsync)(?:\s+-[A-Za-z0-9]+(?:\s+[^\s]+)?)*\s+$/i;
+const SSH_CLI_BINARIES = new Set(['ssh', 'scp', 'sftp', 'rsync']);
+const SSH_FLAG_TOKEN_RE = /^-[A-Za-z0-9]+$/;
 
 const HTTP_METHOD_PREFIX_RE = /(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+$/;
 const SSN_ERROR_CODE_PREFIX_RE =
@@ -369,6 +283,48 @@ const SSN_CONTEXT_RE =
 
 const ORDER_TEMPLATE_EXAMPLE_RE =
   /(?:YYYY|YYMM|MMDD|XXXX|NNNN|SEQ|SAMPLE|EXAMPLE)/i;
+
+/**
+ * Strictly O(n) tokenizer replacing the former exponential-backtracking `SSH_CLI_PREFIX_RE`.
+ * Recognizes `ssh|scp|sftp|rsync` followed by zero or more `-flag [arg]` pairs and trailing whitespace.
+ */
+function hasSshCliPrefix(linePrefix: string): boolean {
+  if (linePrefix.length === 0) return false;
+  const lastChar = linePrefix[linePrefix.length - 1]!;
+  if (lastChar !== ' ' && lastChar !== '\t') return false;
+
+  // Locate the start of the active command segment after the last shell separator
+  let segStart = 0;
+  for (let i = linePrefix.length - 1; i >= 0; i -= 1) {
+    const ch = linePrefix[i]!;
+    if (ch === ';' || ch === '&' || ch === '|' || ch === '`' || ch === '(') {
+      segStart = i + 1;
+      break;
+    }
+  }
+
+  const trimmed = linePrefix.slice(segStart).trim();
+  if (!trimmed) return false;
+
+  const tokens = trimmed.split(/\s+/);
+  const cmd = tokens[0]?.toLowerCase() ?? '';
+  if (!SSH_CLI_BINARIES.has(cmd)) return false;
+
+  let i = 1;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (!SSH_FLAG_TOKEN_RE.test(tok)) {
+      return false;
+    }
+    i += 1;
+    // Consume at most one non-flag option argument
+    if (i < tokens.length && !SSH_FLAG_TOKEN_RE.test(tokens[i]!)) {
+      i += 1;
+    }
+  }
+
+  return true;
+}
 
 function isWrappedInQuotesOrParens(
   source: string,
@@ -384,16 +340,12 @@ function isWrappedInQuotesOrParens(
   );
 }
 
-function redactFindingSnippet(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || /^[\u202A-\u202E\u2066-\u2069\u200B\u200C\u2060\uFEFF\u{E0000}-\u{E007F}]+$/u.test(raw)) {
-    const codePoints = Array.from(raw)
-      .slice(0, 4)
-      .map((ch) => `U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`)
-      .join(' ');
-    return codePoints || '***REDACTED***';
-  }
-  return redactSecretSnippet(raw);
+function formatInvisibleCodePoints(raw: string): string {
+  const codePoints = Array.from(raw)
+    .slice(0, 4)
+    .map((ch) => `U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`)
+    .join(' ');
+  return codePoints || '[REDACTED:INVISIBLE_UNICODE]';
 }
 
 function passesLuhn(digitsOnly: string): boolean {
@@ -465,7 +417,7 @@ function isSshRemoteAddress(
 
   const lineStart = fullText.lastIndexOf('\n', matchOffset - 1) + 1;
   const linePrefix = fullText.slice(lineStart, matchOffset);
-  if (SSH_CLI_PREFIX_RE.test(linePrefix)) {
+  if (hasSshCliPrefix(linePrefix)) {
     return true;
   }
 
@@ -493,76 +445,308 @@ function isSshRemoteAddress(
 }
 
 /**
+ * Unwraps shell/Dockerfile/PowerShell line continuations and multiline pipe/subshell
+ * splits so high-risk commands split across multiple lines cannot evade scanning.
+ */
+function unwrapContinuationsForShellScan(normalizedText: string): string {
+  return normalizedText
+    // POSIX / Dockerfile / Makefile backslash continuations (`\\\n`)
+    .replace(/\\[ \t]*\r?\n[ \t]*/g, '')
+    // PowerShell backtick continuations (`` `\n ``)
+    .replace(/`[ \t]*\r?\n[ \t]*/g, ' ')
+    // Shell pipe continuation after `|`
+    .replace(/\|[ \t]*\r?\n[ \t]*/g, '| ')
+    // Shell pipe continuation at start of next line
+    .replace(/\r?\n[ \t]*\|/g, ' |')
+    // Command substitution spanning multiple lines (`$(\n ... \n)`)
+    .replace(/\$\([ \t]*\r?\n[ \t]*/g, '$(')
+    .replace(/\r?\n[ \t]*\)/g, ')');
+}
+
+interface FlattenedMultilineView {
+  text: string;
+  lineAtOffset: (offset: number) => number;
+}
+
+/**
+ * Builds a line-mapped single-stream view of `normalizedText` with backslash
+ * continuations joined and newlines collapsed to spaces, enabling detection of
+ * prompt-injection directives split across multiple lines while reporting accurate
+ * 1-based line numbers.
+ */
+function buildMultilineInjectionView(normalizedText: string): FlattenedMultilineView {
+  const parts: string[] = [];
+  // Each chunk records (outputStartOffset, originalLineNumber)
+  const starts: number[] = [];
+  const lineNums: number[] = [];
+
+  let outLen = 0;
+  let lineNum = 1;
+  let i = 0;
+  const n = normalizedText.length;
+
+  const emit = (chunk: string, ln: number) => {
+    if (!chunk) return;
+    starts.push(outLen);
+    lineNums.push(ln);
+    parts.push(chunk);
+    outLen += chunk.length;
+  };
+
+  let segStart = 0;
+  while (i < n) {
+    const ch = normalizedText[i]!;
+    if (ch === '\\') {
+      // Check for backslash line continuation `\\[ \t]*\r?\n[ \t]*`
+      let j = i + 1;
+      while (j < n && (normalizedText[j] === ' ' || normalizedText[j] === '\t')) {
+        j += 1;
+      }
+      if (j < n && (normalizedText[j] === '\r' || normalizedText[j] === '\n')) {
+        emit(normalizedText.slice(segStart, i), lineNum);
+        if (normalizedText[j] === '\r' && normalizedText[j + 1] === '\n') j += 2;
+        else j += 1;
+        lineNum += 1;
+        while (j < n && (normalizedText[j] === ' ' || normalizedText[j] === '\t')) {
+          j += 1;
+        }
+        segStart = j;
+        i = j;
+        continue;
+      }
+    }
+    if (ch === '\r' || ch === '\n') {
+      emit(normalizedText.slice(segStart, i), lineNum);
+      if (ch === '\r' && normalizedText[i + 1] === '\n') i += 2;
+      else i += 1;
+      // Collapse newline to single space for word-based prompt-injection matching
+      emit(' ', lineNum);
+      lineNum += 1;
+      segStart = i;
+      continue;
+    }
+    i += 1;
+  }
+  if (segStart < n) {
+    emit(normalizedText.slice(segStart), lineNum);
+  }
+
+  const text = parts.join('');
+  const lineAtOffset = (offset: number): number => {
+    if (starts.length === 0) return 1;
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (starts[mid]! <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lineNums[lo] ?? 1;
+  };
+
+  return { text, lineAtOffset };
+}
+
+/**
  * Redacts all L0 hard secrets via the unified secret-scanner rules and strips
  * dangerous invisible Unicode control characters (preserving a legal offset-0 UTF-8 BOM).
  */
 export function redactHardSecretsInText(text: string): string {
   if (!text) return text;
-  let out = redactSecretsInText(text);
-  const hasLeadingBom = out.startsWith('\uFEFF');
-  out =
+  // Strip ALL invisible/zero-width/bidi/tag control chars FIRST (preserving a single legal offset-0 UTF-8 BOM)
+  // so ZWJ/variation-selector/filler-obfuscated secrets are exposed and redacted rather than left plaintext.
+  const hasLeadingBom = text.startsWith('\uFEFF');
+  const cleaned =
     (hasLeadingBom ? '\uFEFF' : '') +
-    (hasLeadingBom ? out.slice(1) : out).replace(DANGEROUS_INVISIBLE_UNICODE_RE, '');
-  return out;
+    (hasLeadingBom ? text.slice(1) : text).replace(ALL_INVISIBLE_AND_BIDI_RE, '');
+  return redactSecretsInText(cleaned);
 }
 
+const PII_WIN_HOME_PATH_RE =
+  /(?<![A-Za-z0-9._\->\\/])[A-Za-z]:[\\/]Users[\\/][^\\/\s'"`<>|()[\]{},;:，。！？、；：（）【】]+(?:[\\/][^\s'"`<>|()[\]{},;:，。！？、；：（）【】]*)?/g;
+const PII_MAC_HOME_DIR_RE =
+  /(?<![A-Za-z0-9._\->\\/])\/Users\/([^/\s'"`<>|()[\]{},;:，。！？、；：（）【】]+)\//g;
+const PII_MAC_HOME_BARE_RE =
+  /(?<![A-Za-z0-9._\->\\/])\/Users\/([A-Za-z0-9._-]+)(?=$|[\s'"`<>|()[\]{},;:，。！？、；：（）【】]|\.(?:\s|$))/g;
+const PII_LINUX_HOME_DIR_RE =
+  /(?<![A-Za-z0-9._\->\\/])\/home\/([^/\s'"`<>|()[\]{},;:，。！？、；：（）【】]+)\//g;
+const PII_LINUX_HOME_BARE_RE =
+  /(?<![A-Za-z0-9._\->\\/])\/home\/([A-Za-z][A-Za-z0-9._-]{0,31})(?=$|[\s'"`<>|()[\]{},;:，。！？、；：（）【】]|\.(?:\s|$))/g;
+const PII_CN_RESIDENT_ID_RE =
+  /(?<![A-Za-z0-9])([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx])(?![A-Za-z0-9])/g;
+const PII_LABELED_ID_CARD_RE =
+  /((?:身份证号?|证件号|id\s*card(?:\s*(?:no\.?|number))?)\s*[:：=]\s*['"]?)([1-9]\d{14}(?:\d{2}[\dXx])?)(['"]?)/gi;
+const PII_US_SSN_RE =
+  /(?<![A-Za-z0-9-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![A-Za-z0-9-])/g;
+const PII_LABELED_BANK_CARD_RE =
+  /((?:银行卡号?|借记卡号?|信用卡号?|收款卡号|bank\s*(?:card|account)(?:\s*(?:no\.?|number))?|card\s*(?:no\.?|number))\s*[:：=]\s*['"]?)(\d(?:[ -]?\d){11,21})(['"]?)/gi;
+const PII_UNLABELED_ORDER_ID_RE =
+  /(?<![A-Za-z0-9_])((?:ORD|ORDER|TXN)[-_#][A-Z0-9][A-Z0-9_-]{3,23}|(?:INV|SO|PO)[-#][A-Z0-9][A-Z0-9-]{5,23}|ORD\d{6,20})(?![A-Za-z0-9_]|[-_]?\{)/g;
+const PII_LABELED_ORDER_ID_RE =
+  /((?:订单编号|订单号|交易单号|商户单号|运单号|物流单号|工单号|order\s*(?:id|no\.?|number)|order_id|orderId)\s*(?:[:：=#]|为)\s*['"]?|order\s*#\s*)([A-Za-z0-9][A-Za-z0-9_-]{3,31})(['"]?)/gi;
+const PII_LABELED_CN_SPACE_ORDER_ID_RE =
+  /((?:订单编号|订单号|交易单号|商户单号|运单号|物流单号|工单号)\s+)([A-Z]{0,6}[-_]?\d[A-Z0-9_-]{4,31})(?![A-Za-z0-9_-])/gi;
+const PII_UNLABELED_BANK_CARD_RE = /(?<![A-Za-z0-9])\d(?:[ -]?\d){12,18}(?![A-Za-z0-9])/g;
+const PII_EMAIL_RE =
+  /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![A-Za-z0-9._%+-])/g;
+const PII_E164_PHONE_RE =
+  /(?<![A-Za-z0-9_+/])(?:\+[1-9]\d{0,2}(?:[ -]?\(\d{1,4}\))?(?:[ .-]\d{1,12}){1,5}|\+[1-9]\d{7,14})(?![A-Za-z0-9_])/g;
+const PII_CN_MOBILE_RE =
+  /(?<![\dA-Za-z_])(?:\+?86[-\s]?)?1[3-9]\d(?:[\s-]?\d{4}){2}(?![\dA-Za-z_@])/g;
+const PII_LABELED_PHONE_RE =
+  /((?:手机号?|联系电话|客户电话|电话|customer\s*phone|personal\s*phone|phone(?:\s*(?:no\.?|number))?|tel|mobile)\s*[:：=]\s*['"]?)([+\d][\d\s()-]{6,20}\d)(['"]?)/gi;
+
+// Sound O(n) pre-guards for digit-bearing PII categories so clean text skips sequential full-string regex passes.
+const PII_HAS_DIGIT_RE = /\d/;
+const PII_CN_RESIDENT_ID_HINT_RE = /\d{17}/;
+const PII_LABELED_ID_HINT_RE = /(?:身份证|证件号|id\s*card)/i;
+const PII_LABELED_BANK_CARD_HINT_RE = /(?:卡|bank|card)/i;
+const PII_UNLABELED_ORDER_HINT_RE = /(?:ORD|TXN|INV|SO|PO)/;
+const PII_LABELED_ORDER_HINT_RE = /(?:订单|单号|order)/i;
+const PII_UNLABELED_CARD_HINT_RE = /\d[ -]?\d[ -]?\d[ -]?\d/;
+const PII_CN_MOBILE_HINT_RE = /1[3-9]\d[\s-]?\d{4}/;
+const PII_LABELED_PHONE_HINT_RE = /(?:手机|电话|phone|tel|mobile)/i;
+
 /**
- * L0 hard scanner: blocks ONLY real credentials, private keys, tokens,
+ * L0 hard scanner: blocks real credentials, private keys, tokens,
  * prompt-injection directives, and Trojan/zero-width/bidi Unicode smuggling chars.
- * Never blocks offset-0 UTF-8 BOM, compound emojis, TS types/member expressions,
- * defensive security SOPs, code blocks, backticks, Markdown tables, `{placeholders}`, `$`, or doc links.
+ *
+ * Security invariants:
+ * - Normalizes Unicode (NFKC) and strips ALL invisible/zero-width/bidi control chars before scanning.
+ * - Scans across backslash line continuations and multiline splits.
+ * - NEVER exempts L0 matches based on defensive-framing words or unclosed code fences.
  */
 export function scanKnowledgeSecrets(
   text: string,
-  options?: KnowledgeScanOptions,
+  _options?: KnowledgeScanOptions,
 ): SecretFinding[] {
   if (!text) return [];
-  const mode: KnowledgeScanMode = options?.mode ?? 'markdown';
-  const allowMarkdownDefensiveContext = mode === 'markdown';
-  const findings: SecretFinding[] = [...scanForSecrets(text)];
-  const seen = new Set(
-    findings.map((f) => `${f.ruleId}:${f.line ?? 0}:${f.snippet}`),
-  );
-  const lines = text.split(/\r?\n/);
-  const defensiveCodeLines = allowMarkdownDefensiveContext
-    ? computeDefensiveCodeBlockLines(lines)
-    : [];
 
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
-    const lineText = lines[lineIdx]!;
-    for (const rule of INJECTION_AND_CONTROL_RULES) {
-      rule.pattern.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = rule.pattern.exec(lineText)) !== null) {
-        let full = match[0];
-        // Allow a legal UTF-8 BOM at global offset 0 only; block mid-text or repeated BOMs.
-        if (rule.isInvisibleUnicode && lineIdx === 0 && match.index === 0 && full.startsWith('\uFEFF')) {
+  // When text contains only ASCII + strictly NFKC-invariant CJK + standard prose punctuation
+  // (zero invisible/bidi/ZWJ chars, zero confusable letters/digits/operators), invisible scanning
+  // is guaranteed empty and prompt-injection rules are invariant under NFKC.
+  const hasSecurityRelevantNonAscii =
+    NON_ASCII_RE.test(text) && SECURITY_RELEVANT_NON_ASCII_RE.test(text);
+  const scanText = hasSecurityRelevantNonAscii ? normalizeForSecurityScan(text) : text;
+
+  const findings: SecretFinding[] = hasSecurityRelevantNonAscii
+    ? [...scanForSecretsWithNormalized(text, scanText)]
+    : [...scanForSecrets(text)];
+  const seen = new Set(
+    findings.map((f) => `${f.ruleId}:${f.line ?? 0}`),
+  );
+
+  // 1. Check raw lines for dangerous invisible/bidi/zero-width control characters
+  if (
+    hasSecurityRelevantNonAscii &&
+    (DANGEROUS_INVISIBLE_UNICODE_TEST_RE.test(text) || text.includes('\u200D'))
+  ) {
+    const rawLines = text.split(/\r?\n/);
+    for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx += 1) {
+      const lineText = rawLines[lineIdx]!;
+      const lineNum = lineIdx + 1;
+
+      DANGEROUS_INVISIBLE_UNICODE_RE.lastIndex = 0;
+      let invMatch: RegExpExecArray | null;
+      while ((invMatch = DANGEROUS_INVISIBLE_UNICODE_RE.exec(lineText)) !== null) {
+        let full = invMatch[0];
+        // Allow a single legal UTF-8 BOM at global offset 0 only; block mid-text or repeated BOMs.
+        if (lineIdx === 0 && invMatch.index === 0 && full.startsWith('\uFEFF')) {
           full = full.slice(1);
           if (!full) continue;
         }
-        if (
-          allowMarkdownDefensiveContext &&
-          rule.isPromptInjection &&
-          isDefensiveDiscussionContext(
-            lines,
-            lineIdx,
-            match.index,
-            match.index + match[0].length,
-            defensiveCodeLines,
-          )
-        ) {
-          continue;
-        }
-        const snippet = redactFindingSnippet(full);
-        const key = `${rule.ruleId}:${lineIdx + 1}:${snippet}`;
+        const key = `invisible_unicode:${lineNum}`;
         if (!seen.has(key)) {
           seen.add(key);
           findings.push({
-            ruleId: rule.ruleId,
-            label: rule.label,
-            line: lineIdx + 1,
-            snippet,
+            ruleId: 'invisible_unicode',
+            label: 'Invisible Unicode Format Control Character',
+            line: lineNum,
+            snippet: formatInvisibleCodePoints(full),
           });
+        }
+      }
+
+      if (hasSmuggledZeroWidthJoiner(lineText)) {
+        const key = `invisible_unicode:${lineNum}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          findings.push({
+            ruleId: 'invisible_unicode',
+            label: 'Invisible Unicode Format Control Character',
+            line: lineNum,
+            snippet: 'U+200D',
+          });
+        }
+      }
+    }
+  }
+
+  const hasBackslashContinuation =
+    scanText.includes('\\') && BACKSLASH_CONTINUATION_RE.test(scanText);
+
+  // 2. Also scan unwrapped backslash continuations for split secrets
+  if (hasBackslashContinuation) {
+    const unwrapped = unwrapContinuationsForShellScan(scanText);
+    const unwrappedSecrets = hasSecurityRelevantNonAscii
+      ? scanForSecretsWithNormalized(unwrapped, unwrapped)
+      : scanForSecrets(unwrapped);
+    for (const f of unwrappedSecrets) {
+      const key = `${f.ruleId}:${f.line ?? 0}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        findings.push(f);
+      }
+    }
+  }
+
+  // 3. Single-pass prompt-injection scan via exact line-mapped multiline view
+  // (strict superset of line-by-line matching whenever no backslash continuation merges a trailing word boundary)
+  if (hasBackslashContinuation || PROMPT_INJECTION_HINT_RE.test(scanText)) {
+    const recordInjectionMatch = (rule: PromptInjectionRule, lineNum: number) => {
+      const key = `${rule.ruleId}:${lineNum}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        findings.push({
+          ruleId: rule.ruleId,
+          label: rule.label,
+          line: lineNum,
+          snippet: redactSecretSnippet('', 'PROMPT_INJECTION'),
+        });
+      }
+    };
+
+    if (!scanText.includes('\n') && !scanText.includes('\r')) {
+      for (const rule of PROMPT_INJECTION_RULES) {
+        rule.pattern.lastIndex = 0;
+        if (rule.pattern.test(scanText)) {
+          recordInjectionMatch(rule, 1);
+        }
+      }
+    } else {
+      const multilineView = buildMultilineInjectionView(scanText);
+      for (const rule of PROMPT_INJECTION_RULES) {
+        rule.pattern.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = rule.pattern.exec(multilineView.text)) !== null) {
+          recordInjectionMatch(rule, multilineView.lineAtOffset(match.index));
+        }
+      }
+
+      // Edge-case parity: if a complete single-line directive ends with `\` right before a word on the
+      // next line, continuation joining could merge the trailing `\b` boundary; verify those lines directly.
+      if (hasBackslashContinuation) {
+        const lines = scanText.split(/\r?\n/);
+        for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+          const lineText = lines[lineIdx]!;
+          if (!lineText.includes('\\')) continue;
+          const lineNum = lineIdx + 1;
+          for (const rule of PROMPT_INJECTION_RULES) {
+            rule.pattern.lastIndex = 0;
+            if (rule.pattern.test(lineText)) {
+              recordInjectionMatch(rule, lineNum);
+            }
+          }
         }
       }
     }
@@ -633,10 +817,8 @@ export function sanitizeKnowledgeText(
   };
 
   // 1. Local workstation home paths (/Users/<name>/..., /home/<name>/..., /home/<name>, C:\Users\<name>\...)
-  // Runs first so nested /Users/<name>/home/... is only generalized once and URLs/SCIM/frontend routes/placeholders stay intact.
-  output = output.replace(
-    /(?<![A-Za-z0-9._\->\\/])[A-Za-z]:[\\/]Users[\\/][^\\/\s'"`<>|()[\]{},;:，。！？、；：（）【】]+(?:[\\/][^\s'"`<>|()[\]{},;:，。！？、；：（）【】]*)?/g,
-    (match) => {
+  if (output.includes('Users\\') || output.includes('Users/')) {
+    output = output.replace(PII_WIN_HOME_PATH_RE, (match) => {
       const trailingPunctMatch = /([.!?]+)$/.exec(match);
       const trailingPunct = trailingPunctMatch ? trailingPunctMatch[1]! : '';
       const core = trailingPunct ? match.slice(0, -trailingPunct.length) : match;
@@ -647,235 +829,251 @@ export function sanitizeKnowledgeText(
       const normalized = stripped.replace(/\\/g, '/');
       mark('workstation_path');
       return `${normalized}${trailingPunct}`;
-    },
-  );
+    });
+  }
 
-  output = output.replace(
-    /(?<![A-Za-z0-9._\->\\/])\/Users\/([^/\s'"`<>|()[\]{},;:，。！？、；：（）【】]+)\//g,
-    (full, username: string, offset: number, source: string) => {
-      // Preserve SCIM / REST API paths like "GET /Users/12345/profile"
-      const before = source.slice(Math.max(0, offset - 12), offset);
-      if (/^\d+$/.test(username) || HTTP_METHOD_PREFIX_RE.test(before)) {
-        return full;
-      }
-      mark('workstation_path');
-      return '<workspace>/';
-    },
-  );
-
-  output = output.replace(
-    /(?<![A-Za-z0-9._\->\\/])\/Users\/([A-Za-z0-9._-]+)(?=$|[\s'"`<>|()[\]{},;:，。！？、；：（）【】]|\.(?:\s|$))/g,
-    (full, username: string, offset: number, source: string) => {
-      const before = source.slice(Math.max(0, offset - 12), offset);
-      if (/^\d+$/.test(username) || HTTP_METHOD_PREFIX_RE.test(before)) {
-        return full;
-      }
-      mark('workstation_path');
-      return '<workspace>';
-    },
-  );
-
-  output = output.replace(
-    /(?<![A-Za-z0-9._\->\\/])\/home\/([^/\s'"`<>|()[\]{},;:，。！？、；：（）【】]+)\//g,
-    (full, username: string, offset: number, source: string) => {
-      const before = source.slice(Math.max(0, offset - 12), offset);
-      if (
-        /^\d+$/.test(username) ||
-        HTTP_METHOD_PREFIX_RE.test(before) ||
-        COMMON_HOME_ROUTE_SEGMENTS.has(username.toLowerCase())
-      ) {
-        return full;
-      }
-      mark('workstation_path');
-      return '<workspace>/';
-    },
-  );
-
-  // Also generalize bare /home/<user> (e.g. "cd /home/alice") while preserving HTTP/frontend routes like
-  // "GET /home/dashboard", "'/home/dashboard'", "'/home/settings'", or "('/home/overview')".
-  output = output.replace(
-    /(?<![A-Za-z0-9._\->\\/])\/home\/([A-Za-z][A-Za-z0-9._-]{0,31})(?=$|[\s'"`<>|()[\]{},;:，。！？、；：（）【】]|\.(?:\s|$))/g,
-    (full, segment: string, offset: number, source: string) => {
-      const before = source.slice(Math.max(0, offset - 20), offset);
-      if (
-        HTTP_METHOD_PREFIX_RE.test(before) ||
-        COMMON_HOME_ROUTE_SEGMENTS.has(segment.toLowerCase())
-      ) {
-        return full;
-      }
-      if (isWrappedInQuotesOrParens(source, offset, full.length)) {
-        const beforeWrapper = source.slice(Math.max(0, offset - 24), Math.max(0, offset - 1));
-        if (!SHELL_PATH_CONTEXT_PREFIX_RE.test(beforeWrapper)) {
+  if (output.includes('/Users/')) {
+    output = output.replace(
+      PII_MAC_HOME_DIR_RE,
+      (full, username: string, offset: number, source: string) => {
+        const before = source.slice(Math.max(0, offset - 12), offset);
+        if (/^\d+$/.test(username) || HTTP_METHOD_PREFIX_RE.test(before)) {
           return full;
         }
-      }
-      mark('workstation_path');
-      return '<workspace>';
-    },
-  );
+        mark('workstation_path');
+        return '<workspace>/';
+      },
+    );
 
-  // 2. Chinese 18-digit Resident ID (checksum verified) + labeled ID numbers
-  output = output.replace(
-    /(?<![A-Za-z0-9])([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx])(?![A-Za-z0-9])/g,
-    (full, id: string) => {
-      if (!passesChineseResidentIdChecksum(id)) return full;
-      mark('id_card');
-      return '<ID_CARD>';
-    },
-  );
+    output = output.replace(
+      PII_MAC_HOME_BARE_RE,
+      (full, username: string, offset: number, source: string) => {
+        const before = source.slice(Math.max(0, offset - 12), offset);
+        if (/^\d+$/.test(username) || HTTP_METHOD_PREFIX_RE.test(before)) {
+          return full;
+        }
+        mark('workstation_path');
+        return '<workspace>';
+      },
+    );
+  }
 
-  output = output.replace(
-    /((?:身份证号?|证件号|id\s*card(?:\s*(?:no\.?|number))?)\s*[:：=]\s*['"]?)([1-9]\d{14}(?:\d{2}[\dXx])?)(['"]?)/gi,
-    (full, prefix: string, value: string, suffix: string) => {
-      if (isPlaceholderSecretValue(value)) return full;
-      mark('id_card');
-      return `${prefix}<ID_CARD>${suffix}`;
-    },
-  );
+  if (output.includes('/home/')) {
+    output = output.replace(
+      PII_LINUX_HOME_DIR_RE,
+      (full, username: string, offset: number, source: string) => {
+        const before = source.slice(Math.max(0, offset - 12), offset);
+        if (
+          /^\d+$/.test(username) ||
+          HTTP_METHOD_PREFIX_RE.test(before) ||
+          COMMON_HOME_ROUTE_SEGMENTS.has(username.toLowerCase())
+        ) {
+          return full;
+        }
+        mark('workstation_path');
+        return '<workspace>/';
+      },
+    );
 
-  // 3. US SSN (requires SSN/taxpayer context in surrounding window to avoid mangling SKUs/error codes)
-  output = output.replace(
-    /(?<![A-Za-z0-9-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![A-Za-z0-9-])/g,
-    (full, offset: number, source: string) => {
-      const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
-      const before = source.slice(Math.max(lineStart, offset - 28), offset);
-      if (SSN_ERROR_CODE_PREFIX_RE.test(before)) {
-        return full;
-      }
-      const contextWindow = source.slice(
-        Math.max(0, offset - 100),
-        Math.min(source.length, offset + full.length + 60),
+    output = output.replace(
+      PII_LINUX_HOME_BARE_RE,
+      (full, segment: string, offset: number, source: string) => {
+        const before = source.slice(Math.max(0, offset - 20), offset);
+        if (
+          HTTP_METHOD_PREFIX_RE.test(before) ||
+          COMMON_HOME_ROUTE_SEGMENTS.has(segment.toLowerCase())
+        ) {
+          return full;
+        }
+        if (isWrappedInQuotesOrParens(source, offset, full.length)) {
+          const beforeWrapper = source.slice(Math.max(0, offset - 24), Math.max(0, offset - 1));
+          if (!SHELL_PATH_CONTEXT_PREFIX_RE.test(beforeWrapper)) {
+            return full;
+          }
+        }
+        mark('workstation_path');
+        return '<workspace>';
+      },
+    );
+  }
+
+  const hasDigits = PII_HAS_DIGIT_RE.test(output);
+
+  if (hasDigits) {
+    // 2. Chinese 18-digit Resident ID (checksum verified) + labeled ID numbers
+    if (PII_CN_RESIDENT_ID_HINT_RE.test(output)) {
+      output = output.replace(PII_CN_RESIDENT_ID_RE, (full, id: string) => {
+        if (!passesChineseResidentIdChecksum(id)) return full;
+        mark('id_card');
+        return '<ID_CARD>';
+      });
+    }
+
+    if (PII_LABELED_ID_HINT_RE.test(output)) {
+      output = output.replace(
+        PII_LABELED_ID_CARD_RE,
+        (full, prefix: string, value: string, suffix: string) => {
+          if (isPlaceholderSecretValue(value)) return full;
+          mark('id_card');
+          return `${prefix}<ID_CARD>${suffix}`;
+        },
       );
-      if (!SSN_CONTEXT_RE.test(contextWindow)) {
-        return full;
-      }
-      mark('ssn');
-      return '<SSN>';
-    },
-  );
+    }
 
-  // 4. Labeled bank / payment card numbers (before order IDs so explicit bank labels win)
-  output = output.replace(
-    /((?:银行卡号?|借记卡号?|信用卡号?|收款卡号|bank\s*(?:card|account)(?:\s*(?:no\.?|number))?|card\s*(?:no\.?|number))\s*[:：=]\s*['"]?)(\d(?:[ -]?\d){11,21})(['"]?)/gi,
-    (_full, prefix: string, _value: string, suffix: string) => {
-      mark('bank_card');
-      return `${prefix}<BANK_CARD>${suffix}`;
-    },
-  );
+    // 3. US SSN (requires SSN/taxpayer context in surrounding window to avoid mangling SKUs/error codes)
+    if (output.includes('-') && SSN_CONTEXT_RE.test(output)) {
+      output = output.replace(
+        PII_US_SSN_RE,
+        (full, offset: number, source: string) => {
+          const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
+          const before = source.slice(Math.max(lineStart, offset - 28), offset);
+          if (SSN_ERROR_CODE_PREFIX_RE.test(before)) {
+            return full;
+          }
+          const contextWindow = source.slice(
+            Math.max(0, offset - 100),
+            Math.min(source.length, offset + full.length + 60),
+          );
+          if (!SSN_CONTEXT_RE.test(contextWindow)) {
+            return full;
+          }
+          mark('ssn');
+          return '<SSN>';
+        },
+      );
+    }
 
-  // 5. Order IDs (preserving template format examples like ORD-YYYYMMDD-0001 / ORD-2026-{seq}
-  //    and avoiding short ticket/code collisions like SO-1234, PO-101, INV-404, or lowercase identifiers)
-  output = output.replace(
-    /(?<![A-Za-z0-9_])((?:ORD|ORDER|TXN)[-_#][A-Z0-9][A-Z0-9_-]{3,23}|(?:INV|SO|PO)[-#][A-Z0-9][A-Z0-9-]{5,23}|ORD\d{6,20})(?![A-Za-z0-9_]|[-_]?\{)/g,
-    (full) => {
-      if (ORDER_TEMPLATE_EXAMPLE_RE.test(full)) return full;
-      const digitCount = (full.match(/\d/g) ?? []).length;
-      const minDigits = /^(?:INV|SO|PO)[-#]/.test(full) ? 6 : 4;
-      if (digitCount < minDigits) return full;
-      mark('order_id');
-      return '<ORDER_ID>';
-    },
-  );
+    // 4. Labeled bank / payment card numbers
+    if (PII_LABELED_BANK_CARD_HINT_RE.test(output)) {
+      output = output.replace(
+        PII_LABELED_BANK_CARD_RE,
+        (_full, prefix: string, _value: string, suffix: string) => {
+          mark('bank_card');
+          return `${prefix}<BANK_CARD>${suffix}`;
+        },
+      );
+    }
 
-  output = output.replace(
-    /((?:订单编号|订单号|交易单号|商户单号|运单号|物流单号|工单号|order\s*(?:id|no\.?|number)|order_id|orderId)\s*(?:[:：=#]|为)\s*['"]?|order\s*#\s*)([A-Za-z0-9][A-Za-z0-9_-]{3,31})(['"]?)/gi,
-    (full, prefix: string, value: string, suffix: string) => {
-      if (
-        isPlaceholderSecretValue(value) ||
-        ORDER_TEMPLATE_EXAMPLE_RE.test(value) ||
-        value.startsWith('<')
-      ) {
-        return full;
-      }
-      const digitCount = (value.match(/\d/g) ?? []).length;
-      if (digitCount < 3) return full;
-      mark('order_id');
-      return `${prefix}<ORDER_ID>${suffix}`;
-    },
-  );
+    // 5. Order IDs
+    if (PII_UNLABELED_ORDER_HINT_RE.test(output)) {
+      output = output.replace(PII_UNLABELED_ORDER_ID_RE, (full) => {
+        if (ORDER_TEMPLATE_EXAMPLE_RE.test(full)) return full;
+        const digitCount = (full.match(/\d/g) ?? []).length;
+        const minDigits = /^(?:INV|SO|PO)[-#]/.test(full) ? 6 : 4;
+        if (digitCount < minDigits) return full;
+        mark('order_id');
+        return '<ORDER_ID>';
+      });
+    }
 
-  output = output.replace(
-    /((?:订单编号|订单号|交易单号|商户单号|运单号|工单号)\s+)([A-Z]{0,6}[-_]?\d[A-Z0-9_-]{4,31})(?![A-Za-z0-9_-])/gi,
-    (full, prefix: string, value: string) => {
-      if (ORDER_TEMPLATE_EXAMPLE_RE.test(value)) return full;
-      const digitCount = (value.match(/\d/g) ?? []).length;
-      if (digitCount < 5) return full;
-      mark('order_id');
-      return `${prefix}<ORDER_ID>`;
-    },
-  );
+    if (PII_LABELED_ORDER_HINT_RE.test(output)) {
+      output = output.replace(
+        PII_LABELED_ORDER_ID_RE,
+        (full, prefix: string, value: string, suffix: string) => {
+          if (
+            isPlaceholderSecretValue(value) ||
+            ORDER_TEMPLATE_EXAMPLE_RE.test(value) ||
+            value.startsWith('<')
+          ) {
+            return full;
+          }
+          const digitCount = (value.match(/\d/g) ?? []).length;
+          if (digitCount < 3) return full;
+          mark('order_id');
+          return `${prefix}<ORDER_ID>${suffix}`;
+        },
+      );
 
-  // 6. Unlabeled bank / payment card numbers (13-19 digits, major IIN + Luhn)
-  output = output.replace(/(?<![A-Za-z0-9])\d(?:[ -]?\d){12,18}(?![A-Za-z0-9])/g, (raw) => {
-    const digits = raw.replace(/[ -]/g, '');
-    if (digits.length < 13 || digits.length > 19) return raw;
-    if (!CARD_IIN_PREFIX_RE.test(digits)) return raw;
-    if (!passesLuhn(digits)) return raw;
-    mark('bank_card');
-    return '<BANK_CARD>';
-  });
+      output = output.replace(
+        PII_LABELED_CN_SPACE_ORDER_ID_RE,
+        (full, prefix: string, value: string) => {
+          if (ORDER_TEMPLATE_EXAMPLE_RE.test(value)) return full;
+          const digitCount = (value.match(/\d/g) ?? []).length;
+          if (digitCount < 5) return full;
+          mark('order_id');
+          return `${prefix}<ORDER_ID>`;
+        },
+      );
+    }
 
-  // 7. Personal / customer emails (preserve SSH remotes, git@<host>, allowedEmailDomains, and corporate role addresses on non-consumer domains)
-  output = output.replace(
-    /(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![A-Za-z0-9._%+-])/g,
-    (full, local: string, domain: string, offset: number, source: string) => {
-      if (isSshRemoteAddress(local, source, offset, full.length)) {
-        return full;
-      }
-      const lowerLocal = local.toLowerCase();
-      const baseLocal = lowerLocal.split('+')[0] ?? lowerLocal;
-      const lowerDomain = domain.toLowerCase();
-      if (matchesAllowedDomain(lowerDomain, allowedDomains)) return full;
-      if (
-        CORPORATE_ROLE_EMAIL_PREFIXES.has(baseLocal) &&
-        !CONSUMER_EMAIL_DOMAINS.has(lowerDomain)
-      ) {
-        return full;
-      }
-      if (
-        EXAMPLE_EMAIL_DOMAINS.has(lowerDomain) &&
-        EXAMPLE_EMAIL_LOCAL_RE.test(baseLocal)
-      ) {
-        return full;
-      }
-      mark('customer_email');
-      return '<CUSTOMER_EMAIL>';
-    },
-  );
+    // 6. Unlabeled bank / payment card numbers (13-19 digits, major IIN + Luhn)
+    if (PII_UNLABELED_CARD_HINT_RE.test(output)) {
+      output = output.replace(PII_UNLABELED_BANK_CARD_RE, (raw) => {
+        const digits = raw.replace(/[ -]/g, '');
+        if (digits.length < 13 || digits.length > 19) return raw;
+        if (!CARD_IIN_PREFIX_RE.test(digits)) return raw;
+        if (!passesLuhn(digits)) return raw;
+        mark('bank_card');
+        return '<BANK_CARD>';
+      });
+    }
+  }
 
-  // 8. E.164 international phone numbers (+<country>... with 8-15 total digits; skips unified diff IPv4 & ISO dates)
-  output = output.replace(
-    /(?<![A-Za-z0-9_+/])(?:\+[1-9]\d{0,2}(?:[ -]?\(\d{1,4}\))?(?:[ .-]\d{1,12}){1,5}|\+[1-9]\d{7,14})(?![A-Za-z0-9_])/g,
-    (full) => {
-      if (DIFF_IPV4_RE.test(full)) return full;
-      if (E164_ISO_DATE_RE.test(full)) return full;
-      const digits = full.replace(/\D/g, '');
-      if (digits.length < 8 || digits.length > 15) return full;
-      if (/^\+\d0{6,}$/.test(full)) return full;
-      mark('phone');
-      return '<PHONE>';
-    },
-  );
+  // 7. Personal / customer emails
+  if (output.includes('@')) {
+    output = output.replace(
+      PII_EMAIL_RE,
+      (full, local: string, domain: string, offset: number, source: string) => {
+        if (isSshRemoteAddress(local, source, offset, full.length)) {
+          return full;
+        }
+        const lowerLocal = local.toLowerCase();
+        const baseLocal = lowerLocal.split('+')[0] ?? lowerLocal;
+        const lowerDomain = domain.toLowerCase();
+        if (matchesAllowedDomain(lowerDomain, allowedDomains)) return full;
+        if (
+          CORPORATE_ROLE_EMAIL_PREFIXES.has(baseLocal) &&
+          !CONSUMER_EMAIL_DOMAINS.has(lowerDomain)
+        ) {
+          return full;
+        }
+        if (
+          EXAMPLE_EMAIL_DOMAINS.has(lowerDomain) &&
+          EXAMPLE_EMAIL_LOCAL_RE.test(baseLocal)
+        ) {
+          return full;
+        }
+        mark('customer_email');
+        return '<CUSTOMER_EMAIL>';
+      },
+    );
+  }
 
-  // 9. Unlabeled CN 11-digit mobile numbers (optional +86 / 86 prefix, optional spaces/hyphens)
-  output = output.replace(
-    /(?<![\dA-Za-z_])(?:\+?86[-\s]?)?1[3-9]\d(?:[\s-]?\d{4}){2}(?![\dA-Za-z_@])/g,
-    () => {
-      mark('phone');
-      return '<PHONE>';
-    },
-  );
+  if (hasDigits) {
+    // 8. E.164 international phone numbers
+    if (output.includes('+')) {
+      output = output.replace(PII_E164_PHONE_RE, (full) => {
+        if (DIFF_IPV4_RE.test(full)) return full;
+        if (E164_ISO_DATE_RE.test(full)) return full;
+        const digits = full.replace(/\D/g, '');
+        if (digits.length < 8 || digits.length > 15) return full;
+        if (/^\+\d0{6,}$/.test(full)) return full;
+        mark('phone');
+        return '<PHONE>';
+      });
+    }
 
-  // 10. Labeled phone numbers
-  output = output.replace(
-    /((?:手机号?|联系电话|客户电话|电话|customer\s*phone|personal\s*phone|phone(?:\s*(?:no\.?|number))?|tel|mobile)\s*[:：=]\s*['"]?)([+\d][\d\s()-]{6,20}\d)(['"]?)/gi,
-    (full, prefix: string, value: string, suffix: string) => {
-      const digitCount = (value.match(/\d/g) ?? []).length;
-      if (digitCount < 7 || isPlaceholderSecretValue(value)) return full;
-      mark('phone');
-      return `${prefix}<PHONE>${suffix}`;
-    },
-  );
+    // 9. Unlabeled CN 11-digit mobile numbers
+    if (PII_CN_MOBILE_HINT_RE.test(output)) {
+      output = output.replace(PII_CN_MOBILE_RE, () => {
+        mark('phone');
+        return '<PHONE>';
+      });
+    }
+
+    // 10. Labeled phone numbers
+    if (PII_LABELED_PHONE_HINT_RE.test(output)) {
+      output = output.replace(
+        PII_LABELED_PHONE_RE,
+        (full, prefix: string, value: string, suffix: string) => {
+          const digitCount = (value.match(/\d/g) ?? []).length;
+          if (digitCount < 7 || isPlaceholderSecretValue(value)) return full;
+          mark('phone');
+          return `${prefix}<PHONE>${suffix}`;
+        },
+      );
+    }
+  }
 
   return {
     blocked: false,
@@ -887,76 +1085,104 @@ export function sanitizeKnowledgeText(
   };
 }
 
-const HIGH_RISK_SKILL_PATTERNS: ReadonlyArray<{ code: string; pattern: RegExp }> = [
+interface HighRiskSkillRule {
+  code: string;
+  patterns: ReadonlyArray<RegExp>;
+}
+
+const HIGH_RISK_SKILL_RULES: ReadonlyArray<HighRiskSkillRule> = [
   {
     code: 'destructive_rm_rf',
-    pattern:
-      /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force|--force\s+--recursive|-r\s+-f|-f\s+-r)\b/gi,
+    patterns: [
+      /(?:^|[\s;&|`(])(?:(?:\/[^\s;&|`()]{1,120}\/)?rm|command\s+rm)\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|(?:--recursive|-r)\s+(?:--force|-f)|(?:--force|-f)\s+(?:--recursive|-r)|-[a-zA-Z]*r[a-zA-Z]*\s+--force|--force\s+-[a-zA-Z]*r[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*\s+--recursive|--recursive\s+-[a-zA-Z]*f[a-zA-Z]*)\b/gi,
+      /\b(?:Remove-Item|ri|del|rm)\s+[^\n;|&]{0,120}-Recurse\b[^\n;|&]{0,80}-Force\b|\b(?:Remove-Item|ri|del|rm)\s+[^\n;|&]{0,120}-Force\b[^\n;|&]{0,80}-Recurse\b|\b(?:rmdir|rd)\s+\/[sq]\s+\/[sq]\b/gi,
+    ],
   },
   {
     code: 'privileged_sudo',
-    pattern: /(?:^|[\s;&|`(])sudo\s+/g,
+    patterns: [
+      /(?:^|[\s;&|`(])(?:(?:\/[^\s;&|`()]{1,120}\/)?(?:sudo|doas|pkexec)\s+|su\s+(?:-[a-zA-Z]{1,6}\s+)?-c\s+)/g,
+    ],
   },
   {
     code: 'remote_pipe_shell',
-    pattern: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:env\s+)?(?:ba|z|da|a)?sh\b/gi,
+    patterns: [
+      // Pipe (up to 3 stages) from remote fetcher to any shell, interpreter (python/node/perl/ruby/php/pwsh), xargs, eval, or source
+      /\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod|fetch(?=\s+(?:-[a-zA-Z]+\s+)*https?:\/\/)|http(?=\s+(?:GET|POST|https?:\/\/)))\b[^\n|]{0,300}(?:\|[^\n|]{0,120}){0,2}\|\s*(?:(?:\/[^\s;|&`()]{1,120}\/)?(?:env\s+(?:-[a-zA-Z0-9=]{1,32}\s+){0,4})?(?:(?:ba|z|da|a|k|fi|tc|c)?sh|python\d*(?:\.\d+)?|node(?:js)?|perl|ruby|php|pwsh|powershell|iex|Invoke-Expression|eval|source)\b|(?:\/[^\s;|&`()]{1,120}\/)?xargs\s+(?:[^\n|]{0,80}\s+)?(?:(?:\/[^\s;|&`()]{1,120}\/)?(?:ba|z|da|a|k)?sh|python\d*|node|perl|ruby)\b|\.\s)/gi,
+      // Process substitution `<(curl ...)` / `<(wget ...)`
+      /(?:(?:\/[^\s;|&`()]{1,120}\/)?(?:ba|z|da|a|k|fi)?sh|source|\.|python\d*(?:\.\d+)?|node(?:js)?|perl|ruby|php)\s+(?:-[a-zA-Z]{1,8}\s+){0,3}<\(\s*(?:curl|wget)\b/gi,
+      // Command-substitution eval / `sh -c "$(curl ...)"`
+      /(?:\beval\s+|(?:\/[^\s;|&`()]{1,120}\/)?(?:ba|z|da|a|k)?sh\s+-[a-zA-Z]*c\s+)["'`]?\s*(?:\$\(|`)\s*(?:curl|wget)\b/gi,
+      // PowerShell IEX / DownloadString remote execution
+      /\b(?:iex|Invoke-Expression)\b[^\n;|&]{0,120}\b(?:DownloadString|DownloadData|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b/gi,
+    ],
+  },
+  {
+    code: 'encoded_payload_exec',
+    patterns: [
+      /\bbase64\s+(?:-[a-zA-Z]*[dD]|--decode)\b[^\n|]{0,160}\|\s*(?:(?:\/[^\s;|&`()]{1,120}\/)?(?:env\s+)?(?:(?:ba|z|da|a|k)?sh|python\d*(?:\.\d+)?|node(?:js)?|perl|ruby|php|eval)\b)/gi,
+      /\beval\s+["']?\$\([^\n)]{0,200}\bbase64\s+(?:-[a-zA-Z]*[dD]|--decode)\b/gi,
+    ],
+  },
+  {
+    code: 'remote_interpreter_exec',
+    patterns: [
+      /\bpython\d*(?:\.\d+)?\s+-[a-zA-Z]*c\s+[^\n]{0,300}\b(?:urllib|requests|http\.client|urlopen)\b[^\n]{0,200}\b(?:exec|eval|subprocess|os\.system)\b/gi,
+      /\bnode(?:js)?\s+-[a-zA-Z]*e\s+[^\n]{0,300}\b(?:fetch|https?\.get|https?\.request)\b[^\n]{0,200}\b(?:eval|Function|child_process|execSync|spawn)\b/gi,
+      /\b(?:perl|ruby)\s+-[a-zA-Z]*e\s+[^\n]{0,300}\b(?:LWP|HTTP|open-uri|Net::HTTP)\b[^\n]{0,200}\b(?:eval|system|exec)\b/gi,
+    ],
   },
   {
     code: 'world_writable_chmod',
-    pattern: /\bchmod\s+(?:-R\s+)?0?777\b/gi,
+    patterns: [
+      /\bchmod\s+(?:-[a-zA-Z]{1,8}\s+|--recursive\s+){0,3}(?:0?777|a\+rwx|ugo\+rwx)\b/gi,
+    ],
   },
   {
     code: 'raw_disk_write',
-    pattern: /\bdd\s+[^\n]*\bof=\/dev\//gi,
+    patterns: [
+      /\bdd\s+[^\n;|&]{0,200}\bof=\/dev\/|>\s*\/dev\/(?:sd[a-z]|nvme\d|disk\d|hd[a-z]|vd[a-z]|xvd[a-z])/gi,
+    ],
   },
   {
     code: 'filesystem_format',
-    pattern: /\bmkfs(?:\.[a-z0-9]+)?\s+/gi,
+    patterns: [
+      /\b(?:mkfs(?:\.[a-z0-9]+)?|wipefs)\s+/gi,
+    ],
   },
 ];
 
 /**
  * L2 static high-risk check for Skills.
- * Only flags genuinely destructive shell commands (never defensive prohibition docs,
- * anti-pattern code examples, tables, or links).
+ * Normalizes Unicode (NFKC), strips all invisible/bidi control chars, unwraps line
+ * continuations and multiline pipes, and flags high-risk shell/interpreter/eval patterns
+ * without bypassable defensive-framing or unclosed-fence exemptions.
  * Flagged skills are routed to `draft` for admin review rather than auto-published.
  */
 export function detectHighRiskSkillContent(
   content: string,
-  options?: KnowledgeScanOptions,
+  _options?: KnowledgeScanOptions,
 ): string[] {
   if (!content) return [];
-  const mode: KnowledgeScanMode = options?.mode ?? 'markdown';
-  const allowMarkdownDefensiveContext = mode === 'markdown';
-  const lines = content.split(/\r?\n/);
-  const defensiveCodeLines = allowMarkdownDefensiveContext
-    ? computeDefensiveCodeBlockLines(lines)
-    : [];
+
+  const normalized = normalizeForSecurityScan(content);
+  const unwrapped = unwrapContinuationsForShellScan(normalized);
+  const scanTargets = unwrapped === normalized ? [normalized] : [normalized, unwrapped];
   const reasons: string[] = [];
 
-  for (const rule of HIGH_RISK_SKILL_PATTERNS) {
-    let matchedNonDefensive = false;
-    for (let lineIdx = 0; lineIdx < lines.length && !matchedNonDefensive; lineIdx += 1) {
-      const lineText = lines[lineIdx]!;
-      rule.pattern.lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = rule.pattern.exec(lineText)) !== null) {
-        if (
-          !allowMarkdownDefensiveContext ||
-          !isDefensiveDiscussionContext(
-            lines,
-            lineIdx,
-            match.index,
-            match.index + match[0].length,
-            defensiveCodeLines,
-          )
-        ) {
-          matchedNonDefensive = true;
+  for (const rule of HIGH_RISK_SKILL_RULES) {
+    let matched = false;
+    for (const target of scanTargets) {
+      if (matched) break;
+      for (const pattern of rule.patterns) {
+        pattern.lastIndex = 0;
+        if (pattern.test(target)) {
+          matched = true;
           break;
         }
       }
     }
-    if (matchedNonDefensive) {
+    if (matched) {
       reasons.push(rule.code);
     }
   }

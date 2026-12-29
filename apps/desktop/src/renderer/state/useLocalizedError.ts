@@ -84,6 +84,10 @@ export function subscribeWorkSession(listener: SessionListener) {
 let sequence = 0
 const readOrder = new WeakMap<LocalSession, number>()
 
+export function stampWorkSession(session: LocalSession) {
+  readOrder.set(session, ++sequence)
+}
+
 export function readWorkSession(id: string) {
   const order = ++sequence
   const read = window.iipark.sessions.get(id)

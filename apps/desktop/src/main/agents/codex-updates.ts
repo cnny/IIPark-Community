@@ -6,7 +6,7 @@ import path from 'node:path'
 import { aborted, promisify } from 'node:util'
 import { childEnvironment, cliAccountEnv } from './agent-environment.js'
 import type { AppSettings, CodexUpdateInfo, CodexUpdateState } from '../../shared/types.js'
-import { parseVersionString, type ProviderManager } from './providers.js'
+import { codexBundleDirectories, parseVersionString, type ProviderManager } from './providers.js'
 
 const run = promisify(execFile)
 const stableVersion = /^\d+\.\d+\.\d+$/
@@ -39,11 +39,8 @@ async function versionOf(binaryPath: string, env: NodeJS.ProcessEnv): Promise<st
 // A bundled CLI belongs to its desktop app. Offer it as a path, never as an npm target.
 async function bundledBinaries(env: NodeJS.ProcessEnv) {
   if (process.platform !== 'darwin') return []
-  const paths = ['/Applications', path.join(os.homedir(), 'Applications')].flatMap((dir) => [
-    path.join(dir, 'ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'),
-    path.join(dir, 'Codex.app/Contents/Resources/codex')
-  ])
-  const results = await Promise.all(paths.map(async (binaryPath) => {
+  const results = await Promise.all(codexBundleDirectories(os.homedir()).map(async dir => {
+    const binaryPath = path.join(dir, 'codex')
     const version = await versionOf(binaryPath, env)
     return version ? { binaryPath, version } : null
   }))
@@ -112,6 +109,7 @@ async function inspect(binaryPath: string | null, customPath: boolean, env: Node
   try {
     const { stdout } = await run('npm', [
       'view', '@openai/codex@latest', 'version', '--json',
+      '--registry=https://registry.npmjs.org/',
       '--prefer-online', '--fetch-retries=0', '--fetch-timeout=12000'
     ], { ...executionOptions(binaryPath, env), timeout: 15000 })
     const latest: unknown = JSON.parse(stdout)
@@ -128,6 +126,7 @@ async function updateCodex(binaryPath: string, prefix: string, expectedVersion: 
   try {
     await run('npm', [
       'install', '--global', '--prefix', prefix, `@openai/codex@${expectedVersion}`,
+      '--registry=https://registry.npmjs.org/',
       '--ignore-scripts', '--no-audit', '--no-fund', '--include=optional', '--fetch-retries=0'
     ], { ...executionOptions(binaryPath, env), timeout: 120_000 })
   } catch {

@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { lstat, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   generateShortMemoryId,
@@ -7,16 +7,30 @@ import {
   MEMORY_SUMMARIES_MAX_LIMIT,
   normalizeMemorySummary,
   PERSONAL_MEMORY_ID_PREFIX,
+  redactSecretsInText,
   type MemoryNetworkTagEntry,
   type MemorySummaryItem
 } from '@iipark/protocol'
+import { directoryExists, privateFile, unsafeAccount } from '../agents/orca-accounts/private-path.js'
+import { readSafeJsonWithPresence, readSafeText, writeAtomicFile } from '../company/store-base.js'
+import { uiError } from '../ui-error.js'
+
+export class PersonalStoreReadError extends Error {}
 
 function allocateShortPersonalId(existingIds: ReadonlySet<string>): string {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
     const candidate = generateShortMemoryId(PERSONAL_MEMORY_ID_PREFIX)
     if (!existingIds.has(candidate)) return candidate
   }
-  return generateShortMemoryId(PERSONAL_MEMORY_ID_PREFIX)
+  let fallback = `${PERSONAL_MEMORY_ID_PREFIX}${randomUUID().replace(/-/g, '').slice(0, 12)}`
+  while (existingIds.has(fallback)) {
+    fallback = `${PERSONAL_MEMORY_ID_PREFIX}${randomUUID().replace(/-/g, '').slice(0, 12)}`
+  }
+  return fallback
+}
+
+function escapeXmlContent(value: string): string {
+  return value.replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 export interface PersonalTagNetwork {
@@ -183,21 +197,13 @@ function formatSkillMarkdown(slug: string, name: string, description: string, ra
   return `---\nname: ${yamlScalar(safeName)}\ndescription: ${yamlScalar(safeDesc)}\n---\n\n${body}\n`
 }
 
-async function atomicWriteFile(filePath: string, data: string): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`
-  await writeFile(tmp, data, { encoding: 'utf8', mode: 0o600 })
-  try {
-    await rename(tmp, filePath)
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => undefined)
-    throw err
-  }
+async function atomicWriteFile(filePath: string, data: string, rootDir?: string): Promise<void> {
+  await writeAtomicFile(filePath, data, rootDir ? { rootDir } : undefined)
 }
 
 async function exists(targetPath: string): Promise<boolean> {
   try {
-    await stat(targetPath)
+    await lstat(targetPath)
     return true
   } catch {
     return false
@@ -243,59 +249,67 @@ export class PersonalKnowledgeStore {
   }
 
   private async readMemoriesUnlocked(): Promise<PersonalMemoryItem[]> {
+    let res
     try {
-      const raw = await readFile(this.memoriesFilePath, 'utf8')
-      const parsed = JSON.parse(raw) as unknown
-      if (!Array.isArray(parsed)) return []
-      const out: PersonalMemoryItem[] = []
-      for (const item of parsed) {
-        if (!item || typeof item !== 'object') continue
-        const rec = item as Record<string, unknown>
-        if (typeof rec.id !== 'string' || typeof rec.title !== 'string' || typeof rec.content !== 'string') {
-          continue
-        }
-        const now = new Date().toISOString()
-        out.push({
-          id: rec.id,
-          title: rec.title,
-          summary: normalizeMemorySummary(typeof rec.summary === 'string' ? rec.summary : undefined, rec.title),
-          content: rec.content,
-          tags: normalizeTags(rec.tags as string[] | undefined),
-          version: typeof rec.version === 'number' && Number.isFinite(rec.version) && rec.version >= 1 ? Math.floor(rec.version) : 1,
-          createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : now,
-          updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : now
-        })
-      }
-      return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
-    } catch {
-      return []
+      res = await readSafeJsonWithPresence<unknown>(this.memoriesFilePath, { rootDir: this.rootDir })
+    } catch (cause) {
+      throw new PersonalStoreReadError(`Failed to read personal memories (${this.memoriesFilePath})`, { cause })
     }
+    if (!res.exists) return []
+    const parsed = res.value
+    if (!Array.isArray(parsed)) {
+      throw new PersonalStoreReadError(`Corrupted personal memories file (${this.memoriesFilePath}): expected JSON array.`)
+    }
+    const out: PersonalMemoryItem[] = []
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const rec = item as Record<string, unknown>
+      if (typeof rec.id !== 'string' || typeof rec.title !== 'string' || typeof rec.content !== 'string') {
+        continue
+      }
+      const now = new Date().toISOString()
+      out.push({
+        id: rec.id,
+        title: rec.title,
+        summary: normalizeMemorySummary(typeof rec.summary === 'string' ? rec.summary : undefined, rec.title),
+        content: rec.content,
+        tags: normalizeTags(rec.tags as string[] | undefined),
+        version: typeof rec.version === 'number' && Number.isFinite(rec.version) && rec.version >= 1 ? Math.floor(rec.version) : 1,
+        createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : now,
+        updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : now
+      })
+    }
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
   }
 
   private async writeMemoriesUnlocked(items: PersonalMemoryItem[]): Promise<void> {
-    await atomicWriteFile(this.memoriesFilePath, `${JSON.stringify(items, null, 2)}\n`)
+    await atomicWriteFile(this.memoriesFilePath, `${JSON.stringify(items, null, 2)}\n`, this.rootDir)
   }
 
   private async readRevisionsUnlocked(): Promise<PersonalRevisionsFile> {
+    let res
     try {
-      const raw = await readFile(this.revisionsFilePath, 'utf8')
-      const parsed = JSON.parse(raw) as Partial<PersonalRevisionsFile>
-      return {
-        memories: parsed.memories && typeof parsed.memories === 'object' ? parsed.memories : {},
-        skills: parsed.skills && typeof parsed.skills === 'object' ? parsed.skills : {}
-      }
-    } catch {
-      return { memories: {}, skills: {} }
+      res = await readSafeJsonWithPresence<unknown>(this.revisionsFilePath, { rootDir: this.rootDir })
+    } catch (cause) {
+      throw new PersonalStoreReadError(`Failed to read personal revisions (${this.revisionsFilePath})`, { cause })
+    }
+    if (!res.exists) return { memories: {}, skills: {} }
+    if (!res.value || typeof res.value !== 'object' || Array.isArray(res.value)) {
+      throw new PersonalStoreReadError(`Corrupted personal revisions file (${this.revisionsFilePath}): expected JSON object.`)
+    }
+    const parsed = res.value as Partial<PersonalRevisionsFile>
+    return {
+      memories: parsed.memories && typeof parsed.memories === 'object' && !Array.isArray(parsed.memories) ? parsed.memories : {},
+      skills: parsed.skills && typeof parsed.skills === 'object' && !Array.isArray(parsed.skills) ? parsed.skills : {}
     }
   }
 
   private async writeRevisionsUnlocked(data: PersonalRevisionsFile): Promise<void> {
-    await atomicWriteFile(this.revisionsFilePath, `${JSON.stringify(data, null, 2)}\n`)
+    await atomicWriteFile(this.revisionsFilePath, `${JSON.stringify(data, null, 2)}\n`, this.rootDir)
   }
 
   public async listMemories(query?: string): Promise<PersonalMemoryItem[]> {
-    await this.writeChain
-    const items = await this.readMemoriesUnlocked()
+    const items = await this.enqueue(() => this.readMemoriesUnlocked())
     const q = query?.trim().toLowerCase()
     if (!q) return items
     return items.filter(
@@ -308,8 +322,7 @@ export class PersonalKnowledgeStore {
   }
 
   public async getMemory(id: string): Promise<PersonalMemoryItem | null> {
-    await this.writeChain
-    const items = await this.readMemoriesUnlocked()
+    const items = await this.enqueue(() => this.readMemoriesUnlocked())
     return items.find((item) => item.id === id) ?? null
   }
 
@@ -435,9 +448,13 @@ export class PersonalKnowledgeStore {
     return this.enqueue(async () => {
       const items = await this.readMemoriesUnlocked()
       const existingIds = new Set(items.map((x) => x.id))
+      const requestedId = input.id?.trim()
+      if (requestedId && existingIds.has(requestedId)) {
+        throw new Error(`Personal memory ID already exists: ${requestedId}`)
+      }
       const now = new Date().toISOString()
       const created: PersonalMemoryItem = {
-        id: input.id?.trim() || allocateShortPersonalId(existingIds),
+        id: requestedId || allocateShortPersonalId(existingIds),
         title,
         summary: normalizeMemorySummary(input.summary, title),
         content,
@@ -446,7 +463,7 @@ export class PersonalKnowledgeStore {
         createdAt: input.createdAt || now,
         updatedAt: input.updatedAt || now
       }
-      const next = [created, ...items.filter((x) => x.id !== created.id)]
+      const next = [created, ...items]
       await this.writeMemoriesUnlocked(next)
       return created
     })
@@ -510,13 +527,24 @@ export class PersonalKnowledgeStore {
       if (idx === -1) return null
       const prev = items[idx]!
       const revs = await this.readRevisionsUnlocked()
-      const history = Array.isArray(revs.memories[id]) ? revs.memories[id]! : []
+      const history = Array.isArray(revs.memories[id]) ? [...revs.memories[id]!] : []
       if (history.length === 0) return null
       const match =
         typeof targetVersion === 'number' && Number.isFinite(targetVersion)
           ? [...history].reverse().find((r) => r.version === targetVersion) ?? history.at(-1)!
           : history.at(-1)!
       const prevVersion = typeof prev.version === 'number' && prev.version >= 1 ? prev.version : 1
+      history.push({
+        version: prevVersion,
+        title: prev.title,
+        summary: prev.summary,
+        content: prev.content,
+        tags: [...prev.tags],
+        savedAt: prev.updatedAt
+      })
+      revs.memories[id] = history.slice(-MAX_LOCAL_REVISIONS)
+      await this.writeRevisionsUnlocked(revs)
+
       const restored: PersonalMemoryItem = {
         ...prev,
         title: match.title,
@@ -564,8 +592,8 @@ export class PersonalKnowledgeStore {
     const lines: string[] = [note]
     let used = note.length
     for (const item of items) {
-      const cleanTitle = item.title.replace(/\s+/g, ' ').trim()
-      const cleanContent = item.content.replace(/\s+/g, ' ').trim()
+      const cleanTitle = escapeXmlContent(redactSecretsInText(item.title.replace(/\s+/g, ' ').trim()))
+      const cleanContent = escapeXmlContent(redactSecretsInText(item.content.replace(/\s+/g, ' ').trim()))
       let line = `- ${cleanTitle}: ${cleanContent}`
       if (line.length > 140) line = `${line.slice(0, 137)}...`
       const needed = 1 + line.length
@@ -580,27 +608,34 @@ export class PersonalKnowledgeStore {
       used += needed
     }
     if (lines.length <= 1) return null
-    const result = `${header}${lines.join('\n')}${footer}`
-    return result.length <= maxChars ? result : `${result.slice(0, maxChars - footer.length)}${footer}`
+    const safeBody = escapeXmlContent(redactSecretsInText(lines.join('\n')))
+    const maxBodyLen = Math.max(0, maxChars - header.length - footer.length)
+    const clippedBody = safeBody.length <= maxBodyLen ? safeBody : safeBody.slice(0, maxBodyLen)
+    return `${header}${clippedBody}${footer}`
   }
 
   // ─── Personal Skills (100% local + mirror WITHOUT .iipark-managed.json) ───
 
   public async listSkills(): Promise<PersonalSkillItem[]> {
-    await this.writeChain
-    return this.readSkillsUnlocked()
+    return this.enqueue(() => this.readSkillsUnlocked())
   }
 
   private async readSkillsUnlocked(): Promise<PersonalSkillItem[]> {
+    if (!directoryExists(this.skillsRootDir, false)) return []
     const dirs = await readdir(this.skillsRootDir, { withFileTypes: true }).catch(() => [])
     const revs = await this.readRevisionsUnlocked()
     const out: PersonalSkillItem[] = []
     for (const entry of dirs) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+      if (entry.isSymbolicLink() || !entry.isDirectory() || entry.name.startsWith('.')) continue
       if (!SAFE_SLUG_RE.test(entry.name)) continue
-      const skillFile = path.join(this.skillsRootDir, entry.name, SKILL_FILENAME)
+      const skillDir = path.join(this.skillsRootDir, entry.name)
+      const skillFile = path.join(skillDir, SKILL_FILENAME)
       try {
-        const [raw, st] = await Promise.all([readFile(skillFile, 'utf8'), stat(skillFile)])
+        const dirInfo = await lstat(skillDir)
+        if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) continue
+        const raw = await readSafeText(skillFile, { rootDir: this.skillsRootDir })
+        if (raw === null) continue
+        const st = await lstat(skillFile)
         const parsed = parseSkillMarkdown(entry.name, raw)
         const history = Array.isArray(revs.skills[entry.name]) ? revs.skills[entry.name]! : []
         const version = history.length > 0 ? history.at(-1)!.version + 1 : 1
@@ -614,7 +649,7 @@ export class PersonalKnowledgeStore {
           updatedAt: st.mtime.toISOString()
         })
       } catch {
-        // skip unreadable skill dir
+        // skip unreadable or symlinked skill dir
       }
     }
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.slug.localeCompare(b.slug))
@@ -643,27 +678,23 @@ export class PersonalKnowledgeStore {
       const revs = await this.readRevisionsUnlocked()
       const existingHistory = Array.isArray(revs.skills[slug]) ? [...revs.skills[slug]!] : []
       let nextVersion = existingHistory.length + 1
-      if (await exists(skillPath)) {
-        try {
-          const prevRaw = await readFile(skillPath, 'utf8')
-          const prevParsed = parseSkillMarkdown(slug, prevRaw)
-          const prevVersion = existingHistory.length > 0 ? existingHistory.at(-1)!.version + 1 : 1
-          existingHistory.push({
-            version: prevVersion,
-            name: prevParsed.name,
-            description: prevParsed.description,
-            content: prevParsed.content,
-            savedAt: new Date().toISOString()
-          })
-          revs.skills[slug] = existingHistory.slice(-MAX_LOCAL_REVISIONS)
-          await this.writeRevisionsUnlocked(revs)
-          nextVersion = prevVersion + 1
-        } catch {
-          // best-effort revision snapshot
-        }
+      const prevRaw = await readSafeText(skillPath, { rootDir: this.skillsRootDir })
+      if (prevRaw !== null) {
+        const prevParsed = parseSkillMarkdown(slug, prevRaw)
+        const prevVersion = existingHistory.length > 0 ? existingHistory.at(-1)!.version + 1 : 1
+        existingHistory.push({
+          version: prevVersion,
+          name: prevParsed.name,
+          description: prevParsed.description,
+          content: prevParsed.content,
+          savedAt: new Date().toISOString()
+        })
+        revs.skills[slug] = existingHistory.slice(-MAX_LOCAL_REVISIONS)
+        await this.writeRevisionsUnlocked(revs)
+        nextVersion = prevVersion + 1
       }
-      await atomicWriteFile(skillPath, formatted)
-      const st = await stat(skillPath)
+      await atomicWriteFile(skillPath, formatted, this.skillsRootDir)
+      const st = await lstat(skillPath)
       const parsed = parseSkillMarkdown(slug, formatted)
       const item: PersonalSkillItem = {
         slug,
@@ -695,26 +726,22 @@ export class PersonalKnowledgeStore {
           : history.at(-1)!
       const skillPath = path.join(this.skillsRootDir, safe, SKILL_FILENAME)
       const currentVersion = history.at(-1)!.version + 1
-      if (await exists(skillPath)) {
-        try {
-          const curRaw = await readFile(skillPath, 'utf8')
-          const curParsed = parseSkillMarkdown(safe, curRaw)
-          history.push({
-            version: currentVersion,
-            name: curParsed.name,
-            description: curParsed.description,
-            content: curParsed.content,
-            savedAt: new Date().toISOString()
-          })
-          revs.skills[safe] = history.slice(-MAX_LOCAL_REVISIONS)
-          await this.writeRevisionsUnlocked(revs)
-        } catch {
-          // best-effort snapshot before rollback
-        }
+      const curRaw = await readSafeText(skillPath, { rootDir: this.skillsRootDir })
+      if (curRaw !== null) {
+        const curParsed = parseSkillMarkdown(safe, curRaw)
+        history.push({
+          version: currentVersion,
+          name: curParsed.name,
+          description: curParsed.description,
+          content: curParsed.content,
+          savedAt: new Date().toISOString()
+        })
+        revs.skills[safe] = history.slice(-MAX_LOCAL_REVISIONS)
+        await this.writeRevisionsUnlocked(revs)
       }
       const formatted = formatSkillMarkdown(safe, match.name, match.description, match.content)
-      await atomicWriteFile(skillPath, formatted)
-      const st = await stat(skillPath)
+      await atomicWriteFile(skillPath, formatted, this.skillsRootDir)
+      const st = await lstat(skillPath)
       const parsed = parseSkillMarkdown(safe, formatted)
       const nextVersion = history.at(-1)!.version + 1
       await this.mirrorSkillToTargetsUnlocked(safe, formatted, options?.forceFlushAgy === true)
@@ -733,8 +760,18 @@ export class PersonalKnowledgeStore {
   public async removeSkill(slug: string): Promise<boolean> {
     const safe = assertValidSlug(slug)
     return this.enqueue(async () => {
+      if (!directoryExists(this.skillsRootDir, false)) return false
       const skillDir = path.join(this.skillsRootDir, safe)
-      if (!(await exists(skillDir))) return false
+      let dirInfo
+      try {
+        dirInfo = await lstat(skillDir)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
+        throw err
+      }
+      if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+        throw uiError('accountOwnership', new Error(unsafeAccount))
+      }
       await rm(skillDir, { recursive: true, force: true })
       const revs = await this.readRevisionsUnlocked()
       if (safe in revs.skills) {
@@ -825,23 +862,46 @@ export class PersonalKnowledgeStore {
   }
 
   private async writeUnmanagedMirrorFile(skillDir: string, content: string): Promise<boolean> {
+    const absDir = path.resolve(skillDir)
+    const skillsParent = path.dirname(absDir)
+    // Verify parent chain and refuse to follow any symlinked skill directory.
+    if (directoryExists(skillsParent, false)) {
+      const existingDir = await lstat(absDir).catch((err) => {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw err
+      })
+      if (existingDir && (existingDir.isSymbolicLink() || !existingDir.isDirectory())) {
+        throw uiError('accountOwnership', new Error(unsafeAccount))
+      }
+    }
     // NEVER touch team-managed skill directories (which contain .iipark-managed.json)
-    if (await exists(path.join(skillDir, TEAM_MANAGED_MARKER))) {
+    if (await exists(path.join(absDir, TEAM_MANAGED_MARKER))) {
       return false
     }
-    const targetFile = path.join(skillDir, SKILL_FILENAME)
-    const prev = await readFile(targetFile, 'utf8').catch(() => null)
+    const targetFile = path.join(absDir, SKILL_FILENAME)
+    const prev = await readSafeText(targetFile, { rootDir: skillsParent })
     if (prev === content) return false
-    await atomicWriteFile(targetFile, content)
+    privateFile(targetFile)
+    await atomicWriteFile(targetFile, content, skillsParent)
     return true
   }
 
   private async removeUnmanagedMirrorDir(skillDir: string): Promise<boolean> {
-    if (!(await exists(skillDir))) return false
-    if (await exists(path.join(skillDir, TEAM_MANAGED_MARKER))) {
+    const absDir = path.resolve(skillDir)
+    const skillsParent = path.dirname(absDir)
+    if (!directoryExists(skillsParent, false)) return false
+    const dirInfo = await lstat(absDir).catch((err) => {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw err
+    })
+    if (!dirInfo) return false
+    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+      throw uiError('accountOwnership', new Error(unsafeAccount))
+    }
+    if (await exists(path.join(absDir, TEAM_MANAGED_MARKER))) {
       return false
     }
-    await rm(skillDir, { recursive: true, force: true })
+    await rm(absDir, { recursive: true, force: true })
     return true
   }
 
@@ -903,23 +963,29 @@ export class PersonalKnowledgeStore {
   // ─── One-time legacy server private memory migration ──────────────────────
 
   private async readMigrationStateUnlocked(): Promise<MigrationStateFile> {
+    let res
     try {
-      const raw = await readFile(this.migrationsFilePath, 'utf8')
-      const parsed = JSON.parse(raw) as Partial<MigrationStateFile> | null
-      return {
-        legacyServerPrivateMigrated:
-          parsed?.legacyServerPrivateMigrated && typeof parsed.legacyServerPrivateMigrated === 'object'
-            ? parsed.legacyServerPrivateMigrated
-            : {}
-      }
-    } catch {
-      return { legacyServerPrivateMigrated: {} }
+      res = await readSafeJsonWithPresence<unknown>(this.migrationsFilePath, { rootDir: this.rootDir })
+    } catch (cause) {
+      throw new PersonalStoreReadError(`Failed to read personal migration state (${this.migrationsFilePath})`, { cause })
+    }
+    if (!res.exists) return { legacyServerPrivateMigrated: {} }
+    if (!res.value || typeof res.value !== 'object' || Array.isArray(res.value)) {
+      throw new PersonalStoreReadError(`Corrupted personal migration state (${this.migrationsFilePath}): expected JSON object.`)
+    }
+    const parsed = res.value as Partial<MigrationStateFile>
+    return {
+      legacyServerPrivateMigrated:
+        parsed.legacyServerPrivateMigrated &&
+        typeof parsed.legacyServerPrivateMigrated === 'object' &&
+        !Array.isArray(parsed.legacyServerPrivateMigrated)
+          ? parsed.legacyServerPrivateMigrated
+          : {}
     }
   }
 
   public async isLegacyServerPrivateMigrated(accountKey: string): Promise<boolean> {
-    await this.writeChain
-    const state = await this.readMigrationStateUnlocked()
+    const state = await this.enqueue(() => this.readMigrationStateUnlocked())
     return Boolean(state.legacyServerPrivateMigrated[accountKey])
   }
 
@@ -930,7 +996,7 @@ export class PersonalKnowledgeStore {
         migratedAt: new Date().toISOString(),
         importedCount
       }
-      await atomicWriteFile(this.migrationsFilePath, `${JSON.stringify(state, null, 2)}\n`)
+      await atomicWriteFile(this.migrationsFilePath, `${JSON.stringify(state, null, 2)}\n`, this.rootDir)
     })
   }
 

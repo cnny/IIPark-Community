@@ -13,7 +13,23 @@ import type { AppSettings } from '../src/shared/types.js'
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'account-storage-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const isolatedHome = join(root, 'host-home')
+  mkdirSync(isolatedHome, { recursive: true, mode: 0o700 })
+  const prevHome = process.env.HOME
+  const prevUserProfile = process.env.USERPROFILE
+  const prevForceFile = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+  process.env.HOME = isolatedHome
+  process.env.USERPROFILE = isolatedHome
+  process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'
+  t.after(() => {
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = prevUserProfile
+    if (prevForceFile === undefined) delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+    else process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = prevForceFile
+    rmSync(root, { recursive: true, force: true })
+  })
   const app = join(root, 'app')
   const outside = join(root, 'outside')
   mkdirSync(outside)

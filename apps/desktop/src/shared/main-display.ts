@@ -391,6 +391,18 @@ export function displaySecretaryNotice(locale: Locale, msg: SecretaryNotice): st
   if (msg.role !== 'system' || msg.response || msg.attachments || msg.cardId || msg.questions ||
       !/^smsg-[0-9a-f]{8}-[0-9a-f]{3}(?:[0-9a-f]-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?$/.test(msg.id)) return text
   const label = (key: MainNotice, value?: string) => mainNoticeText(locale, key, value)
+  // New turn failures may start with confirmed delivery receipts. Only translate
+  // the final two lines when the saved reason matches the app's display marker.
+  if (typeof msg.reasonNotice === 'string' && text.includes('\n')) {
+    const reason = parse(msg.reasonNotice)
+    const lines = text.split('\n')
+    const detail = lines.pop()
+    const headline = lines.pop()!
+    const failed = /^(.+)暂时未能响应。$/.exec(headline) ?? /^(.+) could not finish replying\.$/.exec(headline)
+    if (failed && reason && reason.body === detail) {
+      return [...lines, label('secretaryReplyFailed', failed[1]), label(reason.key, reason.value)].join('\n')
+    }
+  }
   const key = secretaryLabels.get(text)
   if (key) return label(key)
   const limit = /^每场会议最多可邀请 (\d+) 人。$/.exec(text) ?? /^Meetings allow up to (\d+) participants\.$/.exec(text)

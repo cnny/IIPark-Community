@@ -119,7 +119,8 @@ export class ThreadResumeMissError extends Error {
   public readonly code = 'THREAD_RESUME_MISS' as const
   public readonly externalThreadId: string
 
-  constructor(externalThreadId: string, message?: string) {
+  // Adapters also use this error for failed resume RPCs where the thread may still exist.
+  constructor(externalThreadId: string, message?: string, readonly confirmedMissing = false) {
     super(message || `Failed to resume thread ${externalThreadId}`)
     this.name = 'ThreadResumeMissError'
     this.externalThreadId = externalThreadId
@@ -158,18 +159,28 @@ export interface AgentForkedTurnParams {
   timeoutMs?: number
 }
 
+export interface AgentTurnResult {
+  /** True when the provider performed context compaction during this turn. */
+  compacted?: boolean
+}
+
 export interface AgentForkedTurnResult {
   ok: boolean
   text: string
   forkedThreadId?: string | null
+  compacted?: boolean
   error?: string
 }
 
 export interface AgentSendTurnParams extends SessionOptions {
+  /** A one-shot title needs only the supplied exchange and naming instructions. */
+  namingOnly?: boolean
   /** Native Codex functions scoped to the current office turn. */
   officeTurnTools?: import('./office-turn-tools.js').OfficeTurnTool[]
   /** Attach this turn's tools to the bearer already installed in a matching live ACP session. */
   reuseOfficeTurnToken?: (token: string) => void
+  /** Complete tool schema bound to a persistent office ACP process. */
+  officeToolSignature?: string
   /** Local only. Stops dispatch if cancellation precedes native turn creation. */
   signal?: AbortSignal
   /** Use a separate restricted runtime for read-only office turns. */

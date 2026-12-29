@@ -6,7 +6,12 @@ import { test, type TestContext } from 'node:test'
 import { AGENT_KINDS } from '@iipark/protocol'
 import { LocalAgentEngine } from '../src/main/agents/engine.js'
 import type { AgentAdapter } from '../src/main/agents/types.js'
-import { SESSION_TITLE_SYSTEM_CONTEXT } from '../src/main/agents/session-title.js'
+import {
+  buildSessionTitlePrompt,
+  MAX_REPLY_CHARS,
+  MAX_REQUEST_CHARS,
+  SESSION_TITLE_SYSTEM_CONTEXT
+} from '../src/main/agents/session-title.js'
 import { collectChatRobots } from '../src/main/company/robot-trace.js'
 import { createCompanyService } from '../src/main/company/service.js'
 import { DEFAULT_APP_SETTINGS } from '../src/main/settings/store.js'
@@ -627,4 +632,32 @@ test('confirmCard retry and changing recruitment candidates name each secretary 
   assert.match(second.messages.at(-1)!.text, /小张/)
   assert.equal(second.title, first.title)
   assert.equal(o.f.titles.length, 2)
+})
+
+test('buildSessionTitlePrompt excerpt strictly stays <= maxChars and never splits UTF-16 surrogate pairs', () => {
+  const assertNoLoneSurrogates = (value: string) => {
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = value.charCodeAt(i + 1)
+        assert.ok(next >= 0xdc00 && next <= 0xdfff, `lone high surrogate at ${i}`)
+        i++
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        assert.fail(`lone low surrogate at ${i}`)
+      }
+    }
+  }
+
+  // Put astral characters (2 UTF-16 code units each) right across odd/even head and tail boundaries.
+  const astralRequest = 'A' + '🚀'.repeat(1_500) + 'Z'
+  const astralReply = '𠀀'.repeat(1_500) + 'B'
+  const prompt = buildSessionTitlePrompt(astralRequest, astralReply)
+  const payload = JSON.parse(prompt.split('\n')[1]!) as { request: string; reply: string }
+
+  assert.ok(payload.request.length <= MAX_REQUEST_CHARS)
+  assert.ok(payload.reply.length <= MAX_REPLY_CHARS)
+  assert.ok(payload.request.includes('\n…\n'))
+  assert.ok(payload.reply.includes('\n…\n'))
+  assertNoLoneSurrogates(payload.request)
+  assertNoLoneSurrogates(payload.reply)
 })

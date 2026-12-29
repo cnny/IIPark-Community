@@ -1,7 +1,7 @@
 import { renderFailure, secretaryTitle, type CommandFailure } from './peopleText.js'
 import { ipcError } from '../state/useLocalizedError.js'
 import { X, Undo2, BookOpen, ChevronRight, Info } from 'lucide-react'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { SECRETARY_ID, type SecretaryThreadSummary } from '../../shared/company.js'
 import { LinxiPortrait } from '../campus/pixels.js'
 import { useIIParkState, useIIParkStore } from '../state/store.js'
@@ -41,7 +41,7 @@ export function SecretaryReminders({ pending, reply, onOpen, onDismiss }: {
         aria-label={`${showReply ? tr('people.reply') : label} · ${title}`}
         disabled={!onOpen} onClick={() => onOpen?.(first.id, first.openCards > 0)}>
         <LinxiPortrait id="reply-portrait" avatar={secretary?.avatar} mood="plan" />
-        <span className="reply-byline"><strong>{secretary?.name ?? '林汐'}</strong>{label}</span>
+        <span className="reply-byline"><strong>{secretary?.name ?? tr('app.secretary')}</strong>{label}</span>
         <span className="reply-subject">{title}</span>
         {onOpen && <ChevronRight size={16} aria-hidden />}
       </button>
@@ -60,75 +60,91 @@ export function SecretaryReminders({ pending, reply, onOpen, onDismiss }: {
   )
 }
 
+export function reconcileSoulToastFocus(
+  focused: boolean,
+  container: Pick<Node, 'contains'> | null,
+  activeElement: Node | null | undefined
+): boolean {
+  if (!focused) return false
+  if (container && activeElement !== undefined) {
+    return container.contains(activeElement)
+  }
+  return focused
+}
+
+export function syncSoulToastPause(
+  store: Pick<ReturnType<typeof useIIParkStore>, 'pauseSoulToastTimer' | 'resumeSoulToastTimer'>,
+  state: { hovered: boolean; focused: boolean },
+  container: Pick<Node, 'contains'> | null,
+  activeElement: Node | null | undefined
+): boolean {
+  const stillFocused = reconcileSoulToastFocus(state.focused, container, activeElement)
+  if (state.hovered || stillFocused) store.pauseSoulToastTimer()
+  else store.resumeSoulToastTimer()
+  return stillFocused
+}
+
 export interface SoulToastProps {
   notice?: Exclude<ParkNotice, { kind: 'reply' }> | null
   onDismissNotice?: () => void
 }
 
 export function SoulToast({ notice, onDismissNotice }: SoulToastProps) {
-  const { t: tr, locale } = useLanguage()
+  const { t: tr, locale, intlLocale } = useLanguage()
   const store = useIIParkStore()
   const soulToast = useIIParkState((s) => s.soulToast)
+  const queuedCount = useIIParkState((s) => s.soulToastPendingCount)
   const roster = useIIParkState((s) => s.hud?.roster)
   const secretary = useIIParkState((s) => s.hud?.secretary)
-  const [undoing, setUndoing] = useState(false)
+  const [undoingId, setUndoingId] = useState<string | null>(null)
   const [undoError, setUndoError] = useState<{ id: string; text: CommandFailure } | null>(null)
+  const soulRef = useRef<HTMLDivElement | null>(null)
+  const hoveredRef = useRef(false)
+  const focusedRef = useRef(false)
+  const soulToastId = soulToast?.id ?? null
 
-  if (soulToast) {
-    const ownerName =
-      soulToast.botId === SECRETARY_ID
-        ? secretary?.name ?? '林汐'
-        : roster?.find((r) => r.botId === soulToast.botId)?.name ?? soulToast.botId
-    const fileLabel = soulToast.target === 'memory' ? 'MEMORY.md' : 'SOUL.md'
-    const text =
-      soulToast.entry?.text ??
-      (soulToast.op === 'remove' ? tr('people.removeOld') : tr('people.updated'))
-
-    const handleUndo = async () => {
-      if (undoing) return
-      setUndoing(true)
-      setUndoError(null)
-      try {
-        await store.undoSoulToast()
-      } catch (err) {
-        setUndoError({ id: soulToast.id, text: err instanceof Error ? ipcError(err) : '' })
-      } finally {
-        setUndoing(false)
-      }
-    }
-
-    return (
-      <div id="notice" className="soul" role="status" aria-live="polite">
-        <BookOpen size={17} aria-hidden />
-        <span>
-          <strong>{ownerName}</strong> · <code>{fileLabel}</code>　<Suspense fallback={null}><AgentText inline text={text} /></Suspense>
-          {undoError?.id === soulToast.id ? <small role="alert" className="danger"> ({renderFailure(undoError.text || tr('common.failed'), tr, locale)})</small> : null}
-        </span>
-        <button type="button" className="small" disabled={undoing} onClick={() => void handleUndo()}>
-          <Undo2 size={14} aria-hidden />
-          {undoing ? tr('people.processing') : tr('people.undo')}
-        </button>
-        <button
-          type="button"
-          className="small ghost"
-          aria-label={tr('common.close')}
-          onClick={() => store.dismissSoulToast()}
-        >
-          <X size={16} aria-hidden />
-        </button>
-      </div>
+  const syncPause = () => {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : undefined
+    focusedRef.current = syncSoulToastPause(
+      store,
+      { hovered: hoveredRef.current, focused: focusedRef.current },
+      soulRef.current,
+      activeEl
     )
   }
 
-  if (!notice) return null
+  useEffect(() => {
+    if (!soulToastId) {
+      hoveredRef.current = false
+      focusedRef.current = false
+      store.resumeSoulToastTimer()
+      return
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : undefined
+    focusedRef.current = syncSoulToastPause(
+      store,
+      { hovered: hoveredRef.current, focused: focusedRef.current },
+      soulRef.current,
+      activeEl
+    )
+  }, [store, soulToastId, undoingId])
+
+  useEffect(() => () => {
+    hoveredRef.current = false
+    focusedRef.current = false
+    store.resumeSoulToastTimer()
+  }, [store])
+
+  if (!soulToast && !notice) return null
 
   const close = onDismissNotice && (
     <button type="button" className="notice-close" aria-label={tr('common.close')} onClick={onDismissNotice}>
       <X size={14} aria-hidden />
     </button>
   )
-  return (
-    <div id="notice" className="park-notice" role="status" aria-live="polite">
+
+  const noticeEl = notice ? (
+    <div key="park-notice" id="notice" className="park-notice" role="status" aria-live="polite">
       {notice.kind === 'dispatch' ? (
         <svg aria-hidden width="22" height="22" viewBox="0 0 16 16" shapeRendering="crispEdges">
           <path fill="#fff2cd" d="M0 7h2V6h2V5h2V4h2V3h3V2h2V1h3v2h-2v1h-2v1h-2v1H8v1H6v1H4v1H2V8H0z" />
@@ -138,6 +154,92 @@ export function SoulToast({ notice, onDismissNotice }: SoulToastProps) {
       ) : <Info size={17} aria-hidden />}
       <span>{notice.text}</span>
       {close}
+    </div>
+  ) : null
+
+  let soulEl = null
+  if (soulToast) {
+    const activeId = soulToast.id
+    const isUndoing = undoingId === activeId
+    const ownerName =
+      soulToast.botId === SECRETARY_ID
+        ? secretary?.name ?? tr('app.secretary')
+        : roster?.find((r) => r.botId === soulToast.botId)?.name ?? soulToast.botId
+    const fileLabel =
+      soulToast.target === 'memory'
+        ? (soulToast.topic ? `memory/${soulToast.topic}.md` : 'MEMORY.md')
+        : 'SOUL.md'
+    const text =
+      soulToast.entry?.text ??
+      (soulToast.op === 'remove' ? tr('people.removeOld') : tr('people.updated'))
+
+    const handleUndo = async () => {
+      if (undoingId === activeId) return
+      setUndoingId(activeId)
+      setUndoError((prev) => (prev?.id === activeId ? null : prev))
+      try {
+        await store.undoSoulToast(activeId)
+      } catch (err) {
+        setUndoError({ id: activeId, text: err instanceof Error ? ipcError(err) : '' })
+      } finally {
+        setUndoingId((prev) => (prev === activeId ? null : prev))
+      }
+    }
+
+    soulEl = (
+      <div
+        key="soul-notice"
+        ref={soulRef}
+        id="soul-notice"
+        className="soul"
+        role="status"
+        aria-live="polite"
+        onMouseEnter={() => {
+          hoveredRef.current = true
+          syncPause()
+        }}
+        onMouseLeave={() => {
+          hoveredRef.current = false
+          syncPause()
+        }}
+        onFocus={() => {
+          focusedRef.current = true
+          syncPause()
+        }}
+        onBlur={(e) => {
+          const nextTarget = e?.relatedTarget as Node | null | undefined
+          if (nextTarget && e?.currentTarget?.contains?.(nextTarget)) return
+          focusedRef.current = false
+          syncPause()
+        }}
+      >
+        <BookOpen size={17} aria-hidden />
+        <span>
+          <strong>{ownerName}</strong> · <code style={{ marginInlineEnd: 6 }}>{fileLabel}</code> <Suspense fallback={text}><AgentText inline text={text} /></Suspense>
+          {queuedCount > 0 ? <small style={{ opacity: 0.78 }}> (+{queuedCount.toLocaleString(intlLocale)})</small> : null}
+          {undoError?.id === activeId ? <small role="alert" className="danger"> ({renderFailure(undoError.text || tr('common.failed'), tr, locale)})</small> : null}
+        </span>
+        <button type="button" className="small" disabled={isUndoing} onClick={() => void handleUndo()}>
+          <Undo2 size={14} aria-hidden />
+          {isUndoing ? tr('people.processing') : tr('people.undo')}
+        </button>
+        <button
+          type="button"
+          className="small ghost"
+          aria-label={tr('common.close')}
+          disabled={isUndoing}
+          onClick={() => store.dismissSoulToast(activeId)}
+        >
+          <X size={16} aria-hidden />
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="notice-stack">
+      {noticeEl}
+      {soulEl}
     </div>
   )
 }

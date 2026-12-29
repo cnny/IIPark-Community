@@ -1901,19 +1901,8 @@ async function autoMatchAndEnsureInternal(
     return { ...result, reason: '原项目目录不可用，请重新选择本地项目' }
   }
 
-  // Defer eager git worktree creation when requested (e.g. pending stages not started yet).
-  const worktree =
-    input.deferWorktree && !pinned
-      ? null
-      : await worktreeManager.ensureWorktree({
-          requirementId: input.requirementId,
-          requirementCode: input.requirementCode,
-          projectId: project.id,
-          projectName: project.name,
-          projectFolderPath: project.folderPath,
-          worktreeSetup: project.worktreeSetup ?? null
-        })
-
+  // Commit & validate the stage binding BEFORE creating a worktree or executing setup hooks
+  // so stale auto-matches never create checkouts or run commands.
   if (
     didAutoMatch &&
     (previous?.localProjectId !== project.id ||
@@ -1934,6 +1923,22 @@ async function autoMatchAndEnsureInternal(
 
   result.binding = result.bindings[input.stageId] ?? null
   if (result.binding?.localProjectId !== project.id) return result
+
+  // Defer eager git worktree creation when requested (e.g. pending stages not started yet).
+  // Never automatically run shell setupCommand during heuristic/LLM auto-matching.
+  const worktree =
+    input.deferWorktree && !pinned
+      ? null
+      : await worktreeManager.ensureWorktree({
+          requirementId: input.requirementId,
+          requirementCode: input.requirementCode,
+          projectId: project.id,
+          projectName: project.name,
+          projectFolderPath: project.folderPath,
+          worktreeSetup: project.worktreeSetup ?? null,
+          allowSetupCommand: !didAutoMatch
+        })
+
   return {
     ...result,
     matched: true,

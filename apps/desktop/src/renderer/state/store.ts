@@ -1,6 +1,6 @@
 import { getLanguage, subscribeLanguage, t } from './i18n.js'
 import { actionError, errorText, ipcError, resultError } from './useLocalizedError.js'
-import { applyEditionEvent } from './editionEvents.js'
+import { applyEditionEvent, cloneEditionHud } from './editionEvents.js'
 import type { SkillLibraryAction, SkillLibrarySnapshot } from '../../shared/skill-library.js'
 import {
   createContext,
@@ -10,12 +10,13 @@ import {
   useSyncExternalStore,
   type ReactNode
 } from 'react'
-import { isCustomAgentKind } from '@iipark/protocol'
+import { isCustomAgentKind } from '@iipark/protocol/agents'
 import { hasLocalAccountStatus, isDedicatedProvider } from '../../shared/agents.js'
 import { cliInstalled, jobBusy, type ProviderAction, type ProviderJob } from './providerAccess.js'
 import { mergeMeetings } from './logic.js'
 import type {
   ActorState,
+  AgentModelSelection,
   CompanyCommand,
   CompanyCommandResult,
   CompanyRuntimeSnapshot,
@@ -24,10 +25,12 @@ import type {
   Pulse,
   RobotState,
   RobotTraceResult,
+  RosterEntry,
+  SecretaryMessage,
   SoulPatchEvent,
   TaskDetail
 } from '../../shared/company.js'
-import type { PromptSelection } from '../../shared/employees.js'
+import { employeeHireSettings, employeeModelSelection, type PromptSelection } from '../../shared/employees.js'
 import { IIPARK_IPC, type DesktopUpdateState, type IIParkAppInfo, type IIParkDesktopApi } from '../../shared/iipark-api.js'
 import type {
   AgentAccountMutationResult,
@@ -41,6 +44,7 @@ import type {
   ListAgentAccountsOptions,
   ListProvidersOptions,
   LocalAttachment,
+  PermissionMode,
   Project,
   QuotaSummaryState,
   RefreshQuotaOptions,
@@ -130,6 +134,18 @@ export function playIIParkCue(kind: IIParkCueKind, enabled = true): void {
   }
 }
 
+export const MAX_PENDING_EVENTS = 512
+export const MAX_RESYNC_PASSES = 4
+export const RESYNC_BACKOFF_BASE_MS = 500
+export const RESYNC_BACKOFF_MAX_MS = 10_000
+export const MAX_SOUL_TOAST_QUEUE = 32
+const MAX_SEEN_SOUL_KEYS = 512
+const DEFAULT_SOUL_TOAST_MS = 6500
+
+function soulEventKey(event: Pick<SoulPatchEvent, 'id' | 'status' | 'at'>): string {
+  return `${event.id}:${event.status}:${event.at}`
+}
+
 // ─── Central Reactive Store ───────────────────────────────────────────────
 
 export class IIParkStore {
@@ -139,7 +155,9 @@ export class IIParkStore {
   private errorText: string | (() => string) = ''
   get error() { return errorText(this.errorText) }
 
-  snapshot: CompanyRuntimeSnapshot | null = null
+  private _snapshot: CompanyRuntimeSnapshot | null = null
+  private _snapshotDirty = false
+  private _snapshotAt = 0
   hud: IIParkHud | undefined = undefined
 
   // High-frequency mutable rendering buffers read directly by the Canvas loop
@@ -166,30 +184,78 @@ export class IIParkStore {
 
   // Transient UI state
   soulToast: SoulPatchEvent | null = null
+  private soulToastQueue: Array<{ event: SoulPatchEvent; autoHideMs: number }> = []
+  private soulToastAutoHideMs = 0
+  private soulToastPaused = false
+  private soulToastUndoingId: string | null = null
+  private seenSoulKeys = new Set<string>()
+  private hasSoulBaseline = false
   destination: IIParkDestination | undefined = undefined
+  readonly secretaryProgress = new Map<string, SecretaryMessage>()
   secretaryReplies: ReadonlyMap<string, { id: string; unread: boolean }> = new Map()
+  savingEmployeeId: string | null = null
 
   private listeners = new Set<Listener>()
+  private secretaryProgressListeners = new Set<Listener>()
   private events = new Set<(event: CompanyStreamEvent) => void>()
   private api: IIParkDesktopApi | null = null
   private soulTimer: ReturnType<typeof setTimeout> | null = null
   private connected = false
   private loadingSnapshot = false
   private pendingEvents: CompanyStreamEvent[] = []
+  private pendingSecretaryReplies: Array<{
+    seq: number
+    thread: { id: string; archived?: boolean }
+    message?: Pick<SecretaryMessage, 'id' | 'role'>
+  }> = []
+  private pendingSoulEvents: Array<{ seq: number; event: SoulPatchEvent }> = []
+  private observedSeq = -1
+  private resyncPending = false
+  private resyncFailures = 0
+  private nextResyncAt = 0
+  private resyncTimer: ReturnType<typeof setTimeout> | null = null
   private stopStream: (() => void) | null = null
 
   constructor(spaceKey = 'personal') {
     this.spaceKey = spaceKey
   }
 
+  get snapshot(): CompanyRuntimeSnapshot | null {
+    if (!this._snapshotDirty) return this._snapshot
+    if (!this.hud) return null
+    this._snapshot = {
+      spaceKey: this.spaceKey,
+      seq: this.seq,
+      at: this._snapshotAt || Date.now(),
+      actors: [...this.actors.values()],
+      robots: [...this.robots.values()],
+      ...this.hud
+    }
+    this._snapshotDirty = false
+    return this._snapshot
+  }
+
+  set snapshot(value: CompanyRuntimeSnapshot | null) {
+    this._snapshot = value
+    this._snapshotDirty = false
+    this._snapshotAt = value?.at ?? 0
+  }
+
   get ready(): boolean {
-    return this.snapshot !== null && this.hud !== undefined
+    return (this._snapshot !== null || this._snapshotDirty) && this.hud !== undefined
   }
 
   subscribe = (fn: Listener): (() => void) => {
     this.listeners.add(fn)
     return () => {
       this.listeners.delete(fn)
+    }
+  }
+
+  subscribeSecretaryProgress = (fn: Listener): (() => void) => {
+    this.secretaryProgressListeners.add(fn)
+    return () => {
+      this.secretaryProgressListeners.delete(fn)
     }
   }
 
@@ -202,6 +268,10 @@ export class IIParkStore {
 
   private notify() {
     for (const fn of this.listeners) fn()
+  }
+
+  private notifySecretaryProgress() {
+    for (const fn of this.secretaryProgressListeners) fn()
   }
 
   private requireApi(): IIParkDesktopApi {
@@ -229,7 +299,10 @@ export class IIParkStore {
 
   // A committed reply can arrive while the turn is still pending. The later
   // idle event has no message, and may arrive after the reply was viewed.
-  private trackSecretaryReply({ thread, message }: Extract<CompanyStreamEvent, { type: 'secretary' }>) {
+  private trackSecretaryReply({ thread, message }: {
+    thread: { id: string; archived?: boolean }
+    message?: Pick<SecretaryMessage, 'id' | 'role'>
+  }) {
     if (thread.archived) {
       const replies = new Map(this.secretaryReplies)
       replies.delete(thread.id)
@@ -246,41 +319,151 @@ export class IIParkStore {
     this.notify()
   }
 
-  showSoulToast(event: SoulPatchEvent, autoHideMs = 6500) {
-    if (this.soulTimer) clearTimeout(this.soulTimer)
-    this.soulToast = event
-    this.notify()
-    if (autoHideMs > 0) {
+  get soulToastPendingCount(): number {
+    return this.soulToastQueue.length
+  }
+
+  private recordSeenSoul(event: Pick<SoulPatchEvent, 'id' | 'status' | 'at'>) {
+    const key = soulEventKey(event)
+    if (this.seenSoulKeys.has(key)) return
+    this.seenSoulKeys.add(key)
+    if (this.seenSoulKeys.size > MAX_SEEN_SOUL_KEYS) {
+      const oldest = this.seenSoulKeys.values().next().value
+      if (oldest !== undefined) this.seenSoulKeys.delete(oldest)
+    }
+  }
+
+  private startSoulTimer(eventId: string, autoHideMs: number) {
+    if (this.soulTimer) {
+      clearTimeout(this.soulTimer)
+      this.soulTimer = null
+    }
+    if (autoHideMs > 0 && !this.soulToastPaused && this.soulToastUndoingId !== eventId) {
       this.soulTimer = setTimeout(() => {
-        if (this.soulToast?.id === event.id) {
-          this.soulToast = null
-          this.notify()
+        if (this.soulToast?.id === eventId) {
+          this.dismissSoulToast(eventId)
         }
       }, autoHideMs)
     }
   }
 
-  dismissSoulToast() {
+  private ensureSoulToastTimer() {
+    if (
+      !this.soulToast ||
+      this.soulTimer !== null ||
+      this.soulToastPaused ||
+      this.soulToastUndoingId === this.soulToast.id ||
+      this.soulToastAutoHideMs <= 0
+    ) {
+      return
+    }
+    this.startSoulTimer(this.soulToast.id, this.soulToastAutoHideMs)
+  }
+
+  pauseSoulToastTimer() {
+    this.soulToastPaused = true
     if (this.soulTimer) {
       clearTimeout(this.soulTimer)
       this.soulTimer = null
     }
-    if (!this.soulToast) return
-    this.soulToast = null
-    this.notify()
   }
 
-  async undoSoulToast(): Promise<void> {
+  resumeSoulToastTimer() {
+    if (!this.soulToastPaused) return
+    this.soulToastPaused = false
+    this.ensureSoulToastTimer()
+  }
+
+  private activateSoulToast(event: SoulPatchEvent, autoHideMs: number) {
+    this.soulToast = event
+    this.soulToastAutoHideMs = autoHideMs
+    this.startSoulTimer(event.id, autoHideMs)
+  }
+
+  private enqueueSoulToast(event: SoulPatchEvent, autoHideMs = DEFAULT_SOUL_TOAST_MS): boolean {
+    this.recordSeenSoul(event)
+    if (this.soulToast?.id === event.id || this.soulToastQueue.some((item) => item.event.id === event.id)) {
+      return false
+    }
+    if (!this.soulToast) {
+      this.activateSoulToast(event, autoHideMs)
+      return true
+    }
+    if (this.soulToastQueue.length >= MAX_SOUL_TOAST_QUEUE) {
+      this.soulToastQueue.shift()
+    }
+    this.soulToastQueue.push({ event, autoHideMs })
+    return true
+  }
+
+  private removeSoulToast(id?: string): boolean {
+    if (id !== undefined) {
+      const before = this.soulToastQueue.length
+      this.soulToastQueue = this.soulToastQueue.filter((item) => item.event.id !== id)
+      const removedQueued = this.soulToastQueue.length !== before
+      if (this.soulToast?.id !== id) return removedQueued
+    }
+    if (this.soulTimer) {
+      clearTimeout(this.soulTimer)
+      this.soulTimer = null
+    }
+    if (!this.soulToast && this.soulToastQueue.length === 0) return false
+    const removedId = this.soulToast?.id ?? null
+    if (removedId && this.soulToastUndoingId === removedId) {
+      this.soulToastUndoingId = null
+    }
+    const next = this.soulToastQueue.shift()
+    if (next) {
+      this.activateSoulToast(next.event, next.autoHideMs)
+    } else {
+      this.soulToast = null
+      this.soulToastAutoHideMs = 0
+      this.soulToastPaused = false
+    }
+    return true
+  }
+
+  showSoulToast(event: SoulPatchEvent, autoHideMs = DEFAULT_SOUL_TOAST_MS) {
+    if (this.enqueueSoulToast(event, autoHideMs)) {
+      this.notify()
+    }
+  }
+
+  dismissSoulToast(expectedId?: string) {
+    if (expectedId !== undefined && this.soulToast?.id !== expectedId) return
+    if (this.removeSoulToast(expectedId)) {
+      this.notify()
+    }
+  }
+
+  async undoSoulToast(expectedId?: string): Promise<void> {
     const toast = this.soulToast
     if (!toast) return
-    if (this.soulTimer) clearTimeout(this.soulTimer)
-    await this.command({
-      action: 'undo_note',
-      botId: toast.botId,
-      patchId: toast.id,
-      target: toast.target
-    })
-    if (this.soulToast?.id === toast.id) this.dismissSoulToast()
+    if (expectedId !== undefined && toast.id !== expectedId) return
+    if (this.soulToastUndoingId === toast.id) return
+    const autoHideMs = this.soulToastAutoHideMs
+    this.soulToastUndoingId = toast.id
+    if (this.soulTimer) {
+      clearTimeout(this.soulTimer)
+      this.soulTimer = null
+    }
+    try {
+      await this.command({
+        action: 'undo_note',
+        botId: toast.botId,
+        patchId: toast.id,
+        target: toast.target,
+        ...(toast.topic ? { topic: toast.topic } : {})
+      })
+      if (this.soulToastUndoingId === toast.id) this.soulToastUndoingId = null
+      if (this.soulToast?.id === toast.id) this.dismissSoulToast(toast.id)
+    } catch (err) {
+      if (this.soulToastUndoingId === toast.id) this.soulToastUndoingId = null
+      if (this.soulToast?.id === toast.id && autoHideMs > 0) {
+        this.ensureSoulToastTimer()
+      }
+      throw err
+    }
   }
 
   syncFrame(snapshot: NonNullable<CompanyCommandResult['frame']>) {
@@ -295,17 +478,68 @@ export class IIParkStore {
     hud.meetings = mergeMeetings(hud.meetings ?? [])
     // A resync can absorb live events before accept() sees them. Never infer
     // replies from historical text, timestamps or pending state in a snapshot.
-    for (const event of this.pendingEvents) {
-      if (event.type === 'secretary' && event.seq > this.seq && event.seq <= seq) this.trackSecretaryReply(event)
+    if (this.pendingSecretaryReplies.length > 0) {
+      const absorbed = this.pendingSecretaryReplies
+        .filter((entry) => entry.seq > this.seq && entry.seq <= seq)
+        .sort((a, b) => a.seq - b.seq)
+      for (const entry of absorbed) this.trackSecretaryReply(entry)
+      this.pendingSecretaryReplies = this.pendingSecretaryReplies.filter((entry) => entry.seq > seq)
+    }
+
+    // Reconcile soul events absorbed by this snapshot without re-toasting cold-start history.
+    const absorbedSoul = this.pendingSoulEvents
+      .filter((entry) => entry.seq > this.seq && entry.seq <= seq)
+      .sort((a, b) => a.seq - b.seq)
+      .map((entry) => entry.event)
+    this.pendingSoulEvents = this.pendingSoulEvents.filter((entry) => entry.seq > seq)
+
+    const recentChronological = [...(hud.recentSoul ?? [])].reverse()
+    const absorbedKeys = new Set(absorbedSoul.map(soulEventKey))
+    if (!this.hasSoulBaseline) {
+      // Cold start: seed baseline from historical snapshot entries so they do not pop on boot.
+      for (const item of recentChronological) {
+        if (!absorbedKeys.has(soulEventKey(item))) this.recordSeenSoul(item)
+      }
+      this.hasSoulBaseline = true
+    }
+
+    const candidates: SoulPatchEvent[] = []
+    for (const item of absorbedSoul) {
+      if (!this.seenSoulKeys.has(soulEventKey(item))) candidates.push(item)
+    }
+    for (const item of recentChronological) {
+      const key = soulEventKey(item)
+      if (!this.seenSoulKeys.has(key) && !absorbedKeys.has(key)) candidates.push(item)
+    }
+    const undoneIds = new Set(candidates.filter((item) => item.status === 'undone').map((item) => item.id))
+    let queuedApplied = false
+    for (const item of candidates) {
+      this.recordSeenSoul(item)
+      if (item.status === 'undone') {
+        this.removeSoulToast(item.id)
+      } else if (item.status === 'applied' && !undoneIds.has(item.id)) {
+        if (this.enqueueSoulToast(item)) queuedApplied = true
+      }
+    }
+    if (queuedApplied) playIIParkCue('soul', hud.config.ui.soundEnabled)
+    this.ensureSoulToastTimer()
+
+    this.secretaryProgress.clear()
+    for (const thread of hud.threads) {
+      if (thread.pending && thread.progress) this.secretaryProgress.set(thread.id, thread.progress)
     }
     const live = new Set(hud.threads.map(t => t.id))
     this.secretaryReplies = new Map([...this.secretaryReplies].filter(([id]) => live.has(id)))
     this.syncFrame(snapshot)
-    this.hud = { ...hud }
-    this.snapshot = { ...snapshot, actors: [...actors], robots: [...robots] }
+    this.hud = cloneEditionHud(hud)
+    this._snapshot = null
+    this._snapshotDirty = true
+    this._snapshotAt = at
     this.seq = seq
+    if (seq > this.observedSeq) this.observedSeq = seq
     this.epoch++
     this.errorText = ''
+    this.notifySecretaryProgress()
     this.notify()
   }
 
@@ -316,10 +550,26 @@ export class IIParkStore {
   accept(e: CompanyStreamEvent): boolean {
     if (e.spaceKey !== this.spaceKey || e.seq <= this.seq) return true
     const h = this.hud
-    if (!h || !this.snapshot || e.seq !== this.seq + 1) return false
+    if (!h || !this.ready || e.seq !== this.seq + 1) return false
 
     this.seq = e.seq
+    if (e.seq > this.observedSeq) this.observedSeq = e.seq
+    if (this.pendingSecretaryReplies.length > 0) {
+      this.pendingSecretaryReplies = this.pendingSecretaryReplies.filter((entry) => entry.seq > this.seq)
+    }
+    if (this.pendingSoulEvents.length > 0) {
+      this.pendingSoulEvents = this.pendingSoulEvents.filter((entry) => entry.seq > this.seq)
+    }
     const soundEnabled = h.config.ui.soundEnabled
+
+    // Live blocks are full replacements. Keep the summary stable and notify only
+    // dedicated secretary-progress subscribers so chunks never evaluate the full store tree.
+    if (e.type === 'secretary' && e.progress) {
+      this.secretaryProgress.set(e.thread.id, e.progress)
+      this.events.forEach(fn => fn(e))
+      this.notifySecretaryProgress()
+      return true
+    }
 
     if (e.type === 'frame') {
       e.actors?.forEach((a) => this.actors.set(a.botId, a))
@@ -363,7 +613,7 @@ export class IIParkStore {
         const prevProjIds = nextHud.projects.map((p) => p.id).join(',')
         nextHud.roster = e.roster
         nextHud.layout = e.layout
-        if (e.config) nextHud.config = e.config
+        if (e.config) nextHud.config = e.configPartial ? { ...h.config, ...e.config } : e.config
         if (e.projects) nextHud.projects = e.projects
         if (e.secretary) nextHud.secretary = e.secretary
         const activeIds = new Set(nextHud.roster.filter((r) => !r.retired).map((r) => r.botId))
@@ -383,38 +633,46 @@ export class IIParkStore {
         break
       }
       case 'soul': {
+        this.recordSeenSoul(e.event)
         nextHud.recentSoul = [
           e.event,
           ...nextHud.recentSoul.filter((item) => item.id !== e.event.id)
         ].slice(0, 8)
         if (e.event.status === 'applied') {
-          this.showSoulToast(e.event)
+          this.enqueueSoulToast(e.event)
           playIIParkCue('soul', soundEnabled)
-        } else if (e.event.status === 'undone' && this.soulToast?.id === e.event.id) {
-          this.dismissSoulToast()
+        } else if (e.event.status === 'undone') {
+          this.removeSoulToast(e.event.id)
         }
         break
       }
       case 'secretary': {
+        let progressCleared = false
+        if (!e.thread.pending || e.thread.archived || e.message?.id === this.secretaryProgress.get(e.thread.id)?.id) {
+          progressCleared = this.secretaryProgress.delete(e.thread.id)
+        }
         this.trackSecretaryReply(e)
         const remaining = nextHud.threads.filter((t) => t.id !== e.thread.id)
         nextHud.threads = e.thread.archived
           ? remaining
           : [e.thread, ...remaining]
+        if (progressCleared) this.notifySecretaryProgress()
+        break
+      }
+      case 'suggestions': {
+        nextHud.suggestions = e.suggestions
+        break
+      }
+      case 'pr_watches': {
+        nextHud.prWatches = e.prWatches
         break
       }
     }
 
     applyEditionEvent(nextHud, e)
     this.hud = nextHud
-    this.snapshot = {
-      spaceKey: this.spaceKey,
-      seq: this.seq,
-      at: Date.now(),
-      actors: [...this.actors.values()],
-      robots: [...this.robots.values()],
-      ...nextHud
-    }
+    this._snapshotDirty = true
+    this._snapshotAt = Date.now()
 
     this.events.forEach((fn) => fn(e))
     this.notify()
@@ -427,6 +685,16 @@ export class IIParkStore {
     this.api = api
     this.connected = true
     this.pendingEvents = []
+    this.pendingSecretaryReplies = []
+    this.pendingSoulEvents = []
+    this.observedSeq = this.seq
+    this.resyncPending = false
+    this.resyncFailures = 0
+    this.nextResyncAt = 0
+    if (this.resyncTimer) {
+      clearTimeout(this.resyncTimer)
+      this.resyncTimer = null
+    }
 
     this.stopStream?.()
     let awaitingUpdate = true
@@ -458,21 +726,35 @@ export class IIParkStore {
     })
     this.stopStream = api.company.onEvent((event) => {
       if (!this.connected || event.spaceKey !== this.spaceKey || event.seq <= this.seq) return
+      if (event.seq > this.observedSeq) this.observedSeq = event.seq
       if (
         this.loadingSnapshot ||
         !this.ready ||
         this.pendingEvents.length > 0 ||
         !this.accept(event)
       ) {
-        this.pendingEvents.push(event)
-        void this.refresh()
+        this.enqueuePendingEvent(event)
+        this.resyncPending = true
+        this.scheduleRefresh()
       }
     })
 
+    this.ensureSoulToastTimer()
     void this.bootstrap()
 
     return () => {
       this.connected = false
+      this.pendingEvents = []
+      this.pendingSecretaryReplies = []
+      this.pendingSoulEvents = []
+      this.observedSeq = this.seq
+      this.resyncPending = false
+      this.resyncFailures = 0
+      this.nextResyncAt = 0
+      if (this.resyncTimer) {
+        clearTimeout(this.resyncTimer)
+        this.resyncTimer = null
+      }
       awaitingUpdate = false
       stopUpdates?.()
       stopLanguage()
@@ -485,6 +767,72 @@ export class IIParkStore {
         clearTimeout(this.soulTimer)
         this.soulTimer = null
       }
+    }
+  }
+
+  private recordPendingSecretaryReply(event: CompanyStreamEvent) {
+    if (event.type !== 'secretary' || event.progress) return
+    if (!event.thread.archived && event.message?.role !== 'secretary') return
+    if (this.pendingSecretaryReplies.some((entry) => entry.seq === event.seq)) return
+    if (this.pendingSecretaryReplies.length >= MAX_PENDING_EVENTS) {
+      this.pendingSecretaryReplies = this.pendingSecretaryReplies.filter((entry) => entry.seq > this.seq)
+      if (this.pendingSecretaryReplies.length >= MAX_PENDING_EVENTS) {
+        this.pendingSecretaryReplies = this.pendingSecretaryReplies.slice(-(MAX_PENDING_EVENTS - 1))
+      }
+    }
+    this.pendingSecretaryReplies.push({
+      seq: event.seq,
+      thread: { id: event.thread.id, archived: event.thread.archived },
+      message: event.message ? { id: event.message.id, role: event.message.role } : undefined
+    })
+  }
+
+  private recordPendingSoulEvent(event: CompanyStreamEvent) {
+    if (event.type !== 'soul') return
+    if (event.event.status !== 'applied' && event.event.status !== 'undone') return
+    if (this.pendingSoulEvents.some((entry) => entry.seq === event.seq)) return
+    if (this.pendingSoulEvents.length >= MAX_PENDING_EVENTS) {
+      this.pendingSoulEvents = this.pendingSoulEvents.filter((entry) => entry.seq > this.seq)
+      if (this.pendingSoulEvents.length >= MAX_PENDING_EVENTS) {
+        this.pendingSoulEvents = this.pendingSoulEvents.slice(-(MAX_PENDING_EVENTS - 1))
+      }
+    }
+    this.pendingSoulEvents.push({ seq: event.seq, event: event.event })
+  }
+
+  private enqueuePendingEvent(event: CompanyStreamEvent) {
+    this.recordPendingSecretaryReply(event)
+    this.recordPendingSoulEvent(event)
+    if (this.pendingEvents.length >= MAX_PENDING_EVENTS) {
+      this.pendingEvents = this.pendingEvents.filter((ev) => ev.seq > this.seq)
+      if (this.pendingEvents.length >= MAX_PENDING_EVENTS) {
+        this.pendingEvents = this.pendingEvents.slice(-(MAX_PENDING_EVENTS - 1))
+      }
+    }
+    this.pendingEvents.push(event)
+  }
+
+  private recordResyncFailure() {
+    this.resyncFailures = Math.min(this.resyncFailures + 1, 16)
+    const delay = Math.min(
+      RESYNC_BACKOFF_MAX_MS,
+      RESYNC_BACKOFF_BASE_MS * Math.pow(2, this.resyncFailures - 1)
+    )
+    this.nextResyncAt = Date.now() + delay
+  }
+
+  private scheduleRefresh() {
+    if (!this.connected || this.loadingSnapshot) return
+    const delay = Math.max(0, this.nextResyncAt - Date.now())
+    if (delay === 0) {
+      void this.refresh()
+      return
+    }
+    if (!this.resyncTimer) {
+      this.resyncTimer = setTimeout(() => {
+        this.resyncTimer = null
+        if (this.connected && !this.loadingSnapshot) void this.refresh()
+      }, delay)
     }
   }
 
@@ -503,38 +851,86 @@ export class IIParkStore {
 
   refresh = async (): Promise<void> => {
     if (!this.connected || this.loadingSnapshot) return
+    if (this.resyncTimer) {
+      clearTimeout(this.resyncTimer)
+      this.resyncTimer = null
+    }
     const api = this.requireApi()
     this.loadingSnapshot = true
+    let succeeded = false
     try {
       let previous = -1
+      let passes = 0
       do {
         const snapshot = await api.company.snapshot(this.spaceKey)
-        if (!this.connected) return
+        if (!this.connected) {
+          this.pendingEvents = []
+          return
+        }
         if (
           snapshot.spaceKey !== this.spaceKey ||
           snapshot.seq < this.seq ||
-          snapshot.seq === previous
+          snapshot.seq === previous ||
+          (snapshot.seq <= this.seq &&
+            ((this.pendingEvents.length > 0 && passes > 0) ||
+              (this.pendingEvents.length === 0 && this.seq < this.observedSeq)))
         ) {
+          this.pendingEvents = []
+          this.resyncPending = true
+          this.recordResyncFailure()
           this.fail(() => t('app.sync') + ' · ' + t('common.failed'))
           return
         }
         previous = snapshot.seq
         this.restore(snapshot)
-        const gap = this.pendingEvents.findIndex((ev) => !this.accept(ev))
-        this.pendingEvents = gap < 0 ? [] : this.pendingEvents.slice(gap)
-      } while (this.pendingEvents.length > 0)
+        const queued = this.pendingEvents
+        this.pendingEvents = []
+        let gap = -1
+        for (let i = 0; i < queued.length; i++) {
+          if (!this.accept(queued[i]!)) {
+            gap = i
+            break
+          }
+        }
+        if (gap >= 0) {
+          const remainder = queued.slice(gap)
+          for (const ev of remainder) this.enqueuePendingEvent(ev)
+        }
+        passes++
+      } while ((this.pendingEvents.length > 0 || this.seq < this.observedSeq) && passes < MAX_RESYNC_PASSES)
+
+      if (this.pendingEvents.length > 0 || this.seq < this.observedSeq) {
+        this.pendingEvents = []
+        this.resyncPending = true
+        this.recordResyncFailure()
+        this.fail(() => t('app.sync') + ' · ' + t('common.failed'))
+        return
+      }
+
+      succeeded = true
+      this.resyncPending = false
+      this.resyncFailures = 0
+      this.nextResyncAt = 0
     } catch (err) {
+      this.pendingEvents = []
       if (this.connected) {
+        this.resyncPending = true
+        this.recordResyncFailure()
         this.fail(err instanceof Error ? err : String(err))
       }
     } finally {
       this.loadingSnapshot = false
+      if (this.connected && (this.resyncPending || (succeeded && this.pendingEvents.length > 0))) {
+        this.scheduleRefresh()
+      }
     }
   }
 
   // ─── Company & Employee Commands ─────────────────────────────────────────
 
   command = async (input: CompanyCommand): Promise<CompanyCommandResult> => {
+    // Never queue a confirmation behind a save that could still fail.
+    if (input.action === 'secretary_confirm' && this.savingEmployeeId) throw actionError(tr => tr('common.saving'))
     const api = this.requireApi()
     try {
       return await api.company.command({ ...input, spaceKey: this.spaceKey })
@@ -544,6 +940,32 @@ export class IIParkStore {
         if (err.message.startsWith(prefix)) throw new Error(err.message.slice(prefix.length))
       }
       throw err
+    }
+  }
+
+  // Keep the write lock across dialog closes. An assignment reads the employee at dispatch time.
+  async saveEmployeeDefaults(member: RosterEntry, model: AgentModelSelection | null, options?: {
+    permission: PermissionMode
+    worker: AgentModelSelection | null
+    days: number
+  }) {
+    if (this.savingEmployeeId) throw actionError(tr => tr('common.saving'))
+    this.savingEmployeeId = member.botId
+    this.notify()
+    try {
+      const roster = this.hud?.roster
+      const result = await this.command({
+        action: 'set_employee_defaults', botId: member.botId,
+        ...(options
+          ? { ...employeeHireSettings(model, options.permission), workerConfig: options.worker, chatAutoArchiveDays: options.days }
+          : { model: model && employeeModelSelection(model) })
+      })
+      // Normally the roster event arrives first. Recover a missed event without guessing the saved config.
+      if (result.ok && !result.errors?.length && roster && this.hud?.roster === roster) await this.refresh()
+      return result
+    } finally {
+      this.savingEmployeeId = null
+      this.notify()
     }
   }
 
@@ -907,18 +1329,21 @@ const IIParkStoreContext = createContext<IIParkStore | null>(null)
 
 export function IIParkProvider({
   store,
+  connect = true,
   children
 }: {
   store: IIParkStore
+  connect?: boolean
   children: ReactNode
 }) {
   useEffect(() => {
+    if (!connect) return
     if (typeof window === 'undefined' || !window.iipark?.company) {
       store.fail(() => t('app.bridge'))
       return
     }
     return store.connect(window.iipark)
-  }, [store])
+  }, [store, connect])
 
   return createElement(IIParkStoreContext.Provider, { value: store }, children)
 }
@@ -939,4 +1364,18 @@ export function useIIParkState<T>(selector: (store: IIParkStore) => T): T {
 export function useHud<K extends keyof IIParkHud>(key: K): IIParkHud[K] {
   const store = useIIParkStore()
   return useSyncExternalStore(store.subscribe, () => store.hud![key])
+}
+
+export function useHudSlice<K extends keyof IIParkHud>(key: K): IIParkHud[K] | undefined {
+  const store = useIIParkStore()
+  return useSyncExternalStore(store.subscribe, () => store.hud?.[key])
+}
+
+export function useSecretaryProgress(threadId: string | null | undefined): SecretaryMessage | undefined {
+  const store = useIIParkStore()
+  return useSyncExternalStore(
+    store.subscribeSecretaryProgress,
+    () => threadId ? store.secretaryProgress.get(threadId) : undefined,
+    () => threadId ? store.secretaryProgress.get(threadId) : undefined
+  )
 }

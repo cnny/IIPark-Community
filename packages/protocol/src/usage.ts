@@ -11,37 +11,105 @@ export const TokenUsageSchema = z.object({
   inputTokens: count.nullable(),
   outputTokens: count.nullable(),
   cachedTokens: count.nullable(),
+  cacheWriteTokens: count.nullable().optional(),
   reasoningTokens: count.nullable(),
   totalTokens: count,
 });
 export type TokenUsage = z.infer<typeof TokenUsageSchema>;
 
+export interface ReadTokenUsageOptions {
+  /**
+   * Explicitly indicate whether the provider's `inputTokens` already includes `cachedTokens`
+   * (`true` for OpenAI/Codex; `false` for Anthropic/AGY uncached-only `inputTokens`).
+   */
+  inputIncludesCached?: boolean;
+}
+
+export { computeCacheHitRate, type CacheHitRateInput } from './usage-metrics.js';
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
 /** Only decode model usage, never context occupancy (used/size) or quota windows. */
-export function readTokenUsage(value: unknown): TokenUsage | null {
-  if (!value || typeof value !== 'object') return null;
-  const raw = value as Record<string, unknown>;
-  const input = raw.inputTokens ?? raw.input_tokens;
-  const output = raw.outputTokens ?? raw.output_tokens;
-  const result = TokenUsageSchema.safeParse({
+export function readTokenUsage(value: unknown, options?: ReadTokenUsageOptions): TokenUsage | null {
+  const raw = asRecord(value);
+  if (!raw) return null;
+  const inputDetails =
+    asRecord(raw.input_tokens_details) ??
+    asRecord(raw.prompt_tokens_details) ??
+    asRecord(raw.inputTokensDetails) ??
+    asRecord(raw.promptTokensDetails);
+  const outputDetails =
+    asRecord(raw.output_tokens_details) ??
+    asRecord(raw.completion_tokens_details) ??
+    asRecord(raw.outputTokensDetails) ??
+    asRecord(raw.completionTokensDetails);
+
+  const input = raw.inputTokens ?? raw.input_tokens ?? raw.promptTokens ?? raw.prompt_tokens;
+  const output = raw.outputTokens ?? raw.output_tokens ?? raw.completionTokens ?? raw.completion_tokens;
+  const cached =
+    raw.cachedInputTokens ??
+    raw.cachedReadTokens ??
+    raw.cached_input_tokens ??
+    raw.cache_read_tokens ??
+    raw.cache_read_input_tokens ??
+    raw.cacheReadInputTokens ??
+    raw.cached_tokens ??
+    raw.cachedTokens ??
+    inputDetails?.cached_tokens ??
+    inputDetails?.cachedTokens;
+  const cacheWrite =
+    raw.cacheWriteTokens ??
+    raw.cachedWriteTokens ??
+    raw.cache_write_tokens ??
+    raw.cache_creation_input_tokens ??
+    raw.cacheCreationInputTokens;
+  const reasoning =
+    raw.reasoningOutputTokens ??
+    raw.thoughtTokens ??
+    raw.reasoning_output_tokens ??
+    raw.thinking_tokens ??
+    raw.reasoningTokens ??
+    raw.reasoning_tokens ??
+    outputDetails?.reasoning_tokens ??
+    outputDetails?.reasoningTokens;
+
+  const explicitTotal = raw.totalTokens ?? raw.total_tokens;
+  let totalTokens: unknown = explicitTotal;
+  if (totalTokens === undefined || totalTokens === null) {
+    if (typeof input === 'number' && typeof output === 'number') {
+      const hasAnthropicUncachedKey =
+        raw.cache_read_input_tokens !== undefined ||
+        raw.cacheReadInputTokens !== undefined ||
+        raw.cache_creation_input_tokens !== undefined ||
+        raw.cacheCreationInputTokens !== undefined;
+      const cacheWriteNum = typeof cacheWrite === 'number' ? cacheWrite : 0;
+      const cachedNum = typeof cached === 'number' ? cached : 0;
+      const inputIsUncachedOnly =
+        options?.inputIncludesCached !== undefined
+          ? !options.inputIncludesCached
+          : hasAnthropicUncachedKey || cacheWriteNum > 0 || cachedNum > input;
+      const effectiveInput = input + (inputIsUncachedOnly ? cachedNum : 0) + cacheWriteNum;
+      totalTokens = effectiveInput + output;
+    } else {
+      totalTokens = null;
+    }
+  }
+
+  const candidate: Record<string, unknown> = {
     inputTokens: input ?? null,
     outputTokens: output ?? null,
-    cachedTokens:
-      raw.cachedInputTokens ??
-      raw.cachedReadTokens ??
-      raw.cached_input_tokens ??
-      raw.cache_read_tokens ??
-      null,
-    reasoningTokens:
-      raw.reasoningOutputTokens ??
-      raw.thoughtTokens ??
-      raw.reasoning_output_tokens ??
-      raw.thinking_tokens ??
-      null,
-    totalTokens:
-      raw.totalTokens ??
-      raw.total_tokens ??
-      (typeof input === 'number' && typeof output === 'number' ? input + output : null),
-  });
+    cachedTokens: cached ?? null,
+    reasoningTokens: reasoning ?? null,
+    totalTokens,
+  };
+  if (cacheWrite !== undefined) {
+    candidate.cacheWriteTokens = cacheWrite;
+  }
+  const result = TokenUsageSchema.safeParse(candidate);
   return result.success ? result.data : null;
 }
 

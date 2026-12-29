@@ -1,6 +1,6 @@
 import { accountLabelText, ipcError, noticeText, useLocalizedError } from '../state/useLocalizedError.js'
 import { useLanguage } from '../state/i18n.js'
-import { Copy, ExternalLink, Settings2, KeyRound, LogIn, Pencil, Save, ShieldCheck, Trash2, UserPlus, X } from 'lucide-react'
+import { Check, Copy, ExternalLink, Settings2, KeyRound, LogIn, Pencil, Save, ShieldCheck, Trash2, UserPlus, UserRound, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { AgentAccountItem, AgentAccountLoginStartResult, AgentAccountMutationResult, ProviderAccountsSnapshot } from '../../shared/types.js'
 import { KEY_PROVIDERS, usesProviderKey } from '../../shared/agents.js'
@@ -28,7 +28,8 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
   const [error, setError] = useLocalizedError()
   const [busy, setBusy] = useState(false)
   const [managing, setManaging] = useState(false)
-  const active = accounts.find(account => account.id === activeAccountId && !account.local)
+  const active = accounts.find(account => account.id === activeAccountId)
+  const editing = busy || !!mode || !!login
   const loginError = noticeText(locale, login?.mainNotice) ?? login?.error
   const credential = usesProviderKey(provider) ? KEY_PROVIDERS[provider] : null
 
@@ -77,32 +78,54 @@ export function ProviderAccounts({ snapshot, name, enabled }: {
   }, [enabled, mode])
 
   return <div className="provider-accounts" aria-label={name + ' · ' + t('common.accounts')}>
-    {!login && !mode && <div className="account-picker">
-      {accounts.length ? <IIParkSelect aria-label={name + ' · ' + t('providers.switchAccount')} value={activeAccountId ?? ''} disabled={busy}
-        onChange={accountId => {
-          const account = accounts.find(a => a.id === accountId)
-          if (account?.needsSignIn) return reauthenticate(account)
-          void run(() => api.selectAccount({ provider, accountId: accountId || null }))
-        }}
-        options={[
-          ...accounts.map(a => ({ value: a.id, disabled: a.needsSignIn && (!enabled || a.canReauthenticate === false), label: accountLabelText(locale, a) + (a.planType ? ' · ' + a.planType : '') + (a.needsSignIn ? ' · ' + t('common.needsLogin') : '') })),
-          { value: '', label: t('providers.noAccount') }
-        ]} /> : <small>{t('providers.noAccount')}</small>}
-      {enabled && <button type="button" className="small accent" disabled={busy}
+    <div className="section-head">
+      <h3><UserRound size={16} />{t('providers.accountList')}</h3>
+      <button type="button" className={accounts.length ? 'small accent' : 'small primary'} disabled={!enabled || editing}
         onClick={() => {
           if (!canLogin()) return
-          setLabel(''); setRegion(''); setMode('add'); setError('')
-        }}><UserPlus size={15} />{t('providers.addAccount')}</button>}
-      {active && <button type="button" className="small ghost" aria-expanded={managing}
-        onClick={() => setManaging(!managing)}><Settings2 size={15} />{t('providers.manage')}</button>}
-      {active && managing && <div className="account-manage">
-        {enabled && active.canReauthenticate !== false && <button type="button" className="small" disabled={busy}
-          onClick={() => reauthenticate(active)}><LogIn size={15} />{t('providers.relogin')}</button>}
-        <button type="button" className="small" disabled={busy}
-          onClick={() => { setLabel(active.displayName ?? ''); setMode('rename') }}><Pencil size={15} />{t('common.rename')}</button>
-        <button type="button" className="small ghost" disabled={busy} onClick={() => setMode('remove')}><Trash2 size={15} />{t('common.remove')}</button>
-      </div>}
-    </div>}
+          setLabel(''); setRegion(''); setMode('add'); setManaging(false); setError('')
+        }}><UserPlus size={15} />{t('providers.addAccount')}</button>
+    </div>
+    {!accounts.length && !mode && !login && <p>{t('providers.emptyAccounts')}</p>}
+    {!!accounts.length && !active && <small>{t('providers.currentAccount')} · {t('providers.noAccount')}</small>}
+    {!!accounts.length && <ul className="provider-account-list">
+      {accounts.map(account => {
+        const current = account.id === activeAccountId
+        const details = account.secondaryLabel || account.planType
+        const needsLogin = account.needsSignIn
+        return <li key={account.id} aria-current={current || undefined}>
+          <div className="provider-identity">
+            <div className="provider-account-name">
+              <bdi>{accountLabelText(locale, account)}</bdi>
+              {current && <span className="mint"><Check size={14} />{t('providers.currentAccount')}</span>}
+            </div>
+            {details && <small dir="auto">{details}</small>}
+            {needsLogin && <small className="gold">{t('common.needsLogin')}</small>}
+          </div>
+          {needsLogin && account.canReauthenticate !== false ?
+            <button type="button" className="small" disabled={editing || !enabled}
+              onClick={() => reauthenticate(account)}>{t('providers.relogin')}</button>
+            : !current && <button type="button" className="small" disabled={editing || needsLogin}
+              onClick={() => void run(() => api.selectAccount({ provider, accountId: account.id }))}>
+              {t('providers.switchAccount')}
+            </button>}
+          {current && <button type="button" className="small ghost" disabled={editing} aria-expanded={managing}
+            onClick={() => setManaging(!managing)}><Settings2 size={15} />{t('providers.manage')}</button>}
+          {current && managing && !mode && !login && <div className="account-manage">
+            {!account.local && <>
+              {enabled && !needsLogin && account.canReauthenticate !== false && <button type="button" className="small" disabled={busy}
+                onClick={() => reauthenticate(account)}><LogIn size={15} />{t('providers.relogin')}</button>}
+              <button type="button" className="small" disabled={busy}
+                onClick={() => { setLabel(account.displayName ?? ''); setMode('rename') }}><Pencil size={15} />{t('common.rename')}</button>
+              <button type="button" className="small ghost" disabled={busy}
+                onClick={() => { setMode('remove'); setError('') }}><Trash2 size={15} />{t('common.remove')}</button>
+            </>}
+            <button type="button" className="small ghost" disabled={busy}
+              onClick={() => void run(() => api.selectAccount({ provider, accountId: null }))}>{t('providers.noAccount')}</button>
+          </div>}
+        </li>
+      })}
+    </ul>}
     {enabled && !login && !mode && accounts.some(account => !account.local && account.canReauthenticate === false) &&
       <small>{t('providers.reauth')}</small>}
     {login ? <div className="account-auth">

@@ -137,6 +137,35 @@ export interface LoginPrompt {
   acceptsInput?: boolean
 }
 
+const PROVIDER_AUTH_HOSTS: Partial<Record<AgentProvider, ReadonlySet<string>>> = {
+  cursor: new Set(['cursor.com', 'www.cursor.com', 'authenticator.cursor.sh']),
+  kimi: new Set(['kimi.com', 'www.kimi.com', 'auth.kimi.com', 'auth.kimi.ai']),
+  copilot: new Set(['github.com']),
+  opencode: new Set([
+    'opencode.ai',
+    'auth.opencode.ai',
+    'app.opencode.ai',
+    'auth.openai.com',
+    'github.com',
+    'claude.ai',
+    'claude.com',
+    'accounts.google.com',
+    'openrouter.ai'
+  ]),
+  qoder: new Set(['qoder.com', 'www.qoder.com', 'auth.qoder.com', 'passport.qoder.com', 'login.qoder.com']),
+  workbuddy: new Set(['workbuddy.ai', 'www.workbuddy.ai', 'auth.workbuddy.ai', 'codebuddy.ai', 'www.codebuddy.ai']),
+  kiro: new Set(['kiro.dev', 'auth.kiro.dev', 'app.kiro.dev', 'view.awsapps.com'])
+}
+
+const KIRO_AWS_SSO_HOST_RE = /^(?:device\.sso\.[a-z0-9-]+\.amazonaws\.com|oidc\.[a-z0-9-]+\.amazonaws\.com|[a-z0-9-]+\.awsapps\.com)$/
+
+function isAllowedProviderAuthHost(provider: AgentProvider, hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  if (PROVIDER_AUTH_HOSTS[provider]?.has(host)) return true
+  if (provider === 'kiro' && KIRO_AWS_SSO_HOST_RE.test(host)) return true
+  return false
+}
+
 export function readLoginPrompt(provider: AgentProvider, output: string): LoginPrompt | null {
   if (provider === 'codex') {
     const prompt = parseCodexDeviceAuthPrompt(output)
@@ -170,9 +199,8 @@ export function readLoginPrompt(provider: AgentProvider, output: string): LoginP
     const raw = match[1]!
     if (!URL.canParse(raw)) continue
     const link = new URL(raw)
-    if (link.username || link.password) continue
-    if (provider === 'cursor' && !['cursor.com', 'www.cursor.com', 'authenticator.cursor.sh'].includes(link.hostname)) continue
-    if (provider === 'kimi' && !['kimi.com', 'www.kimi.com', 'auth.kimi.com'].includes(link.hostname)) continue
+    if (link.protocol !== 'https:' || link.username || link.password) continue
+    if (!isAllowedProviderAuthHost(provider, link.hostname)) continue
     return { authUrl: link.toString(), userCode: code }
   }
   return null

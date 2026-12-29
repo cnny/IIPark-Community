@@ -1,4 +1,5 @@
 import type { MainTranslationKey } from '../i18n.js'
+import { NEW_CHAT_TITLES } from './new-chat-titles.js'
 
 export const ko: Record<MainTranslationKey, string> = {
   "tray.connected": "IIPark · 엔터프라이즈 연결됨 ({{nodeName}})",
@@ -94,7 +95,7 @@ export const ko: Record<MainTranslationKey, string> = {
   "rpc.sendClosed": "{{method}}을(를) 전송할 수 없습니다: 에이전트 프로세스가 닫혀 있습니다",
   "rpc.timeout": "JSON-RPC 요청 시간이 초과되었습니다: {{method}} ({{timeoutMs}}ms)",
   "rpc.sessionClosed": "에이전트 세션이 닫혔습니다",
-  "engine.newChat": "새 채팅",
+  "engine.newChat": NEW_CHAT_TITLES.ko,
   "engine.roleUser": "사용자",
   "engine.roleAssistant": "어시스턴트",
   "engine.handoffHeader": "[대화 인수인계 요약 — 이 컨텍스트를 바탕으로 매끄럽게 이어서 진행하세요]",
